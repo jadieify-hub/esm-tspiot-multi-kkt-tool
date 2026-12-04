@@ -9,12 +9,12 @@ namespace EsmTspiot.WinForms.Shared
     {
         private void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
                 Margin = Padding.Empty };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            for (int index = 2; index < 6; index++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int index = 2; index < 5; index++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
                 Margin = Padding.Empty };
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -62,24 +62,7 @@ namespace EsmTspiot.WinForms.Shared
             };
             _grid.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
             root.Controls.Add(_grid, 0, 1);
-            _selectionActionHintLabel.AutoSize = false;
-            _selectionActionHintLabel.AutoEllipsis = true;
-            _selectionActionHintLabel.Dock = DockStyle.Fill;
-            _selectionActionHintLabel.Height = Font.Height + 3;
-            _selectionActionHintLabel.Margin = Padding.Empty;
-            root.Controls.Add(_selectionSummary, 0, 2);
-            root.Controls.Add(_selectionActionHintLabel, 0, 3);
-            _selectionSummary.AutoSize = false;
-            _selectionSummary.AutoEllipsis = true;
-            _selectionSummary.Dock = DockStyle.Fill;
-            _selectionSummary.Height = Font.Height + 4;
-            _selectionSummary.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
-            _selectionSummary.TextChanged += delegate {
-                _serviceToolTip.SetToolTip(_selectionSummary, _selectionSummary.Text);
-            };
-            _selectionActionHintLabel.TextChanged += delegate {
-                _serviceToolTip.SetToolTip(_selectionActionHintLabel, _selectionActionHintLabel.Text);
-            };
+            root.Controls.Add(BuildSelectionPanel(), 0, 2);
 
             _serviceOperationsWindow = BuildServiceOperationsWindow();
 
@@ -108,27 +91,70 @@ namespace EsmTspiot.WinForms.Shared
                     if (dialog != null) dialog.ShowDialog(FindForm());
             };
             actions.Controls.Add(_showDetailsButton);
-            ConfigureButton(_showOverviewResult, "Результат…");
-            _showOverviewResult.Click += delegate {
-                string report = _selectionReport.SelectedDetails;
-                if (string.IsNullOrEmpty(report)) return;
-                using (Form dialog = BuildOverviewTextDialog("Результат по ККТ", "kkt-operation-result", report))
-                    dialog.ShowDialog(FindForm());
-            };
-            actions.Controls.Add(_showOverviewResult);
             ConfigureButton(_readbackEsmButton, "Диагностика ЛМ");
             _installControllerButton.Text = "Изменить ЛМ…";
             OperatorTheme.Button(_installControllerButton, true);
             _installControllerButton.Height = 29;
             foreach (Control button in actions.Controls)
                 button.Margin = new Padding(0, 0, OperatorTheme.SectionGap, OperatorTheme.ControlGap);
-            root.Controls.Add(actions, 0, 4);
-            root.Controls.Add(BuildOverviewLmEditorHost(), 0, 5);
-            Disposed += delegate {
-                DisposeOverviewLmEditor();
-                _diagnosticsTextBox.Dispose();
-            };
+            root.Controls.Add(actions, 0, 3);
+            root.Controls.Add(BuildOverviewLmEditorHost(), 0, 4);
+            Disposed += delegate { DisposeOverviewLmEditor(); };
             Controls.Add(root);
+        }
+
+        private Control BuildSelectionPanel()
+        {
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2,
+                BackColor = OperatorTheme.Soft,
+                Padding = new Padding(OperatorTheme.SectionGap, OperatorTheme.ControlGap,
+                    OperatorTheme.SectionGap, OperatorTheme.ControlGap),
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, OperatorTheme.SectionGap) };
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            ConfigureButton(_showOverviewResult, "Подробности…");
+            _showOverviewResult.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
+            _showOverviewResult.Visible = false;
+            _showOverviewResult.Click += delegate {
+                string report = _selectionReport.SelectedDetails;
+                if (string.IsNullOrEmpty(report)) return;
+                using (Form dialog = BuildOverviewTextDialog("Результат по ККТ", "kkt-operation-result", report))
+                    dialog.ShowDialog(FindForm());
+            };
+
+            _selectionSummary.Dock = DockStyle.Fill;
+            _selectionSummary.AutoEllipsis = true;
+            _selectionSummary.TextAlign = ContentAlignment.MiddleLeft;
+            _selectionSummary.Font = new Font(Font, FontStyle.Bold);
+            _selectionSummary.Height = _showOverviewResult.Height;
+            _selectionSummary.Margin = Padding.Empty;
+            _selectionSummary.TextChanged += delegate {
+                _serviceToolTip.SetToolTip(_selectionSummary, _selectionSummary.Text);
+            };
+            panel.Controls.Add(_selectionSummary, 0, 0);
+            panel.Controls.Add(_showOverviewResult, 1, 0);
+
+            var context = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2,
+                Margin = Padding.Empty };
+            context.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            context.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _selectionCaption.AutoSize = true;
+            _selectionCaption.Margin = new Padding(0, 0, OperatorTheme.SectionGap * 2, 0);
+            _selectionCaption.ForeColor = OperatorTheme.Muted;
+            _selectionActionHintLabel.AutoEllipsis = true;
+            _selectionActionHintLabel.Dock = DockStyle.Fill;
+            _selectionActionHintLabel.Height = Font.Height + 4;
+            _selectionActionHintLabel.Margin = Padding.Empty;
+            _selectionActionHintLabel.ForeColor = OperatorTheme.Muted;
+            _selectionActionHintLabel.TextChanged += delegate {
+                _serviceToolTip.SetToolTip(_selectionActionHintLabel, _selectionActionHintLabel.Text);
+            };
+            context.Controls.Add(_selectionCaption, 0, 0);
+            context.Controls.Add(_selectionActionHintLabel, 1, 0);
+            panel.Controls.Add(context, 0, 1);
+            panel.SetColumnSpan(context, 2);
+            return panel;
         }
 
         private void ConfigureGrid()

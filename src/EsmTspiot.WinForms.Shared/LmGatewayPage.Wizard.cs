@@ -20,7 +20,6 @@ namespace EsmTspiot.WinForms.Shared
         private readonly AntdUI.Button _serviceCancelButton = new AntdUI.Button();
         private Form _serviceOperationsWindow;
         private readonly Panel _serviceOperations = new Panel();
-        private readonly TextBox _diagnosticsTextBox = new TextBox();
         private readonly AntdUI.Button _showOverviewResult = new AntdUI.Button();
         private readonly AntdUI.Button _applyOverviewLm = new AntdUI.Button();
         private readonly TableLayoutPanel _overviewEditorHost = new TableLayoutPanel();
@@ -31,7 +30,8 @@ namespace EsmTspiot.WinForms.Shared
             new Dictionary<string, KeyValuePair<LmGatewayKkt, string>>(StringComparer.Ordinal);
         private LmGatewayKkt _overviewEditTarget;
         private string _overviewEditUrl;
-        private readonly Label _selectionSummary = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
+        private readonly Label _selectionSummary = new Label();
+        private readonly Label _selectionCaption = new Label();
         private readonly KktSelectionReport _selectionReport;
         internal event Action KktSelectionChanged;
 
@@ -144,6 +144,7 @@ namespace EsmTspiot.WinForms.Shared
                 DisposeOverviewLmEditor();
             bool editing = _overviewLmEditor != null;
             _overviewActions.Visible = !editing;
+            _showOverviewResult.Visible = !editing && _selectionReport.HasResult;
             _overviewEditorHost.Visible = editing;
             _overviewEditorHost.Enabled = !_running && !_hostBusy && !_esmDataStale;
             if (!editing) return;
@@ -189,7 +190,7 @@ namespace EsmTspiot.WinForms.Shared
                     DisposeOverviewLmEditor();
                     string report = outcome.FormatSummary();
                     _selectionReport.Record(expected.KktSerial, "Настройка ЛМ ЧЗ",
-                        outcome.Complete ? "настройки применены" : "настройка завершена не полностью", report);
+                        outcome.Complete ? "Настройки применены" : "Настройка завершена не полностью", report);
                 }, "Настройка ЛМ · ККТ " + expected.KktSerial);
             }
             finally { LmSetupEditor.ClearCredentials(credentials); }
@@ -282,7 +283,6 @@ namespace EsmTspiot.WinForms.Shared
 
             await RunOperationAsync(async delegate(CancellationToken cancellation)
             {
-                _diagnosticsTextBox.Visible = false;
                 string baseUrl = ValidateAndReadBaseUrl();
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, kkt.KktSerial, cancellation);
                 ApiResponse response = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
@@ -303,7 +303,6 @@ namespace EsmTspiot.WinForms.Shared
         {
             return RunOperationAsync(async delegate(CancellationToken cancellation)
             {
-                _diagnosticsTextBox.Visible = false;
                 string baseUrl = ValidateAndReadBaseUrl();
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
                 string checksum = LmServiceInventoryReader.ComputeSha256(Application.ExecutablePath);

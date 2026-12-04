@@ -1009,8 +1009,7 @@ namespace EsmTspiot.WinForms.Shared
             }
             else if (selectedSession == null && selected == null)
             {
-                _selectionActionHintLabel.Text =
-                    "Выберите строку ККТ — здесь появятся доступные действия.";
+                _selectionActionHintLabel.Text = string.Empty;
             }
             else if (FmuApiMode && selectedSession != null)
             {

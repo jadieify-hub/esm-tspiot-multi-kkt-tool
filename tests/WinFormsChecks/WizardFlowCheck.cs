@@ -241,6 +241,48 @@ public static class WizardFlowCheck
             if (((DataGridView)Field(inventory, "_grid")).Rows.Count != 2)
                 throw new Exception("The distinct inventory must display both actual registrations.");
             Capture(form, "wizard-09-inventory.png");
+            var inventoryGrid = (DataGridView)Field(inventory, "_grid");
+            inventoryGrid.CurrentCell = inventoryGrid.Rows[0].Cells["KktSerial"];
+            form.Size = new System.Drawing.Size(920, 640);
+            Application.DoEvents();
+            var overviewActions = (Control)Field(inventory, "_overviewActions");
+            var actionPosition = overviewActions.PointToScreen(System.Drawing.Point.Empty);
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", "00105700000001"));
+            var headline = (Label)Field(inventory, "_selectionSummary");
+            var caption = (Label)Field(inventory, "_selectionCaption");
+            var detailsButton = (Button)Field(inventory, "_showOverviewResult");
+            if (headline.Text != "ЕСМ не получил ответ от ГИС МТ и ЛМ ЧЗ (514)." || !headline.Font.Bold ||
+                TextRenderer.MeasureText(headline.Text, headline.Font).Width > headline.ClientSize.Width ||
+                !caption.Text.Contains("ККТ 00105700000001") || !detailsButton.Enabled ||
+                overviewActions.PointToScreen(System.Drawing.Point.Empty) != actionPosition)
+                throw new Exception("The 514 result must fit above the overview actions without moving them.");
+            CheckAccessible(form, detailsButton);
+            Capture(form, "overview-514-920x640.png");
+            bool detailsShown = false;
+            form.BeginInvoke(new MethodInvoker(delegate
+            {
+                foreach (Form dialog in new List<Form>(OpenForms()))
+                {
+                    if (!dialog.Modal || dialog.Owner != form) continue;
+                    try
+                    {
+                        var text = Find<TextBox>(dialog, "kkt-details");
+                        detailsShown = dialog.Name == "kkt-operation-result" &&
+                            text.Text.Contains("(514)") && text.Text.Contains("Контроллер:") &&
+                            text.Text.Contains("00105700000001");
+                    }
+                    finally { dialog.Close(); }
+                    break;
+                }
+            }));
+            detailsButton.PerformClick();
+            if (!detailsShown) throw new Exception("Details must show the selected KKT's full result and endpoints.");
+            inventoryGrid.CurrentCell = inventoryGrid.Rows[1].Cells["KktSerial"];
+            if (headline.Text.Contains("514") || detailsButton.Visible)
+                throw new Exception("The result and its details must follow the selected KKT.");
+            inventoryGrid.CurrentCell = inventoryGrid.Rows[0].Cells["KktSerial"];
+            form.Size = new System.Drawing.Size(1000, 740);
+            Application.DoEvents();
             ((Button)Field(inventory, "_installControllerButton")).PerformClick();
             var overviewHost = (Control)Field(inventory, "_overviewEditorHost");
             if (!overviewHost.Visible || tabs.SelectedTab != (TabPage)Field(form, "_instancesTab") ||

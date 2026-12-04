@@ -503,8 +503,9 @@ try {
         throw "Disabled row actions need a visible availability reason."
     }
     $selectionActionHint = $selectionHintField.GetValue($page)
-    if ([string]::IsNullOrWhiteSpace($selectionActionHint.Text)) {
-        throw "The row-action availability reason is empty."
+    $selectionHeadline = $page.GetType().GetField("_selectionSummary", $flags).GetValue($page)
+    if ($selectionHeadline.Text -ne "Выберите кассу в таблице") {
+        throw "The overview without a selected KKT must tell the operator how to enable row actions."
     }
 
     $expectedNames = @(

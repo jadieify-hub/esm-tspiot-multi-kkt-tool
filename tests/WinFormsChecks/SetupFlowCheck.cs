@@ -216,6 +216,8 @@ public static class SetupFlowCheck
             HttpRequestMessage request, CancellationToken cancellation)
         {
             string path = request.RequestUri.AbsolutePath;
+            if (path == "/api/v1/codes/check" && request.Method == HttpMethod.Post)
+                return new HttpResponseMessage((HttpStatusCode)514);
             string json;
             if (request.Method == HttpMethod.Post)
             {

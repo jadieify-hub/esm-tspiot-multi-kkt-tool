@@ -6,64 +6,72 @@ namespace EsmTspiot.WinForms.Shared
 {
     public sealed class KktSelectionReport
     {
-        private readonly Label _summary;
-        private readonly TextBox _report;
-        private readonly Dictionary<string, string> _lastChecks = new Dictionary<string, string>(StringComparer.Ordinal);
-        private readonly Dictionary<string, string> _details = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Label _headline;
+        private readonly Label _caption;
+        private readonly Dictionary<string, Check> _checks = new Dictionary<string, Check>(StringComparer.Ordinal);
         private string _serial;
         private string _endpoints;
 
-        public KktSelectionReport(Label summary, TextBox report)
+        public KktSelectionReport(Label headline, Label caption)
         {
-            _summary = summary;
-            _report = report;
+            _headline = headline;
+            _caption = caption;
         }
+
+        internal bool HasResult { get { return SelectedCheck() != null; } }
 
         public string SelectedDetails
         {
             get
             {
-                string details;
-                return _serial != null && _details.TryGetValue(_serial, out details) ? details : null;
+                Check check = SelectedCheck();
+                return check == null ? null : check.Details + Environment.NewLine + Environment.NewLine +
+                    "Время операции: " + check.Time.ToString("HH:mm:ss") + Environment.NewLine + _endpoints;
             }
         }
 
         public void Select(string serial, string lm, string controller)
         {
-            if (_serial != serial)
-            {
-                _report.Clear();
-                _report.Visible = false;
-            }
             _serial = serial;
-            _endpoints = "ЛМ: " + lm + " · Контроллер: " + controller;
+            _endpoints = "Выбранный ЛМ: " + lm + Environment.NewLine + "Контроллер: " + controller;
             UpdateSummary();
         }
 
         public void Record(string serial, string operation, string result, string report)
         {
-            _details[serial] = report;
-            _lastChecks[serial] = DateTime.Now.ToString("HH:mm:ss") + " · " + operation + " · " + result;
-            if (_serial != serial) return;
-            _report.Text = report;
-            _report.Visible = true;
-            UpdateSummary();
+            _checks[serial] = new Check {
+                Operation = operation, Result = result, Details = report, Time = DateTime.Now
+            };
+            if (_serial == serial) UpdateSummary();
         }
 
         public void Clear()
         {
-            _lastChecks.Clear();
-            _details.Clear();
+            _checks.Clear();
             Select(null, null, null);
+        }
+
+        private Check SelectedCheck()
+        {
+            Check check;
+            return !string.IsNullOrEmpty(_serial) && _checks.TryGetValue(_serial, out check) ? check : null;
         }
 
         private void UpdateSummary()
         {
-            _summary.Visible = !string.IsNullOrEmpty(_serial);
-            if (string.IsNullOrEmpty(_serial)) { _summary.Text = string.Empty; return; }
-            string last;
-            _summary.Text = "ККТ " + _serial + " · " +
-                (_lastChecks.TryGetValue(_serial, out last) ? last + " · " : string.Empty) + _endpoints;
+            Check check = SelectedCheck();
+            string selected = string.IsNullOrEmpty(_serial) ? "Выберите кассу в таблице" : "ККТ " + _serial;
+            _headline.Text = check == null ? selected : check.Result;
+            _caption.Text = check == null ? string.Empty : check.Operation + " · " + check.Time.ToString("HH:mm") + " · " + selected;
+            _caption.Visible = check != null;
+        }
+
+        private sealed class Check
+        {
+            internal string Operation;
+            internal string Result;
+            internal string Details;
+            internal DateTime Time;
         }
     }
 }

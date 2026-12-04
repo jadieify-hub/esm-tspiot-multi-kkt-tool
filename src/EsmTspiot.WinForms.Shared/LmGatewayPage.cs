@@ -56,7 +56,7 @@ namespace EsmTspiot.WinForms.Shared
             _discoveryWorkflow = new LmGatewayDiscoveryWorkflow(apiClient);
             _bindingWorkflow = new LmGatewayBindingWorkflow(apiClient);
             _readbackWorkflow = new LmGatewayReadbackWorkflow(apiClient);
-            _selectionReport = new KktSelectionReport(_selectionSummary, _diagnosticsTextBox);
+            _selectionReport = new KktSelectionReport(_selectionSummary, _selectionCaption);
             InitializeServiceFeatures();
 
             Dock = DockStyle.Fill;
@@ -642,8 +642,8 @@ namespace EsmTspiot.WinForms.Shared
             if (idle && _esmDataStale)
                 _selectionActionHintLabel.Text = "Список ККТ устарел. Перед записью нажмите «Обновить данные».";
             UpdateSelectionSummary();
+            _showOverviewResult.Enabled = idle && _selectionReport.HasResult;
             UpdateOverviewLmEditor();
-            _showOverviewResult.Enabled = idle && !string.IsNullOrEmpty(_selectionReport.SelectedDetails);
             _cancelButton.Visible = _running;
             _cancelButton.Enabled = _running && _cancellation != null && !_cancellation.IsCancellationRequested;
             _serviceCancelButton.Visible = _running;

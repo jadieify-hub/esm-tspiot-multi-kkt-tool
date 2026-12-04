@@ -68,24 +68,25 @@ public static class LmRefreshCheck
 
     public static void CheckSelectionReport()
     {
-        using (var summary = new Label())
-        using (var report = new TextBox())
+        using (var headline = new Label())
+        using (var caption = new Label())
         {
-            var view = new KktSelectionReport(summary, report);
+            var view = new KktSelectionReport(headline, caption);
             view.Select("KKT1", "192.0.2.10:5995", "127.0.0.1:50063");
             view.Record("KKT1", "Диагностика ЛМ", "Ready", "Отчёт первой кассы");
-            if (!report.Visible || !summary.Text.Contains("Ready") || !summary.Text.Contains("192.0.2.10:5995"))
-                throw new Exception("The selected KKT must show its own endpoints and ESM result.");
+            if (headline.Text != "Ready" || !caption.Text.Contains("ККТ KKT1") ||
+                !view.SelectedDetails.Contains("192.0.2.10:5995") || !view.SelectedDetails.Contains("Отчёт первой кассы"))
+                throw new Exception("The last result must stand alone, with KKT context and technical details available separately.");
             view.Select("KKT2", "Автоматически на этом ПК", "127.0.0.1:50064");
             view.Record("KKT1", "Диагностика ЛМ", "Ready", "Поздний ответ первой кассы");
-            if (report.Visible || summary.Text.Contains("Ready") || !summary.Text.Contains("50064"))
+            if (view.SelectedDetails != null || headline.Text != "ККТ KKT2" || caption.Visible)
                 throw new Exception("An old or late result must never appear for a different KKT.");
             view.Select("KKT1", "192.0.2.10:5995", "127.0.0.1:50063");
-            if (report.Visible || !summary.Text.Contains("Ready"))
-                throw new Exception("Returning to a KKT must show its own last check in the summary.");
+            if (headline.Text != "Ready" || !view.SelectedDetails.Contains("Поздний ответ первой кассы"))
+                throw new Exception("Returning to a KKT must show its own last result.");
             view.Clear();
             view.Select("KKT1", "Автоматически на этом ПК", "Не подтверждён");
-            if (summary.Text.Contains("Ready")) throw new Exception("Results must not cross ESM destinations.");
+            if (view.SelectedDetails != null) throw new Exception("Results must not cross ESM destinations.");
         }
     }
 
@@ -294,11 +295,11 @@ public static class LmRefreshCheck
         if (api.DetailIds.Count != 1 || api.DetailIds[0] != "00105700000002")
             throw new Exception("Selected diagnostics must not read another KKT's details.");
         var grid = (DataGridView)typeof(LmGatewayPage).GetField("_grid", flags).GetValue(page);
-        var report = (TextBox)typeof(LmGatewayPage).GetField("_diagnosticsTextBox", flags).GetValue(page);
-        if (!report.Text.Contains("00105700000002") || (string)grid.CurrentRow.Cells["KktSerial"].Value != "00105700000002")
+        var report = (KktSelectionReport)typeof(LmGatewayPage).GetField("_selectionReport", flags).GetValue(page);
+        if (!report.SelectedDetails.Contains("00105700000002") || (string)grid.CurrentRow.Cells["KktSerial"].Value != "00105700000002")
             throw new Exception("Wizard diagnostics must select and report on the requested KKT in inventory.");
         grid.CurrentCell = grid.Rows[0].Cells["KktSerial"];
-        if (report.Text.Length != 0 || report.Visible)
+        if (report.SelectedDetails != null)
             throw new Exception("Changing the inventory row must remove the previous KKT's detailed report.");
     }
 
