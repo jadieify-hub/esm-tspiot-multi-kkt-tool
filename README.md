@@ -2,15 +2,15 @@
 
 Windows-приложение для регистрации ККТ АТОЛ в ЕСМ/ТС ПИоТ и настройки локальных модулей «Честного знака». Оно помогает подключить одну или несколько касс, выбрать ЛМ для каждого ИНН и проверить состояние контроллеров.
 
-**Стабильная версия 11.3.50.0** · [Скачать ZIP](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.50.0/MultiKKT-ESM-TSPioT-11.3.50.0.zip) · [Контрольная сумма SHA-256](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.50.0/SHA256SUMS-MultiKKT-11.3.50.0.txt) · [Страница выпуска](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/tag/v11.3.50.0)
+**Стабильная версия 11.3.56.0** · [Скачать ZIP](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.56.0/MultiKKT-ESM-TSPioT-11.3.56.0.zip) · [Контрольная сумма SHA-256](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.56.0/SHA256SUMS-MultiKKT-11.3.56.0.txt) · [Страница выпуска](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/tag/v11.3.56.0)
 
-[Инструкция оператора](INSTRUCTION_FOR_DUMMIES.md) · [Что нового](docs/releases/11.3.50.0.md) · [Документация](docs/README.md)
+[Инструкция оператора](INSTRUCTION_FOR_DUMMIES.md) · [Что нового](docs/releases/11.3.56.0.md) · [Документация](docs/README.md)
 
-![Мастер поиска и регистрации ККТ](docs/images/wizard-11.3.38.png)
+![Мастер поиска и регистрации ККТ](docs/images/wizard-11.3.56.png)
 
-![Обзор касс и состояния ЛМ](docs/images/inventory-11.3.38.png)
+![Обзор касс и состояния ЛМ](docs/images/inventory-11.3.56.png)
 
-Снимки сделаны на стенде с демонстрационными данными в версии 11.3.38.0.
+Снимки сделаны на стенде с демонстрационными данными в версии 11.3.56.0.
 
 [![CI](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/actions/workflows/ci.yml)
 
@@ -36,7 +36,7 @@ Windows-приложение для регистрации ККТ АТОЛ в Е
 
 ## Установка и обновление
 
-1. Скачайте `MultiKKT-ESM-TSPioT-11.3.50.0.zip` и `SHA256SUMS-MultiKKT-11.3.50.0.txt` из выпуска и проверьте SHA-256.
+1. Скачайте `MultiKKT-ESM-TSPioT-11.3.56.0.zip` и `SHA256SUMS-MultiKKT-11.3.56.0.txt` из выпуска и проверьте SHA-256.
 2. Распакуйте ZIP целиком в отдельную локальную папку.
 3. Запустите `MultiKKT-ESM-TSPioT.exe` и подтвердите запрос UAC.
 4. Откройте `INSTRUCTION_FOR_DUMMIES.txt` из поставки или через меню `Справка` → `Открыть инструкцию`.

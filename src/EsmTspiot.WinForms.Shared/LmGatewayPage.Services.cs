@@ -31,7 +31,7 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Label _setupActionHintLabel = new Label();
         private readonly Label _serviceCapabilityStatusLabel = new Label();
         private readonly ToolTip _serviceToolTip = new ToolTip();
-        private GroupBox _installerGroup;
+        private Label _installerHeading;
         private Label _installerDescriptionLabel;
         private readonly Dictionary<string, LmGatewayDraft> _serviceDrafts =
             new Dictionary<string, LmGatewayDraft>(StringComparer.Ordinal);
@@ -77,89 +77,91 @@ namespace EsmTspiot.WinForms.Shared
 
         private Control BuildInstallerPanel()
         {
-            GroupBox group = _installerGroup = new GroupBox
+            var table = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
                 AutoSize = true,
-                Margin = new Padding(0, 0, 0, 6)
-            };
-            TableLayoutPanel table = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                Padding = new Padding(6, 3, 6, 5),
+                Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap),
                 ColumnCount = 3,
-                RowCount = 5
+                RowCount = 6
             };
+            for (int row = 0; row < table.RowCount; row++)
+                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            Label description = _installerDescriptionLabel = new Label
+            _installerHeading = CreateServiceHeading();
+            _installerDescriptionLabel = new Label
             {
                 AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 6, 0, 5)
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap)
             };
             Label msiLabel = new Label
             {
                 Text = "Официальный MSI ЛМ ЧЗ",
                 AutoSize = true,
-                Anchor = AnchorStyles.Left
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0)
             };
             _localModuleInstallerPathTextBox.ReadOnly = true;
-            _localModuleInstallerPathTextBox.Dock = DockStyle.Fill;
-            ConfigureButton(_selectLocalModuleInstallerButton, "Выбрать MSI...");
+            _localModuleInstallerPathTextBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            _localModuleInstallerPathTextBox.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0);
+            ConfigureButton(_selectLocalModuleInstallerButton, "Выбрать MSI…");
+            _selectLocalModuleInstallerButton.Margin = Padding.Empty;
             _selectLocalModuleInstallerButton.Click += delegate
             {
                 SelectLocalModuleInstaller(this);
             };
             _localModuleInstallerStatusLabel.AutoSize = true;
             _localModuleInstallerStatusLabel.Dock = DockStyle.Fill;
+            _localModuleInstallerStatusLabel.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
             _localModuleInstallerStatusLabel.Text = "MSI ЛМ ЧЗ не выбран.";
             ConfigureButton(
                 _installControllerButton,
                 "Настроить подключение ЛМ ЧЗ…");
             _installControllerButton.Tag = "AutomaticSetup";
             _installControllerButton.Click += async delegate { await StartAutomaticSetupAsync(); };
-            _setupActionHintLabel.AutoSize = false;
+            _setupActionHintLabel.AutoSize = true;
             _setupActionHintLabel.Dock = DockStyle.Fill;
-            _setupActionHintLabel.MinimumSize = new Size(0, 32);
-            _setupActionHintLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _setupActionHintLabel.AutoEllipsis = true;
-            _setupActionHintLabel.Margin = new Padding(8, 0, 0, 4);
-            table.Controls.Add(description, 0, 0);
-            table.SetColumnSpan(description, 3);
-            table.Controls.Add(msiLabel, 0, 1);
-            table.Controls.Add(_localModuleInstallerPathTextBox, 1, 1);
-            table.Controls.Add(_selectLocalModuleInstallerButton, 2, 1);
-            table.Controls.Add(_localModuleInstallerStatusLabel, 1, 2);
+            _setupActionHintLabel.ForeColor = OperatorTheme.Muted;
+            _setupActionHintLabel.Margin = new Padding(0, OperatorTheme.SectionGap, 0, OperatorTheme.ControlGap);
+            table.Controls.Add(_installerHeading, 0, 0);
+            table.SetColumnSpan(_installerHeading, 3);
+            table.Controls.Add(_installerDescriptionLabel, 0, 1);
+            table.SetColumnSpan(_installerDescriptionLabel, 3);
+            table.Controls.Add(msiLabel, 0, 2);
+            table.Controls.Add(_localModuleInstallerPathTextBox, 1, 2);
+            table.Controls.Add(_selectLocalModuleInstallerButton, 2, 2);
+            table.Controls.Add(_localModuleInstallerStatusLabel, 1, 3);
             table.SetColumnSpan(_localModuleInstallerStatusLabel, 2);
-            table.Controls.Add(_setupActionHintLabel, 0, 3);
+            table.Controls.Add(_setupActionHintLabel, 0, 4);
             table.SetColumnSpan(_setupActionHintLabel, 3);
             Control manualStages = BuildManualStagePanel();
-            table.Controls.Add(manualStages, 0, 4);
+            table.Controls.Add(manualStages, 0, 5);
             table.SetColumnSpan(manualStages, 3);
-            group.Controls.Add(table);
-            return group;
+            return table;
         }
 
         private Control BuildOfficialControllerPanel()
         {
-            GroupBox group = new GroupBox
+            var panel = new TableLayoutPanel
             {
-                Text = "Штатный контроллер ЛМ ЧЗ",
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                Margin = new Padding(0, 0, 0, 6),
-                Padding = new Padding(8, 4, 8, 5)
+                Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1,
+                Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap)
             };
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            panel.Controls.Add(CreateServiceHeading("Штатный контроллер ЛМ ЧЗ"), 0, 0);
             _officialControllerStatusLabel.AutoSize = true;
             _officialControllerStatusLabel.Dock = DockStyle.Fill;
+            _officialControllerStatusLabel.Margin = Padding.Empty;
             _officialControllerStatusLabel.Text =
                 "Состояние установленного официального контроллера ЛМ ЧЗ " +
                 "будет проверено при обновлении.";
-            group.Controls.Add(_officialControllerStatusLabel);
-            return group;
+            panel.Controls.Add(_officialControllerStatusLabel, 0, 1);
+            return panel;
         }
 
         public bool SelectLocalModuleInstaller(IWin32Window owner)
@@ -201,11 +203,11 @@ namespace EsmTspiot.WinForms.Shared
             return SelectLocalModuleInstaller(owner);
         }
 
-        private bool ConfirmLocalModuleInstallerForInstallation(IWin32Window owner)
+        private bool ConfirmLocalModuleInstallerForInstallation(IWin32Window owner, string planText = null)
         {
             LocalModuleInstallerSelection selected =
                 LocalModuleInstallerPicker.ConfirmForInstallation(
-                    owner ?? this, _localModuleInstallerSelection);
+                    owner ?? this, _localModuleInstallerSelection, planText);
             if (selected == null) return false;
             _localModuleInstallerSelection = selected;
             ApplyLocalModuleInstallerSelection();
@@ -215,29 +217,19 @@ namespace EsmTspiot.WinForms.Shared
             return true;
         }
 
-        private async Task StartAutomaticSetupAsync()
+        private Task StartAutomaticSetupAsync()
         {
-            LmGatewayKkt selected = SelectedKkt;
-            if (selected == null || !selected.RegistrationConfirmed) return;
-            if (SetupRequested != null)
+            try { OpenOverviewLmEditor(); }
+            catch (Exception ex)
             {
-                SetupRequested(selected);
-                return;
+                if (!(ex is IOException) && !(ex is InvalidDataException) &&
+                    !(ex is UnauthorizedAccessException) && !(ex is InvalidOperationException)) throw;
+                DisposeOverviewLmEditor();
+                _statusLabel.Text = SensitiveDataMasker.Mask(ex.Message);
+                Log(_statusLabel.Text + Environment.NewLine);
+                UpdateActionState();
             }
-            await RunOperationAsync(
-                async delegate(CancellationToken token)
-                {
-                    LmGatewayKkt current = await ReadDiagnosticKktAsync(
-                        ValidateAndReadBaseUrl(), selected.KktSerial, token);
-                    var kkts = new List<LmGatewayKkt> { current };
-                    if (PromptLmSetup(this, kkts))
-                        await RunFullAutomaticLocalSetupFromHostAsync(kkts, token);
-                    else
-                        _statusLabel.Text = "Настройка ЛМ ЧЗ отложена; регистрация ККТ сохранена.";
-                },
-                FmuApiMode
-                    ? "Подготовка ЛМ ЧЗ для FMU-API..."
-                    : "Подготовка контроллеров и независимых ЛМ ЧЗ...");
+            return Task.FromResult(0);
         }
 
         public async Task<IList<LmGatewayKkt>>
@@ -948,7 +940,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private void UpdateServiceActionState(bool idle, bool hasKkts)
         {
-            _installerGroup.Text = FmuApiMode
+            _installerHeading.Text = FmuApiMode
                 ? "Подготовка ЛМ ЧЗ для FMU-API"
                 : "Независимые контроллеры ЛМ ЧЗ";
             _installerDescriptionLabel.Text = FmuApiMode
@@ -958,8 +950,8 @@ namespace EsmTspiot.WinForms.Shared
                     "Для каждой ККТ создаётся отдельная служба; ЛМ ЧЗ можно " +
                     "установить и инициализировать позже.";
             _installControllerButton.Text = FmuApiMode
-                ? "Подготовить ЛМ ЧЗ выбранной ККТ"
-                : "Изменить настройки ЛМ ЧЗ выбранной ККТ";
+                ? "Подготовить ЛМ…"
+                : "Изменить ЛМ…";
             LmServiceInventoryItem selected = GetSelectedInventoryItem();
             bool managed = selected != null && selected.Role == LmServiceRole.Managed;
             LmGatewayBindingSessionRow selectedSession = GetSelectedSessionRow();
@@ -1436,6 +1428,8 @@ namespace EsmTspiot.WinForms.Shared
                     return "Настроена, ожидает проверки";
                 case LmGatewayBindingStatus.Cancelled:
                     return "Не выполнена";
+                case LmGatewayBindingStatus.BindingFailed:
+                    return "Не записана";
                 default:
                     return "Требуется проверка";
             }

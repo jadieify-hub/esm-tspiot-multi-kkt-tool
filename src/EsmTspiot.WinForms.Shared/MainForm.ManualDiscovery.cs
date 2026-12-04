@@ -19,7 +19,6 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Button _setupSelectedButton = new Button();
         private readonly Button _manualStopButton = new Button();
         private readonly Label _manualDiscoveryHint = new Label();
-        private readonly AntdUI.Panel _wizardEmptyState = new AntdUI.Panel();
         private readonly FlowLayoutPanel _manualDiscoveryToolbar = new FlowLayoutPanel();
         private readonly CheckBox _manualFallbackToggle = new CheckBox();
         private readonly Dictionary<string, TspiotFormInput> _manualInputs =
@@ -40,7 +39,7 @@ namespace EsmTspiot.WinForms.Shared
         private Control BuildDiscoveredKktsPanel()
         {
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
-                RowCount = 3, MinimumSize = new Size(0, 70) };
+                RowCount = 3, MinimumSize = new Size(0, 70), Margin = Padding.Empty };
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -74,7 +73,7 @@ namespace EsmTspiot.WinForms.Shared
             for (int index = 0; index < columnWeights.Length; index++)
             {
                 _discoveredKktsGrid.Columns[index].FillWeight = columnWeights[index];
-                _discoveredKktsGrid.Columns[index].MinimumWidth = index == 3 ? 45 : 60;
+                _discoveredKktsGrid.Columns[index].MinimumWidth = 45;
                 _discoveredKktsGrid.Columns[index].SortMode = DataGridViewColumnSortMode.NotSortable;
             }
             _discoveredKktsGrid.Columns["Состояние"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
@@ -82,10 +81,13 @@ namespace EsmTspiot.WinForms.Shared
             _discoveredKktsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             _discoveredKktsGrid.RowTemplate.Height = 28;
             OperatorTheme.Grid(_discoveredKktsGrid);
+            _discoveredKktsGrid.ColumnHeadersHeight = 29;
+            _discoveredKktsGrid.RowTemplate.Height = 29;
+            _discoveredKktsGrid.DefaultCellStyle.Padding = new Padding(4, 3, 3, 3);
             _discoveredKktsGrid.Columns.Add("Organization", "Организация");
             _discoveredKktsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             string[] columnOrder = { "ККТ", "Organization", "ИНН", "COM", "Состояние", "ЛМ ЧЗ", "ФН", "Порт ЕСМ", "Порт ПО" };
-            int[] widths = { 180, 230, 125, 72, 160, 160, 180, 85, 85 };
+            int[] widths = { 118, 114, 94, 57, 126, 85, 138, 50, 65 };
             for (int index = 0; index < columnOrder.Length; index++)
             {
                 var column = _discoveredKktsGrid.Columns[columnOrder[index]];
@@ -93,31 +95,26 @@ namespace EsmTspiot.WinForms.Shared
                 column.DisplayIndex = index;
                 column.Width = widths[index];
             }
-            _discoveredKktsGrid.Columns["ККТ"].HeaderText = "Серийный номер ККТ";
-            _discoveredKktsGrid.Columns["ККТ"].MinimumWidth = 180;
+            _discoveredKktsGrid.Columns["ККТ"].HeaderText = "Серийный №";
+            _discoveredKktsGrid.Columns["ККТ"].MinimumWidth = 116;
+            _discoveredKktsGrid.Columns["Порт ЕСМ"].HeaderText = "ЕСМ";
+            _discoveredKktsGrid.Columns["Порт ЕСМ"].ToolTipText = "Порт службы экземпляра ЕСМ";
+            _discoveredKktsGrid.Columns["Порт ПО"].HeaderText = "ПО";
+            _discoveredKktsGrid.Columns["Порт ПО"].ToolTipText = "Порт для Frontol или другого кассового ПО";
+            _discoveredKktsGrid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
             _discoveredKktsGrid.Columns["ККТ"].FillWeight = 230;
             _discoveredKktsGrid.Columns["ИНН"].AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-            _discoveredKktsGrid.Columns["ИНН"].Width = 125;
+            _discoveredKktsGrid.Columns["ИНН"].Width = 94;
             _discoveredKktsGrid.Columns["COM"].AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-            _discoveredKktsGrid.Columns["COM"].Width = 72;
+            _discoveredKktsGrid.Columns["COM"].Width = 57;
+            foreach (string valueColumn in new[] { "ККТ", "ФН", "COM", "Порт ЕСМ", "Порт ПО" })
+                _discoveredKktsGrid.Columns[valueColumn].DefaultCellStyle.Padding = new Padding(3, 0, 1, 0);
+            _discoveredKktsGrid.Columns["Порт ПО"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
+            _discoveredKktsGrid.Columns["COM"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
             _discoveredKktsGrid.Columns["COM"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             _discoveredKktsGrid.CurrentCellChanged += delegate { SelectManualDiscoveredKkt(); };
-            var gridHost = new Panel { Dock = DockStyle.Fill };
-            gridHost.Controls.Add(_discoveredKktsGrid);
-            _wizardEmptyState.Dock = DockStyle.Fill;
-            _wizardEmptyState.Back = _wizardEmptyState.BackColor = OperatorTheme.Soft;
-            _wizardEmptyState.BorderColor = OperatorTheme.Line;
-            _wizardEmptyState.BorderWidth = 1;
-            _wizardEmptyState.Radius = 4;
-            _wizardEmptyState.Padding = new Padding(22, 16, 20, 12);
-            var emptyTitle = new Label { Text = "Подключите кассы — остальное по шагам", Dock = DockStyle.Top,
-                Height = 36, Font = new Font("Segoe UI", 14F, FontStyle.Bold), ForeColor = OperatorTheme.Ink };
-            var emptyHint = new Label { Text = "Подключите ККТ по USB/VCOM.\r\nЗакройте Frontol и тест драйвера АТОЛ.\r\nЛокальный или удалённый ЛМ выберем после регистрации.",
-                Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10F), ForeColor = OperatorTheme.Muted };
-            _wizardEmptyState.Controls.Add(emptyHint);
-            _wizardEmptyState.Controls.Add(emptyTitle);
-            gridHost.Controls.Add(_wizardEmptyState);
-            panel.Controls.Add(gridHost, 0, 1);
+            _discoveredKktsGrid.Margin = Padding.Empty;
+            panel.Controls.Add(_discoveredKktsGrid, 0, 1);
             _manualDiscoveryHint.AutoSize = true;
             _manualDiscoveryHint.Text = "Список пуст. Нажмите «Найти ККТ» или раскройте ручные операции ниже.";
             panel.Controls.Add(_manualDiscoveryHint, 0, 2);
@@ -140,8 +137,10 @@ namespace EsmTspiot.WinForms.Shared
         private Control BuildManualFallbackPanel()
         {
             var panel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown, WrapContents = false };
+                FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0) };
             var toggle = _manualFallbackToggle;
+            toggle.Margin = Padding.Empty;
             toggle.Text = "Отдельные операции и ручной ввод";
             toggle.AutoSize = true;
             var details = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top,
@@ -231,6 +230,8 @@ namespace EsmTspiot.WinForms.Shared
                 _baseUrlTextBox.Text.Trim(), _dkktPortTextBox.Text.Trim(), cancellation, true);
             AppendBulkDiscovery(scan.Discovery);
             _manualScan = scan;
+            ClearWizardPending();
+            ClearWizardLmDrafts();
             FillDiscoveredKkts(scan);
             UpdateWizardSelection();
         }
@@ -268,6 +269,7 @@ namespace EsmTspiot.WinForms.Shared
             foreach (string serial in new List<string>(_wizardKnownKkts.Keys))
                 if (!_manualRegistered.Contains(serial))
                 { _wizardKnownKkts.Remove(serial); _wizardKktResults.Remove(serial); }
+            string priorSelection = _manualSelectedSerial;
             _fillingManualGrid = true;
             try
             {
@@ -280,10 +282,15 @@ namespace EsmTspiot.WinForms.Shared
                     int row = _discoveredKktsGrid.Rows.Add(pair.Key, pair.Value.FnSerial, pair.Value.KktInn,
                         target == null ? "—" : target.Port.PortName, pair.Value.Port, pair.Value.SoftPort,
                         block != null ? block.Details : _manualRegistered.Contains(pair.Key) ? "Зарегистрирована" : ManualPortsAreFixed(pair.Key) ? "Экземпляр создан" : "Не зарегистрирована",
-                        block != null ? "Настройка заблокирована" : _wizardKktResults.ContainsKey(pair.Key) ? _wizardKktResults[pair.Key] : "Не настраивался");
+                        block != null ? "Настройка заблокирована" : _wizardKktResults.ContainsKey(pair.Key) ? _wizardKktResults[pair.Key] : "Не настроен");
                     _discoveredKktsGrid.Rows[row].Tag = pair.Key;
                     string organization = _organizations.GetName(pair.Key, pair.Value.KktInn);
                     OperatorTheme.SetOrganizationCell(_discoveredKktsGrid.Rows[row], organization);
+                }
+                if (_discoveredKktsGrid.Rows.Count > 0)
+                {
+                    _discoveredKktsGrid.CurrentCell = _discoveredKktsGrid.Rows[0].Cells[0];
+                    if (priorSelection != null) SelectWizardRow(priorSelection);
                 }
                 _manualSelectedSerial = null;
             }
@@ -367,6 +374,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task<LmGatewayKkt> RegisterManualSelectionCoreAsync(CancellationToken cancellation)
         {
+            RequireFreshEsmData();
             _registrationSupportPending = _registrationProcessFinished = false;
             bool registeredNow = false;
             SaveSelectedManualInput();

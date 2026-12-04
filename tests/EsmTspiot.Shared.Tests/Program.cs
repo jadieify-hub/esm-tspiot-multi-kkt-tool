@@ -4031,14 +4031,18 @@ namespace EsmTspiot.Shared.Tests
             string info = CreateLmInfoJson(kkt.KktSerial, kkt.KktInn, "127.0.0.1", 5995);
             api.LmInfoResponses.Enqueue(Success(info.Replace("ready", "initialization")));
             api.LmInfoResponses.Enqueue(Success(info));
+            var observed = new List<string>();
+            Action<LmGatewayReadbackObservation> capture = item => observed.Add(item.LmStatus);
             string status = workflow.ReadInitializationResultAsync(url, kkt, Success("{}"),
-                CancellationToken.None).GetAwaiter().GetResult();
+                CancellationToken.None, capture).GetAwaiter().GetResult();
             AssertContains(status, "Идёт инициализация (initialization)");
             AssertEqual(1, api.LmInfoCalls, "Accepted initialization reads once and returns before Ready.");
             status = workflow.ReadInitializationResultAsync(url, kkt,
-                Failure(409, "{\"error\":{\"code\":2073}}"), CancellationToken.None).GetAwaiter().GetResult();
+                Failure(409, "{\"error\":{\"code\":2073}}"), CancellationToken.None, capture).GetAwaiter().GetResult();
             AssertEqual("Инициализация уже идёт", status, "2073 confirms initialization directly.");
             AssertEqual(1, api.LmInfoCalls, "2073 should not trigger any status requests.");
+            AssertEqual(1, observed.Count, "Only an actual readback may update the displayed state.");
+            AssertEqual("initialization", observed[0], "Display the observed LM state.");
         }
 
         private static string CreateLmInfoJson(

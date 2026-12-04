@@ -28,29 +28,25 @@ namespace EsmTspiot.WinForms.Shared
             BackColor = OperatorTheme.Surface;
             Shown += delegate { OperatorTheme.Dialog(this); };
             MinimizeBox = MaximizeBox = ShowInTaskbar = false;
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12),
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(OperatorTheme.WorkspaceInset),
                 ColumnCount = 1, RowCount = 3 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(700, 0),
+            root.Controls.Add(new Label { AutoSize = true, Dock = DockStyle.Fill,
                 Text = "Один ЛМ ЧЗ на ИНН. Выберите автоматическую настройку или укажите готовый модуль. " +
                     "Учётные данные используются только до закрытия программы.",
                 Margin = new Padding(0, 0, 0, 8) }, 0, 0);
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            _editor = new LmSetupEditor(kkts, remote, credentials, false);
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+            _editor = new LmSetupEditor(kkts, remote, credentials, false, restorePlacement: true);
             scroll.Controls.Add(_editor);
             root.Controls.Add(scroll, 0, 1);
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
             var defer = new Button { Name = "lm-defer", Text = "Отложить",
                 AutoSize = true, DialogResult = DialogResult.Cancel };
             var configure = new Button { Name = "lm-configure", Text = "Настроить", AutoSize = true };
             configure.Click += delegate { ConfirmSetup(); };
-            buttons.Controls.Add(defer);
-            buttons.Controls.Add(configure);
-            root.Controls.Add(buttons, 0, 2);
+            root.Controls.Add(OperatorTheme.DialogActions(defer, configure), 0, 2);
             Controls.Add(root);
             AcceptButton = configure;
             CancelButton = defer;

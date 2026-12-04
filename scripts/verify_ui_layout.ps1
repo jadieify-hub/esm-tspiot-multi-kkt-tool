@@ -49,6 +49,7 @@ try {
         (Join-Path $repoRoot "tests\WinFormsChecks\WizardFlowCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\AntdWorkingCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\CompactLayoutCheck.cs") `
+        (Join-Path $repoRoot "tests\WinFormsChecks\SmallWindowCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\UiCheckRunner.cs")
     if ($LASTEXITCODE -ne 0) { throw "LM refresh check compilation failed." }
     [System.Reflection.Assembly]::Load([IO.File]::ReadAllBytes($refreshCheckPath)) | Out-Null
@@ -181,13 +182,9 @@ try {
         throw "Private method not found: ClearLocalModuleInstallerSelection"
     }
     $clearMethod.Invoke($page, @()) | Out-Null
-    $updateAutomaticSelection = $formType.GetMethod(
-        "UpdateAutomaticInstallerSelection",
-        $flags)
-    if ($null -eq $updateAutomaticSelection) {
-        throw "Private method not found: UpdateAutomaticInstallerSelection"
+    if ($page.HasLocalModuleInstallerSelection) {
+        throw "The cleared selection must not leave a stale MSI active."
     }
-    $updateAutomaticSelection.Invoke($form, @()) | Out-Null
     $workspaceTabs = Get-PrivateFieldValue -Instance $form -Name "_workspaceTabs"
     $automationTab = Get-PrivateFieldValue -Instance $form -Name "_automationTab"
     $manualKktTab = Get-PrivateFieldValue -Instance $form -Name "_manualKktTab"
@@ -515,6 +512,7 @@ try {
         "KktSerial",
         "Organization",
         "LmState",
+        "LmObservedState",
         "KktInn",
         "KktServicePort",
         "KktSoftwarePort",
@@ -682,11 +680,7 @@ try {
     $page.GetType().GetMethod("FillRows", $flags).Invoke(
         $page, [object[]]@("")) | Out-Null
 
-    $expectedBindText = -join @(
-        [char]0x041F, [char]0x0440, [char]0x0438, [char]0x0432,
-        [char]0x044F, [char]0x0437, [char]0x0430, [char]0x0442,
-        [char]0x044C, [char]0x0020, [char]0x043A, [char]0x0020,
-        [char]0x0415, [char]0x0421, [char]0x041C)
+    $expectedBindText = Get-Utf8Text("0J/RgNC40LLRj9C30LDRgtGMINCy0YvQsdGA0LDQvdC90YPRjiDQmtCa0KI=")
     if ($bindButton.Text -ne $expectedBindText -or
         $bindButton.Tag -ne "BindSelectedEsm") {
         throw "The LM page must expose one explicit selected-row ESM binding action."
@@ -729,7 +723,8 @@ try {
     $secondDefaults.Password = ""
     $bindingDialogConstructor = $bindingDialogType.GetConstructors(
         [System.Reflection.BindingFlags]::Instance -bor
-        [System.Reflection.BindingFlags]::NonPublic)[0]
+        [System.Reflection.BindingFlags]::NonPublic) |
+        Where-Object { $_.GetParameters().Length -eq 3 }
     $bindingArguments = New-Object object[] 3
     $bindingArguments[0] = "00105700000001"
     $bindingArguments[1] = "1234567894"
@@ -983,10 +978,11 @@ try {
     if ($installButton.Tag -ne "AutomaticSetup") {
         throw "The installer action must expose the single automatic setup command."
     }
-    $expectedCreateKitsText = Get-Utf8Text(
-        "0J3QsNGB0YLRgNC+0LjRgtGMINC60L7QvdGC0YDQvtC70LvQtdGA0Ysg0Lgg0JvQnCDQp9CX")
-    if ($installButton.Text -notmatch (Get-Utf8Text '0JvQnCDQp9CX')) {
-        throw "The LM-tab action must configure direct controllers and local modules."
+    $settingsActionTexts = @(
+        (Get-Utf8Text("0JjQt9C80LXQvdC40YLRjCDQm9Cc4oCm")),
+        (Get-Utf8Text("0J/QvtC00LPQvtGC0L7QstC40YLRjCDQm9Cc4oCm")))
+    if ($installButton.Text -notin $settingsActionTexts) {
+        throw "The inventory must offer the compact selected-KKT LM editor."
     }
     if ($removeAllButton.Tag -ne "RemoveAllCreatedComponents" -or
         $removeAllButton.Text -ne (Get-Utf8Text(
@@ -1031,7 +1027,7 @@ try {
     $manualStageActions = @(
         @{ Field = "_ensureLocalModulesButton"; Tag = "EnsureLocalModules"; Text = "0KjQsNCzIDE6INCb0Jwg0KfQlw==" },
         @{ Field = "_ensureControllersButton"; Tag = "EnsureControllers"; Text = "0KjQsNCzIDI6INC60L7QvdGC0YDQvtC70LvQtdGA0Ys=" },
-        @{ Field = "_bindAllEsmButton"; Tag = "BindReadyEsm"; Text = "0KjQsNCzIDM6INC/0YDQuNCy0Y/Qt9C60LAg0Log0JXQodCc" },
+        @{ Field = "_bindAllEsmButton"; Tag = "BindReadyEsm"; Text = "0KjQsNCzIDM6INC/0YDQuNCy0Y/Qt9Cw0YLRjCDRgdC/0LjRgdC+0Log0JrQmtCi" },
         @{ Field = "_readbackEsmButton"; Tag = "ReadbackEsm"; Text = "0JTQuNCw0LPQvdC+0YHRgtC40LrQsCDQv9C+INCV0KHQnA==" })
     foreach ($manualStage in $manualStageActions) {
         $manualStageButton = Get-PrivateFieldValue -Instance $page -Name $manualStage.Field

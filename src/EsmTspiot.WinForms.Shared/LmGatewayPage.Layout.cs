@@ -10,20 +10,24 @@ namespace EsmTspiot.WinForms.Shared
         private void BuildLayout()
         {
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
-                Padding = new Padding(10) };
+                Margin = Padding.Empty };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             for (int index = 2; index < 6; index++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
+            var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+                Margin = Padding.Empty };
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             toolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             var refresh = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty };
             ConfigureButton(_refreshButton, "Обновить данные");
             ConfigureButton(_cancelButton, "Остановить");
+            _refreshButton.Margin = _cancelButton.Margin = new Padding(0, 0, OperatorTheme.ControlGap, 0);
+            _serviceToolTip.SetToolTip(_refreshButton, "Получить актуальные состояния ККТ и ЛМ ЧЗ из ЕСМ.");
+            _serviceToolTip.SetToolTip(_cancelButton, "Остановить выполняемую операцию.");
             _refreshButton.Click += async delegate { await RefreshAsync(); };
             _cancelButton.Click += delegate { CancelCurrentOperation(); };
             _cancelButton.Visible = false;
@@ -33,7 +37,7 @@ namespace EsmTspiot.WinForms.Shared
             _statusLabel.AutoEllipsis = true;
             _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
             _statusLabel.Text = "Нажмите «Обновить данные», чтобы получить фактические состояния.";
-            _statusLabel.Margin = new Padding(8, 6, 0, 4);
+            _statusLabel.Margin = new Padding(OperatorTheme.ControlGap, 0, OperatorTheme.SectionGap, 0);
             _statusLabel.TextChanged += delegate
             {
                 _serviceToolTip.SetToolTip(_statusLabel, _statusLabel.Text);
@@ -42,35 +46,54 @@ namespace EsmTspiot.WinForms.Shared
             toolbar.Controls.Add(refresh, 0, 0);
             toolbar.Controls.Add(_statusLabel, 1, 0);
             ConfigureButton(_showServiceOperationsButton, "Служебные операции…");
+            _serviceToolTip.SetToolTip(_showServiceOperationsButton, "Открыть окно привязки к ЕСМ, удаления и очистки комплектов.");
             _showServiceOperationsButton.Name = "service-operations";
             _showServiceOperationsButton.Click += delegate { ShowServiceOperations(); };
+            _showServiceOperationsButton.Margin = Padding.Empty;
             toolbar.Controls.Add(_showServiceOperationsButton, 2, 0);
             root.Controls.Add(toolbar, 0, 0);
             ConfigureGrid();
             _grid.CurrentCellChanged += delegate
             {
                 if (_loadingGrid) return;
+                _selectionActionHintLabel.Text = string.Empty;
                 UpdateActionState();
                 if (KktSelectionChanged != null) KktSelectionChanged();
             };
+            _grid.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
             root.Controls.Add(_grid, 0, 1);
-            _selectionActionHintLabel.AutoSize = true;
-            _selectionActionHintLabel.Margin = new Padding(0, 6, 0, 4);
+            _selectionActionHintLabel.AutoSize = false;
+            _selectionActionHintLabel.AutoEllipsis = true;
+            _selectionActionHintLabel.Dock = DockStyle.Fill;
+            _selectionActionHintLabel.Height = Font.Height + 3;
+            _selectionActionHintLabel.Margin = Padding.Empty;
             root.Controls.Add(_selectionSummary, 0, 2);
             root.Controls.Add(_selectionActionHintLabel, 0, 3);
-            root.SizeChanged += delegate {
-                _selectionSummary.MaximumSize = new Size(System.Math.Max(1, root.ClientSize.Width - root.Padding.Horizontal), 0);
+            _selectionSummary.AutoSize = false;
+            _selectionSummary.AutoEllipsis = true;
+            _selectionSummary.Dock = DockStyle.Fill;
+            _selectionSummary.Height = Font.Height + 4;
+            _selectionSummary.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
+            _selectionSummary.TextChanged += delegate {
+                _serviceToolTip.SetToolTip(_selectionSummary, _selectionSummary.Text);
+            };
+            _selectionActionHintLabel.TextChanged += delegate {
+                _serviceToolTip.SetToolTip(_selectionActionHintLabel, _selectionActionHintLabel.Text);
             };
 
             _serviceOperationsWindow = BuildServiceOperationsWindow();
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+            var actions = _overviewActions = new FlowLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = Padding.Empty
+            };
             actions.Controls.Add(_installControllerButton);
             actions.Controls.Add(_readbackEsmButton);
-            ConfigureButton(_initializeLmButton, "Инициализировать ЛМ ЧЗ…");
+            ConfigureButton(_initializeLmButton, "Инициализировать…");
+            _serviceToolTip.SetToolTip(_initializeLmButton, "Запустить инициализацию ЛМ ЧЗ через ЕСМ выбранной ККТ.");
             _initializeLmButton.Click += async delegate { await InitializeSelectedLmAsync(); };
             actions.Controls.Add(_initializeLmButton);
             ConfigureButton(_checkGismtButton, "Проверить связь с ЧЗ");
+            _serviceToolTip.SetToolTip(_checkGismtButton, "Проверить доступность ЧЗ для выбранной ККТ.");
             _checkGismtButton.Name = "check-gismt";
             _checkGismtButton.Click += async delegate
             {
@@ -78,23 +101,34 @@ namespace EsmTspiot.WinForms.Shared
                 if (kkt != null) await CheckGismtForKktAsync(kkt.KktSerial);
             };
             actions.Controls.Add(_checkGismtButton);
-            ConfigureButton(_showDetailsButton, "Сведения о кассе…");
+            ConfigureButton(_showDetailsButton, "Сведения…");
+            _serviceToolTip.SetToolTip(_showDetailsButton, "Показать все данные выбранной строки отдельным окном.");
             _showDetailsButton.Click += delegate {
                 using (Form dialog = BuildKktDetailsDialog())
                     if (dialog != null) dialog.ShowDialog(FindForm());
             };
             actions.Controls.Add(_showDetailsButton);
-            _installControllerButton.Text = "Изменить настройки ЛМ ЧЗ выбранной ККТ";
+            ConfigureButton(_showOverviewResult, "Результат…");
+            _showOverviewResult.Click += delegate {
+                string report = _selectionReport.SelectedDetails;
+                if (string.IsNullOrEmpty(report)) return;
+                using (Form dialog = BuildOverviewTextDialog("Результат по ККТ", "kkt-operation-result", report))
+                    dialog.ShowDialog(FindForm());
+            };
+            actions.Controls.Add(_showOverviewResult);
+            ConfigureButton(_readbackEsmButton, "Диагностика ЛМ");
+            _installControllerButton.Text = "Изменить ЛМ…";
             OperatorTheme.Button(_installControllerButton, true);
+            _installControllerButton.Height = 29;
+            foreach (Control button in actions.Controls)
+                button.Margin = new Padding(0, 0, OperatorTheme.SectionGap, OperatorTheme.ControlGap);
             root.Controls.Add(actions, 0, 4);
-            _diagnosticsTextBox.Multiline = _diagnosticsTextBox.ReadOnly = true;
-            _diagnosticsTextBox.BackColor = SystemColors.Window;
-            _diagnosticsTextBox.Dock = DockStyle.Top;
-            _diagnosticsTextBox.Height = 132;
-            _diagnosticsTextBox.ScrollBars = ScrollBars.Vertical;
-            _diagnosticsTextBox.Visible = false;
-            root.Controls.Add(_diagnosticsTextBox, 0, 5);
-            Controls.Add(OperatorTheme.Card(root, false));
+            root.Controls.Add(BuildOverviewLmEditorHost(), 0, 5);
+            Disposed += delegate {
+                DisposeOverviewLmEditor();
+                _diagnosticsTextBox.Dispose();
+            };
+            Controls.Add(root);
         }
 
         private void ConfigureGrid()
@@ -111,19 +145,24 @@ namespace EsmTspiot.WinForms.Shared
             _grid.ScrollBars = ScrollBars.Both;
             _grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             OperatorTheme.Grid(_grid);
-            _grid.ColumnHeadersHeight = 44;
-            AddColumn("KktOrdinal", "№", 42);
-            AddColumn("KktSerial", "Серийный № ККТ", 175);
-            AddColumn("Organization", "Организация", 230);
-            AddColumn("LmState", "Состояние ЛМ", 150, wrap: true);
-            AddColumn("KktInn", "ИНН", 125);
-            AddColumn("KktServicePort", "Порт ЕСМ", 75);
-            AddColumn("KktSoftwarePort", "Порт ПО", 75, "softPort для Frontol или другой кассовой программы.");
-            AddColumn("DesiredLmEndpoint", "ЛМ ЧЗ · выбранный адрес", 180, wrap: true);
-            AddColumn("LmEndpoint", "ЛМ ЧЗ · учтённый адрес", 180, wrap: true);
-            AddColumn("LmTargetState", "Применение адреса ЛМ", 195, wrap: true);
-            AddColumn("ControllerEndpoint", "Контроллер для ЕСМ", 180, wrap: true);
-            AddColumn("EsmLinkState", "Привязка к ЕСМ", 175, wrap: true);
+            _grid.AccessibleName = "Обзор ККТ и ЛМ ЧЗ";
+            _grid.AccessibleDescription = "Таблица зарегистрированных касс и состояния локальных модулей ЧЗ.";
+            _grid.ColumnHeadersHeight = 35;
+            _grid.RowTemplate.Height = 29;
+            _grid.DefaultCellStyle.Padding = new Padding(4, 3, 3, 3);
+            AddColumn("KktOrdinal", "№", 34);
+            AddColumn("KktSerial", "Серийный № ККТ", 130);
+            AddColumn("Organization", "Организация", 153);
+            AddColumn("LmState", "ЛМ на ПК", 115, wrap: true);
+            AddColumn("LmObservedState", "ЛМ по ЕСМ", 115, "Состояние последней диагностики или чтения после инициализации.", wrap: true);
+            AddColumn("KktInn", "ИНН", 104);
+            AddColumn("KktServicePort", "Порт ЕСМ", 65);
+            AddColumn("KktSoftwarePort", "Порт ПО", 65, "softPort для Frontol или другой кассовой программы.");
+            AddColumn("DesiredLmEndpoint", "ЛМ ЧЗ · выбранный адрес", 128, wrap: true);
+            AddColumn("LmEndpoint", "ЛМ ЧЗ · учтённый адрес", 128, wrap: true);
+            AddColumn("LmTargetState", "Применение адреса ЛМ", 128, wrap: true);
+            AddColumn("ControllerEndpoint", "Контроллер для ЕСМ", 126, wrap: true);
+            AddColumn("EsmLinkState", "Привязка к ЕСМ", 120, wrap: true);
             AddColumn("LmRole", "Тип", 90, "Базовый поставщицкий ЛМ или независимый клон.");
             AddColumn("LmInstallRoot", "Каталог ЛМ", 220, "Фактический каталог установки ЛМ ЧЗ.");
             AddColumn("LmOwnership", "Владение", 180, "Создан программой или сохранён как поставщицкий компонент.");
@@ -146,7 +185,8 @@ namespace EsmTspiot.WinForms.Shared
             OperatorTheme.Button(button, false);
             button.Text = text;
             button.AutoSize = true;
-            button.Margin = new Padding(0, 0, 6, 4);
+            button.Height = 29;
+            button.Margin = new Padding(0, 0, 6, 2);
             button.Padding = Padding.Empty;
         }
 

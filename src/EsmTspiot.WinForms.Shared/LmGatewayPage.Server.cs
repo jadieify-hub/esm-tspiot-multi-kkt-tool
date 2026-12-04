@@ -34,199 +34,203 @@ namespace EsmTspiot.WinForms.Shared
                     MessageBoxIcon.Information);
                 return;
             }
-            using (Form dialog = new Form())
-            {
-                dialog.Text = "Сервер ЛМ ЧЗ";
-                dialog.Icon = OperatorTheme.AppIcon;
-                dialog.StartPosition = FormStartPosition.CenterParent;
-                dialog.FormBorderStyle = FormBorderStyle.Sizable;
-                dialog.MinimizeBox = false;
-                dialog.ShowInTaskbar = false;
-                dialog.ClientSize = new Size(780, 480);
-                dialog.MinimumSize = new Size(640, 400);
-                dialog.Font = new Font("Segoe UI", 10F);
-                dialog.ForeColor = OperatorTheme.Ink;
-                dialog.BackColor = OperatorTheme.Surface;
-
-                TableLayoutPanel layout = new TableLayoutPanel();
-                layout.Dock = DockStyle.Fill;
-                layout.Padding = new Padding(10);
-                layout.ColumnCount = 1;
-                layout.RowCount = 6;
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                dialog.Controls.Add(layout);
-
-                Label intro = new Label();
-                intro.AutoSize = true;
-                intro.MaximumSize = new Size(740, 0);
-                intro.Margin = new Padding(0, 0, 0, 8);
-                intro.Text =
-                    "Этот компьютер держит ЛМ ЧЗ для касс. ИНН здесь не нужен: " +
-                    "экземпляры идут по номерам, ИНН ЛМ получит при " +
-                    "инициализации. На кассе укажите адрес нужного ЛМ из " +
-                    "таблицы. Правило брандмауэра открывает порт API для " +
-                    "локальной подсети во всех профилях сети.";
-                layout.Controls.Add(intro, 0, 0);
-
-                FlowLayoutPanel msiRow = CreateServerRow();
-                Button selectMsi = new Button();
-                selectMsi.AutoSize = true;
-                selectMsi.Text = "Выбрать MSI ЛМ ЧЗ...";
-                Label msiLabel = new Label();
-                msiLabel.AutoSize = true;
-                msiLabel.Margin = new Padding(6, 8, 0, 0);
-                msiRow.Controls.Add(selectMsi);
-                msiRow.Controls.Add(msiLabel);
-                layout.Controls.Add(msiRow, 0, 1);
-
-                FlowLayoutPanel countRow = CreateServerRow();
-                Label countLabel = new Label();
-                countLabel.AutoSize = true;
-                countLabel.Margin = new Padding(0, 8, 6, 0);
-                countLabel.Text = "Сколько ЛМ нужно:";
-                NumericUpDown count = new NumericUpDown();
-                count.Minimum = 0;
-                count.Maximum = LocalModuleServerKey.MaximumCount;
-                count.Width = 60;
-                count.Margin = new Padding(0, 5, 6, 0);
-                Button apply = new Button();
-                apply.AutoSize = true;
-                apply.Text = "Установить / привести к числу";
-                Button removeAll = new Button();
-                removeAll.AutoSize = true;
-                removeAll.Text = "Удалить все ЛМ сервера";
-                countRow.Controls.Add(countLabel);
-                countRow.Controls.Add(count);
-                countRow.Controls.Add(apply);
-                countRow.Controls.Add(removeAll);
-                layout.Controls.Add(countRow, 0, 2);
-
-                ListView table = new ListView();
-                table.Dock = DockStyle.Fill;
-                table.View = View.Details;
-                table.FullRowSelect = true;
-                table.GridLines = true;
-                table.HideSelection = false;
-                table.Columns.Add("№", 40);
-                table.Columns.Add("Службы", 170);
-                table.Columns.Add("Порт API", 80);
-                table.Columns.Add("Адрес для касс", 200);
-                table.Columns.Add("Состояние", 240);
-                layout.Controls.Add(table, 0, 3);
-
-                Label status = new Label();
-                status.AutoSize = true;
-                status.MaximumSize = new Size(740, 0);
-                status.Margin = new Padding(0, 6, 0, 6);
-                layout.Controls.Add(status, 0, 4);
-
-                FlowLayoutPanel bottomRow = CreateServerRow();
-                bottomRow.FlowDirection = FlowDirection.RightToLeft;
-                bottomRow.Dock = DockStyle.Fill;
-                Button close = new Button();
-                close.AutoSize = true;
-                close.Text = "Закрыть";
-                close.DialogResult = DialogResult.Cancel;
-                Button copy = new Button();
-                copy.AutoSize = true;
-                copy.Text = "Скопировать адреса";
-                Button reload = new Button();
-                reload.AutoSize = true;
-                reload.Text = "Обновить";
-                bottomRow.Controls.Add(close);
-                bottomRow.Controls.Add(copy);
-                bottomRow.Controls.Add(reload);
-                layout.Controls.Add(bottomRow, 0, 5);
-                foreach (Button button in new[] { selectMsi, apply, removeAll, close, copy, reload })
-                    OperatorTheme.Button(button, button == apply);
-                dialog.CancelButton = close;
-
-                bool busy = false;
-                Action showMsi = delegate
-                {
-                    msiLabel.Text = _localModuleInstallerSelection == null
-                        ? "MSI не выбран; он нужен только для установки."
-                        : _localModuleInstallerSelection.FileName +
-                            " | версия " +
-                            _localModuleInstallerSelection.ProductVersion;
-                };
-                Action reloadTable = delegate
-                {
-                    IList<LocalModuleMsiInventoryItem> items =
-                        ReadServerLocalModules();
-                    FillServerTable(table, items);
-                    if (!busy) count.Value = items.Count;
-                    status.Text = items.Count == 0
-                        ? "ЛМ сервера не установлены."
-                        : "Установлено ЛМ сервера: " + items.Count.ToString(
-                            CultureInfo.InvariantCulture) + ".";
-                };
-                Func<int, Task> run = async delegate(int target)
-                {
-                    busy = true;
-                    apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
-                        reload.Enabled = close.Enabled = false;
-                    status.Text = "Выполняется; " + ElevationHint() + "...";
-                    try
-                    {
-                        await RunOperationAsync(
-                            delegate(CancellationToken cancellation)
-                            {
-                                return ApplyServerLocalModuleCountAsync(
-                                    dialog, target, cancellation);
-                            },
-                            "Сервер ЛМ ЧЗ: " + ElevationHint() + "...");
-                    }
-                    finally
-                    {
-                        busy = false;
-                        apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
-                            reload.Enabled = close.Enabled = true;
-                        RefreshServiceInventory();
-                        reloadTable();
-                    }
-                };
-
-                selectMsi.Click += delegate
-                {
-                    SelectLocalModuleInstaller(dialog);
-                    showMsi();
-                };
-                apply.Click += async delegate
-                {
-                    await run((int)count.Value);
-                };
-                removeAll.Click += async delegate
-                {
-                    await run(0);
-                };
-                reload.Click += delegate { reloadTable(); };
-                copy.Click += delegate
-                {
-                    string text = FormatServerAddresses(
-                        ReadServerLocalModules());
-                    if (text.Length == 0)
-                    {
-                        status.Text = "Копировать нечего: ЛМ сервера не установлены.";
-                        return;
-                    }
-                    Clipboard.SetText(text);
-                    status.Text = "Адреса скопированы.";
-                };
-                dialog.FormClosing += delegate(object sender, FormClosingEventArgs e)
-                {
-                    if (busy) e.Cancel = true;
-                };
-
-                showMsi();
-                reloadTable();
+            using (Form dialog = BuildLocalModuleServerWindow(ReadServerLocalModules))
                 dialog.ShowDialog(owner);
+        }
+
+        private Form BuildLocalModuleServerWindow(Func<IList<LocalModuleMsiInventoryItem>> readModules)
+        {
+            var dialog = new Form();
+            dialog.Text = "Сервер ЛМ ЧЗ";
+            dialog.Icon = OperatorTheme.AppIcon;
+            dialog.StartPosition = FormStartPosition.CenterParent;
+            dialog.FormBorderStyle = FormBorderStyle.Sizable;
+            dialog.MinimizeBox = false;
+            dialog.ShowInTaskbar = false;
+            dialog.ClientSize = new Size(780, 480);
+            dialog.MinimumSize = new Size(640, 400);
+            dialog.Font = new Font("Segoe UI", 10F);
+            dialog.ForeColor = OperatorTheme.Ink;
+            dialog.BackColor = OperatorTheme.Surface;
+
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = new Padding(OperatorTheme.WorkspaceInset);
+            layout.ColumnCount = 1;
+            layout.RowCount = 6;
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            dialog.Controls.Add(layout);
+
+            Label intro = new Label();
+            intro.AutoSize = true;
+            intro.Dock = DockStyle.Fill;
+            intro.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
+            intro.Text =
+                "Этот компьютер держит ЛМ ЧЗ для касс. ИНН здесь не нужен: " +
+                "экземпляры идут по номерам, ИНН ЛМ получит при " +
+                "инициализации. На кассе укажите адрес нужного ЛМ из " +
+                "таблицы. Правило брандмауэра открывает порт API для " +
+                "локальной подсети во всех профилях сети.";
+            layout.Controls.Add(intro, 0, 0);
+
+            FlowLayoutPanel msiRow = CreateServerRow();
+            Button selectMsi = new Button();
+            selectMsi.AutoSize = true;
+            selectMsi.Text = "Выбрать MSI ЛМ ЧЗ...";
+            Label msiLabel = new Label();
+            msiLabel.AutoSize = true;
+            msiLabel.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
+            msiRow.Controls.Add(selectMsi);
+            msiRow.Controls.Add(msiLabel);
+            layout.Controls.Add(msiRow, 0, 1);
+
+            FlowLayoutPanel countRow = CreateServerRow();
+            Label countLabel = new Label();
+            countLabel.AutoSize = true;
+            countLabel.Margin = new Padding(0, OperatorTheme.SectionGap, OperatorTheme.SectionGap, 0);
+            countLabel.Text = "Сколько ЛМ нужно:";
+            NumericUpDown count = new NumericUpDown();
+            count.Minimum = 0;
+            count.Maximum = LocalModuleServerKey.MaximumCount;
+            count.Width = 60;
+            count.Margin = new Padding(0, OperatorTheme.ControlGap, OperatorTheme.SectionGap, 0);
+            Button apply = new Button();
+            apply.AutoSize = true;
+            apply.Text = "Установить / привести к числу";
+            Button removeAll = new Button();
+            removeAll.AutoSize = true;
+            removeAll.Text = "Удалить все ЛМ сервера";
+            countRow.Controls.Add(countLabel);
+            countRow.Controls.Add(count);
+            countRow.Controls.Add(apply);
+            countRow.Controls.Add(removeAll);
+            layout.Controls.Add(countRow, 0, 2);
+
+            ListView table = new ListView();
+            table.Dock = DockStyle.Fill;
+            table.Margin = Padding.Empty;
+            table.View = View.Details;
+            table.FullRowSelect = true;
+            table.GridLines = true;
+            table.HideSelection = false;
+            table.Columns.Add("№", 40);
+            table.Columns.Add("Службы", 170);
+            table.Columns.Add("Порт API", 80);
+            table.Columns.Add("Адрес для касс", 200);
+            table.Columns.Add("Состояние", 240);
+            layout.Controls.Add(table, 0, 3);
+
+            Label status = new Label();
+            status.AutoSize = true;
+            status.Dock = DockStyle.Fill;
+            status.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
+            layout.Controls.Add(status, 0, 4);
+
+            Button close = new Button();
+            close.AutoSize = true;
+            close.Text = "Закрыть";
+            close.DialogResult = DialogResult.Cancel;
+            Button copy = new Button();
+            copy.AutoSize = true;
+            copy.Text = "Скопировать адреса";
+            Button reload = new Button();
+            reload.AutoSize = true;
+            reload.Text = "Обновить";
+            foreach (Button button in new[] { selectMsi, apply, removeAll, close, copy, reload })
+            {
+                OperatorTheme.Button(button, button == apply);
+                button.Height = 29;
+                button.Margin = new Padding(0, 0, OperatorTheme.SectionGap, OperatorTheme.ControlGap);
             }
+            layout.Controls.Add(OperatorTheme.DialogActions(close, copy, reload), 0, 5);
+            dialog.CancelButton = close;
+
+            bool busy = false;
+            Action showMsi = delegate
+            {
+                msiLabel.Text = _localModuleInstallerSelection == null
+                    ? "MSI не выбран; он нужен только для установки."
+                    : _localModuleInstallerSelection.FileName +
+                        " | версия " +
+                        _localModuleInstallerSelection.ProductVersion;
+            };
+            Action reloadTable = delegate
+            {
+                IList<LocalModuleMsiInventoryItem> items =
+                    readModules();
+                FillServerTable(table, items);
+                if (!busy) count.Value = items.Count;
+                status.Text = items.Count == 0
+                    ? "ЛМ сервера не установлены."
+                    : "Установлено ЛМ сервера: " + items.Count.ToString(
+                        CultureInfo.InvariantCulture) + ".";
+            };
+            Func<int, Task> run = async delegate(int target)
+            {
+                busy = true;
+                apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
+                    reload.Enabled = close.Enabled = false;
+                status.Text = "Выполняется; " + ElevationHint() + "...";
+                try
+                {
+                    await RunOperationAsync(
+                        delegate(CancellationToken cancellation)
+                        {
+                            return ApplyServerLocalModuleCountAsync(
+                                dialog, target, cancellation);
+                        },
+                        "Сервер ЛМ ЧЗ: " + ElevationHint() + "...");
+                }
+                finally
+                {
+                    busy = false;
+                    apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
+                        reload.Enabled = close.Enabled = true;
+                    RefreshServiceInventory();
+                    reloadTable();
+                }
+            };
+
+            selectMsi.Click += delegate
+            {
+                SelectLocalModuleInstaller(dialog);
+                showMsi();
+            };
+            apply.Click += async delegate
+            {
+                await run((int)count.Value);
+            };
+            removeAll.Click += async delegate
+            {
+                await run(0);
+            };
+            reload.Click += delegate { reloadTable(); };
+            copy.Click += delegate
+            {
+                string text = FormatServerAddresses(
+                    readModules());
+                if (text.Length == 0)
+                {
+                    status.Text = "Копировать нечего: ЛМ сервера не установлены.";
+                    return;
+                }
+                Clipboard.SetText(text);
+                status.Text = "Адреса скопированы.";
+            };
+            dialog.FormClosing += delegate(object sender, FormClosingEventArgs e)
+            {
+                if (busy) e.Cancel = true;
+            };
+
+            showMsi();
+            dialog.Load += delegate { reloadTable(); };
+            return dialog;
         }
 
         private static FlowLayoutPanel CreateServerRow()
@@ -234,8 +238,9 @@ namespace EsmTspiot.WinForms.Shared
             FlowLayoutPanel row = new FlowLayoutPanel();
             row.AutoSize = true;
             row.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            row.WrapContents = false;
-            row.Margin = new Padding(0, 0, 0, 4);
+            row.WrapContents = true;
+            row.Dock = DockStyle.Fill;
+            row.Margin = new Padding(0, 0, 0, OperatorTheme.ControlGap);
             return row;
         }
 
@@ -304,34 +309,30 @@ namespace EsmTspiot.WinForms.Shared
             string volume = ResolveInstallVolume(plan, inventory);
             if (!string.IsNullOrEmpty(volume))
                 plan = BuildServerPlan(input, inventory, volume);
-            bool installerConfirmed = RequiresLocalModuleInstallation(plan, inventory)
-                ? ConfirmLocalModuleInstallerForInstallation(owner)
+            var planText = new StringBuilder("ЛМ ЧЗ на сервере: ").Append(target).AppendLine().AppendLine();
+            foreach (LocalModuleMsiAssignment item in plan.Assignments)
+            {
+                int number;
+                LocalModuleServerKey.TryGetNumber(item.Inn, out number);
+                planText.Append("№").Append(number).Append(" · порт API ").Append(item.ApiPort)
+                    .AppendLine(IsModuleAlreadyInstalled(item, inventory) ? " · проверить и запустить" : " · установить");
+            }
+            planText.AppendLine().Append("Будет включён автозапуск. Подтвердите право использовать пакет ЛМ ЧЗ.");
+            bool installationApproved = RequiresLocalModuleInstallation(plan, inventory);
+            bool installerConfirmed = installationApproved
+                ? ConfirmLocalModuleInstallerForInstallation(owner, planText.ToString())
                 : RequireLocalModuleInstaller(owner);
             if (!installerConfirmed)
             {
                 Log("Установка ЛМ сервера отложена оператором.\r\n");
                 return;
             }
-            if (MessageBox.Show(
-                    owner,
-                    "Будет установлено ЛМ ЧЗ на сервере: " +
-                        target.ToString(CultureInfo.InvariantCulture) +
-                        " (уже установленные проверяются и запускаются). " +
-                        "Службам ЛМ будет включён автозапуск. " +
-                        "Подтвердите право использовать пакет ЛМ и продолжить.",
-                    "Сервер ЛМ ЧЗ",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                Log("Установка ЛМ сервера отложена оператором.\r\n");
-                return;
-            }
+            cancellation.ThrowIfCancellationRequested();
             LmServiceProvisioningBatchResult result =
                 await WithHeartbeatAsync(
                     "ЛМ сервера",
                     _localModuleMsiProvisioner.RunEnsureAsync(
-                        CreateMsiEnsureRequest(plan, inventory),
+                        CreateMsiEnsureRequest(plan, inventory, installationApproved),
                         cancellation)).ConfigureAwait(true);
             for (int index = 0;
                 index < result.LocalModuleMsiItems.Count;

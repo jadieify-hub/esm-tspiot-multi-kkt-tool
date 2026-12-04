@@ -43,17 +43,19 @@ namespace EsmTspiot.WinForms.Shared
         {
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
-            root.Padding = new Padding(10);
+            root.Padding = new Padding(OperatorTheme.WorkspaceInset);
             root.ColumnCount = 1;
             root.RowCount = 3;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             Label instruction = new Label();
             instruction.AutoSize = true;
+            instruction.Dock = DockStyle.Fill;
             instruction.Text = "Найдено несколько ККТ без экземпляра. Выберите физическую кассу, которую будете подключать сейчас.";
-            instruction.Margin = new Padding(0, 0, 0, 8);
+            instruction.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
 
             ConfigureGrid();
             for (int i = 0; i < devices.Count; i++)
@@ -68,12 +70,6 @@ namespace EsmTspiot.WinForms.Shared
             }
             _grid.ClearSelection();
 
-            FlowLayoutPanel buttons = new FlowLayoutPanel();
-            buttons.Dock = DockStyle.Fill;
-            buttons.AutoSize = true;
-            buttons.FlowDirection = FlowDirection.RightToLeft;
-            buttons.WrapContents = false;
-            buttons.Margin = new Padding(0, 8, 0, 0);
 
             Button cancelButton = new Button();
             cancelButton.Text = "Отмена";
@@ -85,11 +81,9 @@ namespace EsmTspiot.WinForms.Shared
             _selectButton.Enabled = false;
             _selectButton.DialogResult = DialogResult.OK;
 
-            buttons.Controls.Add(cancelButton);
-            buttons.Controls.Add(_selectButton);
             root.Controls.Add(instruction, 0, 0);
             root.Controls.Add(_grid, 0, 1);
-            root.Controls.Add(buttons, 0, 2);
+            root.Controls.Add(OperatorTheme.DialogActions(cancelButton, _selectButton), 0, 2);
             Controls.Add(root);
 
             AcceptButton = _selectButton;
@@ -99,6 +93,7 @@ namespace EsmTspiot.WinForms.Shared
         private void ConfigureGrid()
         {
             _grid.Dock = DockStyle.Fill;
+            _grid.Margin = Padding.Empty;
             _grid.ReadOnly = true;
             _grid.AllowUserToAddRows = false;
             _grid.AllowUserToDeleteRows = false;
@@ -108,6 +103,7 @@ namespace EsmTspiot.WinForms.Shared
             _grid.RowHeadersVisible = false;
             _grid.AutoGenerateColumns = false;
             _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            _grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             _grid.BackgroundColor = SystemColors.Window;
             _grid.SelectionChanged += delegate { _selectButton.Enabled = SelectedDevice != null; };
             _grid.CellDoubleClick += delegate
@@ -122,7 +118,7 @@ namespace EsmTspiot.WinForms.Shared
             _grid.Columns.Add(CreateColumn("Серийный номер ККТ", 145, 27F));
             _grid.Columns.Add(CreateColumn("Номер ФН", 155, 28F));
             _grid.Columns.Add(CreateColumn("ИНН", 110, 19F));
-            _grid.Columns.Add(CreateColumn("Модель", 140, 26F));
+            _grid.Columns.Add(CreateColumn("Модель", 106, 26F));
         }
 
         private static DataGridViewTextBoxColumn CreateColumn(string text, int minimumWidth, float fillWeight)

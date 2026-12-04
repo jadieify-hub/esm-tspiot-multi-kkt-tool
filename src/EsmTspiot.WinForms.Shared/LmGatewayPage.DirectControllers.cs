@@ -66,7 +66,8 @@ namespace EsmTspiot.WinForms.Shared
             EnsureDirectControllersFromHostAsync(
                 IList<LmGatewayKkt> registeredKkts,
                 IDictionary<string, int> targetLmPortsByInn,
-                CancellationToken cancellation, bool confirmManualScope = false)
+                CancellationToken cancellation, bool confirmManualScope = false,
+                IDictionary<string, string> targetLmEndpoints = null)
         {
             DirectControllerSetupOutcome outcome =
                 new DirectControllerSetupOutcome();
@@ -86,7 +87,7 @@ namespace EsmTspiot.WinForms.Shared
                     targetLmPortsByInn,
                     targetLmPortsByInn == null
                         ? null
-                        : CreateControllerTargetAddresses());
+                        : CreateControllerTargetAddresses(targetLmEndpoints));
             if (!plan.IsValid)
             {
                 outcome.FailedCount = plan.ValidationMessages.Count;
@@ -169,7 +170,8 @@ namespace EsmTspiot.WinForms.Shared
         internal async Task BindReadyDirectControllersAsync(
             IList<LmGatewayKkt> registeredKkts,
             DirectControllerSetupOutcome outcome,
-            CancellationToken cancellation, bool confirmManualScope = false)
+            CancellationToken cancellation, bool confirmManualScope = false,
+            Func<LmGatewayKkt, LmGatewayCredentials> credentialsForTarget = null)
         {
             if (outcome == null) throw new ArgumentNullException("outcome");
             if (registeredKkts == null) throw new ArgumentNullException(
@@ -203,7 +205,16 @@ namespace EsmTspiot.WinForms.Shared
                     var targets = new List<DirectControllerAssignment>();
                     foreach (LmGatewayBindingItem item in bindingPlan.Items)
                         if (item.IsValid) targets.Add(outcome.ReadyAssignments[item.Kkt.KktSerial]);
-                    ConfirmManualControllerScope("Шаг 3 · Привязка к ЕСМ", targets);
+                    ConfirmManualControllerScope("Шаг 3 · Привязка списка ККТ к ЕСМ", targets);
+                    string baseUrl = ValidateAndReadBaseUrl();
+                    foreach (LmGatewayBindingItem item in bindingPlan.Items)
+                    {
+                        if (!item.IsValid) continue;
+                        LmGatewayKkt fresh = await ReadDiagnosticKktAsync(baseUrl, item.Kkt.KktSerial, cancellation);
+                        if (!SameRegisteredKkt(item.Kkt, fresh))
+                            throw new InvalidOperationException("Данные ККТ " + item.Kkt.KktSerial +
+                                " изменились. Обновите список перед привязкой.");
+                    }
                 }
                 _session.ReplaceDiscovery(discovery);
                 LmGatewayBindingOutcome binding =
@@ -214,7 +225,11 @@ namespace EsmTspiot.WinForms.Shared
                         {
                             for (int kktIndex = 0; kktIndex < registeredKkts.Count; kktIndex++)
                                 if (registeredKkts[kktIndex].KktSerial == serial)
-                                    return GetLmCredentials(registeredKkts[kktIndex].KktInn);
+                                {
+                                    LmGatewayKkt kkt = registeredKkts[kktIndex];
+                                    return credentialsForTarget == null ? GetLmCredentials(kkt.KktInn)
+                                        : credentialsForTarget(kkt);
+                                }
                             throw new InvalidOperationException("Для привязки не найден ИНН выбранной ККТ.");
                         },
                         delegate(LmGatewayBindingProgress progress)

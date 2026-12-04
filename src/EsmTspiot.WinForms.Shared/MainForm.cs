@@ -41,7 +41,6 @@ namespace EsmTspiot.WinForms.Shared
         private readonly CheckBox _fmuApiCheckBox = new CheckBox();
         private readonly Button _configureFrontolButton = new Button();
         private readonly Button _restoreFrontolButton = new Button();
-        private readonly TextBox _automaticLmInstallerTextBox = new TextBox();
         private readonly ToolTip _automaticToolTip = new ToolTip();
         private readonly Button _refreshInstancesButton = new Button();
         private readonly Button _refreshManualInstancesButton = new Button();
@@ -97,11 +96,11 @@ namespace EsmTspiot.WinForms.Shared
                 _client,
                 AppendLog);
             _lmGatewayPage.EsmReachabilityChanged += UpdateConnectionStatus;
+            _lmGatewayPage.EsmInventoryLoaded += delegate { SetEsmDataStale(false); UpdateConnectionStatus(true); };
+            _lmGatewayPage.EsmInventoryUnavailable += delegate { SetEsmDataStale(true); };
             _lmGatewayPage.DetailLogger = AppendDetailToFile;
             _lmGatewayPage.OrganizationNameProvider = delegate(string serial, string inn) { return _organizations.GetName(serial, inn); };
             _lmGatewayPage.OperationStateChanged += OnLmGatewayOperationStateChanged;
-            _lmGatewayPage.InstallerSelectionChanged += UpdateAutomaticInstallerSelection;
-            _lmGatewayPage.SetupRequested += ShowWizardForRegisteredKkt;
             _lmGatewayPage.KktSelectionChanged += delegate { UpdateDeleteButtonState(); };
             _lmGatewayPage.SetupProgressChanged += delegate(string status)
             {
@@ -110,9 +109,6 @@ namespace EsmTspiot.WinForms.Shared
             var version = (System.Reflection.AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
                 typeof(MainForm).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
             Text = "MultiKKT " + version.InformationalVersion;
-            // Таблица ЛМ ЧЗ шире прежнего окна: её колонки требуют около
-            // 925 пикселей, и на 780 оператору приходилось растягивать окно
-            // руками при каждом запуске.
             FormBorderStyle = FormBorderStyle.Sizable;
             ClientSize = new Size(1120, 720);
             MinimumSize = new Size(920, 640);
@@ -129,8 +125,7 @@ namespace EsmTspiot.WinForms.Shared
             _wizardDestination = WizardDestination();
             _wizardBuilt = true;
             UpdateWizardActions();
-            UpdateAutomaticInstallerSelection();
-            Shown += delegate { ConstrainToWorkingArea(); };
+            Load += delegate { FitStartupWindow(); };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (_busy || _frontolWriteInProgress)
@@ -157,7 +152,7 @@ namespace EsmTspiot.WinForms.Shared
             root.Margin = Padding.Empty;
             root.Padding = Padding.Empty;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -239,7 +234,7 @@ namespace EsmTspiot.WinForms.Shared
         private Control BuildWorkspaceTabs()
         {
             _workspaceTabs.Dock = DockStyle.Fill;
-            _workspaceTabs.Margin = new Padding(12, 2, 12, 4);
+            _workspaceTabs.Margin = Padding.Empty;
 
             ConfigureTabPage(_instancesTab, "Обзор касс");
             ConfigureTabPage(_automationTab, "Настройка ККТ");
@@ -270,9 +265,9 @@ namespace EsmTspiot.WinForms.Shared
         private static void ConfigureTabPage(TabPage page, string text)
         {
             page.Text = text;
-            page.Padding = new Padding(6, 2, 6, 4);
+            page.Padding = new Padding(OperatorTheme.WorkspaceInset);
             page.UseVisualStyleBackColor = false;
-            page.BackColor = OperatorTheme.Background;
+            page.BackColor = OperatorTheme.Surface;
             page.AutoScroll = true;
         }
 
@@ -472,14 +467,11 @@ namespace EsmTspiot.WinForms.Shared
             return _recoveryGroup;
         }
 
-        private GroupBox BuildLogGroup()
+        private Control BuildLogGroup()
         {
-            GroupBox group = CreateGroup("Журнал выполнения");
-            group.AutoSize = false;
-            group.MinimumSize = new Size(0, 150);
-
             TableLayoutPanel table = new TableLayoutPanel();
             table.Dock = DockStyle.Fill;
+            table.Margin = Padding.Empty;
             table.ColumnCount = 1;
             table.RowCount = 2;
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -488,26 +480,29 @@ namespace EsmTspiot.WinForms.Shared
             FlowLayoutPanel toolbar = new FlowLayoutPanel();
             toolbar.Dock = DockStyle.Top;
             toolbar.AutoSize = true;
-            toolbar.FlowDirection = FlowDirection.RightToLeft;
-            toolbar.WrapContents = false;
+            toolbar.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
+            toolbar.WrapContents = true;
 
             _copyDiagnosticsButton.Text = "Скопировать диагностику";
             OperatorTheme.Button(_copyDiagnosticsButton, false);
             _copyDiagnosticsButton.AutoSize = true;
-            _copyDiagnosticsButton.Margin = new Padding(0, 0, 0, 3);
+            _copyDiagnosticsButton.Height = 29;
+            _copyDiagnosticsButton.Margin = Padding.Empty;
             _copyDiagnosticsButton.Click += CopyMaskedDiagnostics;
             ToolTip diagnosticsTip = new ToolTip();
             diagnosticsTip.SetToolTip(_copyDiagnosticsButton, "Копирует журнал с замаскированными ИНН, ФН и серийными номерами.");
-            toolbar.Controls.Add(_copyDiagnosticsButton);
 
             _openLogFolderButton.Text = "Открыть папку журнала";
             OperatorTheme.Button(_openLogFolderButton, false);
             _openLogFolderButton.AutoSize = true;
-            _openLogFolderButton.Margin = new Padding(0, 0, 6, 3);
+            _openLogFolderButton.Height = 29;
+            _openLogFolderButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0);
             _openLogFolderButton.Click += delegate { OpenLogFolder(); };
             toolbar.Controls.Add(_openLogFolderButton);
+            toolbar.Controls.Add(_copyDiagnosticsButton);
 
             _logTextBox.Dock = DockStyle.Fill;
+            _logTextBox.Margin = Padding.Empty;
             _logTextBox.Multiline = true;
             _logTextBox.ScrollBars = ScrollBars.Vertical;
             _logTextBox.ReadOnly = true;
@@ -521,10 +516,9 @@ namespace EsmTspiot.WinForms.Shared
 
             table.Controls.Add(toolbar, 0, 0);
             table.Controls.Add(_logTextBox, 0, 1);
-            group.Controls.Add(table);
-            group.Dock = DockStyle.Fill;
-            return group;
+            return table;
         }
+
         private GroupBox CreateGroup(string text)
         {
             GroupBox group = new GroupBox();
@@ -621,6 +615,14 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             ApiResponse response = await _client.GetInstancesAsync(input.BaseUrl);
+            IList<KktInstanceInfo> instances;
+            if (response == null || !response.IsSuccess || !InstanceInfoParser.TryParse(response, out instances))
+            {
+                if (response != null) AppendLog(LogFormatter.Format(response));
+                SetEsmDataStale(true);
+                return;
+            }
+            SetEsmDataStale(false);
             AppendResponse(response);
             AppendReadableInstances(response);
             UpdateInstancesGrid(response);
@@ -628,6 +630,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task DeleteSelectedKktAsync()
         {
+            RequireFreshEsmData();
             LmGatewayKkt requested = _workspaceTabs.SelectedTab == _instancesTab ? _lmGatewayPage.SelectedKkt : null;
             KktDeletionCandidate serviceSelection = GetSelectedDeletionCandidate();
             string requestedId = requested == null ? serviceSelection == null || serviceSelection.Instance == null
@@ -730,6 +733,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task AddSelectedInstanceAsync()
         {
+            RequireFreshEsmData();
             TspiotFormInput input = ReadInput();
             RequireUnblockedRegistration(input.KktSerial.Trim());
             ValidationResult validation = TspiotInputValidator.ValidatePost(input);
@@ -880,6 +884,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task RegisterSelectedKktAsync()
         {
+            RequireFreshEsmData();
             TspiotFormInput input = ReadInput();
             RequireUnblockedRegistration(input.KktSerial.Trim());
             ValidationResult validation = TspiotInputValidator.ValidatePut(input, _atolConfirmedCheckBox.Checked);
@@ -945,26 +950,9 @@ namespace EsmTspiot.WinForms.Shared
         }
 
 
-        private void UpdateAutomaticInstallerSelection()
-        {
-            if (IsDisposed || Disposing)
-            {
-                return;
-            }
-
-            string lmPath = _lmGatewayPage.SelectedLocalModuleInstallerPath;
-            _automaticLmInstallerTextBox.Text = string.IsNullOrWhiteSpace(lmPath)
-                ? "Не выбран"
-                : lmPath;
-            _automaticToolTip.SetToolTip(_automaticLmInstallerTextBox, lmPath);
-            if (!_busy)
-            {
-                _automationStatusLabel.Text = "Статус: готово к регистрации";
-            }
-        }
-
         private async Task ConfigureAllKktsAutomaticallyAsync()
         {
+            RequireFreshEsmData();
             _registrationSupportPending = _registrationProcessFinished = false;
             bool fmuApiMode = _lmGatewayPage.FmuApiMode;
             string baseUrl = (_baseUrlTextBox.Text ?? string.Empty).Trim();
@@ -977,6 +965,7 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             ClearWizardPending();
+            ClearWizardLmDrafts();
             _wizardAutomaticPending.Clear();
             _wizardPartialSetup = false;
             _wizardRegistrationWarning = string.Empty;
@@ -1204,6 +1193,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task ConfigureFrontolAsync()
         {
+            RequireFreshEsmData();
             TspiotFormInput input = ReadEndpointInput();
             ValidationResult validation = TspiotInputValidator.ValidateForCheck(input);
             if (!ShowValidation(validation) || !ConfirmWarnings(validation) ||
@@ -1657,6 +1647,7 @@ namespace EsmTspiot.WinForms.Shared
         }
         private async Task CreateSelectedServiceAsync()
         {
+            RequireFreshEsmData();
             TspiotFormInput input = ReadInput();
             ValidationResult validation = TspiotInputValidator.ValidatePost(input);
             if (!ShowValidation(validation))
@@ -2184,13 +2175,20 @@ namespace EsmTspiot.WinForms.Shared
         private void UpdateDeleteButtonState()
         {
             KktDeletionCandidate candidate = GetSelectedDeletionCandidate();
-            bool enabled = !_busy && candidate != null && candidate.CanDelete;
+            bool enabled = !_busy && !_esmDataStale && candidate != null && candidate.CanDelete;
             _deleteKktButton.Enabled = enabled;
-            _deleteMenuItem.Enabled = enabled || (!_busy && _workspaceTabs.SelectedTab == _instancesTab && _lmGatewayPage.SelectedKkt != null);
+            _deleteMenuItem.Enabled = enabled || (!_busy && !_esmDataStale &&
+                _workspaceTabs.SelectedTab == _instancesTab && _lmGatewayPage.SelectedKkt != null);
         }
 
         private void UpdateConnectionStatus(bool reachable)
         {
+            if (_esmDataStale)
+            {
+                _connectionStatusLabel.Text = "ЕСМ: нужно обновить";
+                _connectionStatusLabel.ForeColor = OperatorTheme.Warning;
+                return;
+            }
             if (!reachable)
             {
                 _connectionStatusLabel.Text = "ЕСМ: нет связи";
@@ -2404,15 +2402,25 @@ namespace EsmTspiot.WinForms.Shared
             _fileLogSink.TryAppend(DiagnosticMasker.Mask(text));
         }
 
-        private void ConstrainToWorkingArea()
+        internal static Rectangle StartupBounds(Rectangle area, int dpi)
+        {
+            double scale = dpi / 96.0;
+            int margin = (int)Math.Round(8 * scale);
+            int width = Math.Min(Math.Max(1, area.Width - margin),
+                Math.Max((int)(1120 * scale), Math.Min((int)(1440 * scale), area.Width * 88 / 100)));
+            int height = Math.Min(Math.Max(1, area.Height - margin),
+                Math.Max((int)(760 * scale), Math.Min((int)(960 * scale), area.Height * 90 / 100)));
+            return new Rectangle(area.Left + (area.Width - width) / 2,
+                area.Top + (area.Height - height) / 2, width, height);
+        }
+
+        private void FitStartupWindow()
         {
             Rectangle area = Screen.FromControl(this).WorkingArea;
-            int width = Math.Min(Width, Math.Max(320, area.Width - 8));
-            int height = Math.Min(Height, Math.Max(300, area.Height - 8));
-            MinimumSize = new Size(
-                Math.Min(MinimumSize.Width, width),
-                Math.Min(MinimumSize.Height, height));
-            Size = new Size(width, height);
+            Rectangle startup = StartupBounds(area, DeviceDpi);
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, startup.Width),
+                Math.Min(MinimumSize.Height, startup.Height));
+            Bounds = startup;
         }
 
         private void SetBusy(bool busy)
@@ -2422,6 +2430,7 @@ namespace EsmTspiot.WinForms.Shared
                 _fnSerialTextBox, _kktInnTextBox, _portTextBox, _softPortTextBox })
                 input.Enabled = !busy;
             _discoveredKktsGrid.Enabled = !busy;
+            _connectionUrlDraft.Enabled = _connectionPortDraft.Enabled = !busy;
             for (int i = 0; i < _actionButtons.Count; i++)
             {
                 _actionButtons[i].Enabled = !busy;

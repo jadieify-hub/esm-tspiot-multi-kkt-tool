@@ -184,7 +184,8 @@ namespace EsmTspiot.Shared.Services
         }
 
         public async Task<string> ReadInitializationResultAsync(string baseUrl, LmGatewayKkt kkt,
-            ApiResponse response, CancellationToken cancellation)
+            ApiResponse response, CancellationToken cancellation,
+            Action<LmGatewayReadbackObservation> observed = null)
         {
             if (response == null || response.IsConnectionFailure)
                 return "Ответ ЕСМ не получен. Перед повтором проверьте состояние ЛМ диагностикой.";
@@ -202,6 +203,7 @@ namespace EsmTspiot.Shared.Services
             try
             {
                 var observation = await ReadAsync(baseUrl, kkt, null, null, cancellation).ConfigureAwait(false);
+                if (observed != null) observed(observation);
                 return accepted + observation.Details;
             }
             catch (OperationCanceledException)

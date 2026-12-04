@@ -12,5 +12,6 @@ namespace EsmTspiot.Shared.Models
         [DataMember(Order = 5)] public string InstallVolumeRoot { get; set; }
         [DataMember(Order = 6)] public string RemoteAddress { get; set; }
         [DataMember(Order = 7)] public string ExpectedManifestSha256 { get; set; }
+        [DataMember(Order = 8, EmitDefaultValue = false)] public bool? InstallIfMissing { get; set; }
     }
 }

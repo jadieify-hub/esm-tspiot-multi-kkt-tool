@@ -318,6 +318,11 @@ namespace EsmTspiot.ServiceProvisioner
                     result.Add("Номер экземпляра повторяется в плане MSI ЛМ.");
                 if (!ports.Add(item.ApiPort) || !ports.Add(item.DatabasePort))
                     result.Add("Порт повторяется в плане MSI ЛМ.");
+                if (!ensure && item.InstallIfMissing.HasValue)
+                    result.Add("Разрешение установки допустимо только при подготовке ЛМ.");
+                if (ensure && item.InstallIfMissing == true && (request.LocalModuleInstallerSelection == null ||
+                    !request.LocalModuleInstallerSelection.LicenseNoticeAccepted))
+                    result.Add("Установка ЛМ требует подтверждения выбранного MSI.");
                 if (!ensure && !IsHex(item.ExpectedManifestSha256, 64))
                     result.Add(
                         "Для перезапуска или удаления нужен отпечаток MSI ЛМ.");
@@ -624,10 +629,6 @@ namespace EsmTspiot.ServiceProvisioner
                 !IsHex(selection.SignerThumbprint, 40))
             {
                 result.Add("Метаданные продукта или подписанта MSI ЛМ неверны.");
-            }
-            if (!selection.LicenseNoticeAccepted)
-            {
-                result.Add("Не подтверждено использование официального ЛМ для перечисленных ИНН.");
             }
         }
 

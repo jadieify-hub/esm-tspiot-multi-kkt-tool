@@ -62,7 +62,7 @@ namespace EsmTspiot.WinForms.Shared
             Dock = DockStyle.Fill;
             Font = new Font("Segoe UI", 10F);
             ForeColor = OperatorTheme.Ink;
-            BackColor = OperatorTheme.Background;
+            BackColor = OperatorTheme.Surface;
             AutoScroll = false;
             BuildLayout();
             RestoreInstallerSelection();
@@ -71,10 +71,19 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         internal event Action<bool> EsmReachabilityChanged;
+        internal event Action EsmInventoryLoaded;
+        internal event Action EsmInventoryUnavailable;
+        private bool _esmDataStale;
+
+        internal void SetEsmDataStale(bool value)
+        {
+            if (_esmDataStale == value) return;
+            _esmDataStale = value;
+            UpdateActionState();
+        }
         public event Action<bool> OperationStateChanged;
         public event Action InstallerSelectionChanged;
         internal Func<string, string, string> OrganizationNameProvider { get; set; }
-        internal event Action<LmGatewayKkt> SetupRequested;
         internal event Action<string> SetupProgressChanged;
 
         internal void RequestCancellation()
@@ -277,6 +286,8 @@ namespace EsmTspiot.WinForms.Shared
             }
             if (!discovery.IsSuccessful)
             {
+                SetEsmDataStale(true);
+                if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
                 throw new InvalidOperationException(discovery.ErrorMessage);
             }
 
@@ -289,6 +300,8 @@ namespace EsmTspiot.WinForms.Shared
             // /api/v2/info вызывается отдельной кнопкой диагностики.
             FillRows(null);
             _hasLoaded = true;
+            SetEsmDataStale(false);
+            if (EsmInventoryLoaded != null) EsmInventoryLoaded();
             int instanceCount = discovery.Items.Count + discovery.Issues.Count;
             _statusLabel.Text = instanceCount == 0
                 ? "Экземпляры ККТ в ЕСМ не найдены."
@@ -402,10 +415,11 @@ namespace EsmTspiot.WinForms.Shared
                         : msiLm != null || managedLm != null
                             ? GetLmEndpointText(item, draft, inventory, managedLm, msiLm) : "Не подтверждён";
                     targetRow.Cells["LmState"].Value = isRemoteLm ? "Указан готовый ЛМ" : GetLmStateText(inventory, managedLm, msiLm);
+                    targetRow.Cells["LmObservedState"].Value = LastObservedLmState(item.Kkt);
                     targetRow.Cells["LmRole"].Value = isRemoteLm ? "Готовый ЛМ" : GetMsiRoleText(msiLm);
                     targetRow.Cells["LmInstallRoot"].Value = msiLm == null ? string.Empty : msiLm.InstallRoot;
                     targetRow.Cells["LmOwnership"].Value = GetMsiOwnershipText(msiLm);
-                    targetRow.Cells["EsmLinkState"].Value = FmuApiMode ? "Не применяется (FMU-API)" : GetEsmLinkStateText(item);
+                    targetRow.Cells["EsmLinkState"].Value = GetEsmLinkStateText(item);
                     string organization = OrganizationNameProvider == null ? string.Empty
                         : OrganizationNameProvider(item.Kkt.KktSerial, item.Kkt.KktInn);
                     OperatorTheme.SetOrganizationCell(targetRow, organization);
@@ -414,16 +428,14 @@ namespace EsmTspiot.WinForms.Shared
                     targetRow.Cells["DesiredLmEndpoint"].Value = isRemoteLm ? remoteLm
                         : msiLm == null ? "Автоматически на этом ПК"
                         : LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, msiLm.ApiPort);
-                    targetRow.Cells["LmTargetState"].Value = FmuApiMode ? "Контроллеры пропущены"
-                        : !matchesSaved.HasValue ? "Применение не подтверждено"
+                    targetRow.Cells["LmTargetState"].Value = !matchesSaved.HasValue ? "Применение не подтверждено"
                         : matchesSaved.Value ? "Совпадает по данным программы" : "Параметры отличаются";
                     targetRow.Cells["LmTargetState"].ToolTipText =
                         "Сравниваются выбранный адрес и служебные данные программы. Статус Ready и фактическая готовность ЛМ проверяются отдельно.";
-                    targetRow.Cells["LmTargetState"].Style.ForeColor = FmuApiMode || !matchesSaved.HasValue
+                    targetRow.Cells["LmTargetState"].Style.ForeColor = !matchesSaved.HasValue
                         ? OperatorTheme.Muted : matchesSaved.Value ? OperatorTheme.Ink : OperatorTheme.Warning;
                     string controllerEndpoint;
-                    targetRow.Cells["ControllerEndpoint"].Value = FmuApiMode ? "Не применяется"
-                        : _savedControllerEndpoints.TryGetValue(item.Kkt.KktSerial, out controllerEndpoint)
+                    targetRow.Cells["ControllerEndpoint"].Value = _savedControllerEndpoints.TryGetValue(item.Kkt.KktSerial, out controllerEndpoint)
                             ? controllerEndpoint : "Не подтверждён";
                     targetRow.Cells["ControllerEndpoint"].ToolTipText =
                         "Адрес контроллера по служебным данным программы. Он может быть 127.0.0.1 и при сетевом ЛМ; фактическую привязку ЕСМ проверьте диагностикой.";
@@ -434,12 +446,7 @@ namespace EsmTspiot.WinForms.Shared
                         item,
                         removable ?? inventory,
                         item.Kkt.KktInn, isRemoteLm);
-                    if (FmuApiMode)
-                    {
-                        _grid.Rows[rowIndex].Cells["EsmLinkState"].Style.ForeColor =
-                            OperatorTheme.Muted;
-                    }
-                    else if (item.LastBindingStatus == LmGatewayBindingStatus.BindingVerified)
+                    if (item.LastBindingStatus == LmGatewayBindingStatus.BindingVerified)
                     {
                         _grid.Rows[rowIndex].Cells["EsmLinkState"].Style.ForeColor = OperatorTheme.Green;
                     }
@@ -624,7 +631,7 @@ namespace EsmTspiot.WinForms.Shared
             bool hasKkts = _session.Rows.Count > 0;
 
             _refreshButton.Enabled = idle;
-            UpdateServiceActionState(idle, hasKkts);
+            UpdateServiceActionState(idle && !_esmDataStale, hasKkts);
             if (idle && _grid.CurrentRow != null &&
                 _grid.CurrentRow.Tag is LmGatewayDiscoveryIssue)
                 _selectionActionHintLabel.Text =
@@ -632,7 +639,11 @@ namespace EsmTspiot.WinForms.Shared
             _grid.Enabled = idle;
             _showServiceOperationsButton.Enabled = idle;
             _showDetailsButton.Enabled = idle && _grid.CurrentRow != null;
+            if (idle && _esmDataStale)
+                _selectionActionHintLabel.Text = "Список ККТ устарел. Перед записью нажмите «Обновить данные».";
             UpdateSelectionSummary();
+            UpdateOverviewLmEditor();
+            _showOverviewResult.Enabled = idle && !string.IsNullOrEmpty(_selectionReport.SelectedDetails);
             _cancelButton.Visible = _running;
             _cancelButton.Enabled = _running && _cancellation != null && !_cancellation.IsCancellationRequested;
             _serviceCancelButton.Visible = _running;

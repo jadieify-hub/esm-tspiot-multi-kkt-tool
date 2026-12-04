@@ -8,78 +8,94 @@ namespace EsmTspiot.WinForms.Shared
 {
     public sealed partial class LmGatewayPage
     {
-        private readonly Label _selectedServiceScopeLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
+        private Label _selectedServiceScopeLabel;
 
         private Form BuildServiceOperationsWindow()
         {
             var dialog = new Form { Text = "Служебные операции ЛМ ЧЗ", Name = "service-operations-window",
                 Icon = OperatorTheme.AppIcon,
-                ClientSize = new Size(960, 650), MinimumSize = new Size(760, 480),
+                ClientSize = new Size(940, 540), MinimumSize = new Size(760, 480),
                 StartPosition = FormStartPosition.Manual, ShowInTaskbar = false,
                 MinimizeBox = false, Font = Font, ForeColor = OperatorTheme.Ink, BackColor = OperatorTheme.Surface };
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14),
-                ColumnCount = 1, RowCount = 4 };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(OperatorTheme.WorkspaceInset),
+                ColumnCount = 1, RowCount = 2 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var status = new Label { AutoSize = true, MaximumSize = new Size(860, 0),
-                ForeColor = OperatorTheme.Muted, Margin = new Padding(0, 0, 0, 10) };
+            var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 8,
+                Margin = Padding.Empty };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int row = 0; row < content.RowCount; row++)
+                content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var status = new Label { AutoSize = true, Dock = DockStyle.Fill,
+                ForeColor = OperatorTheme.Muted, Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap) };
             _statusLabel.TextChanged += delegate { status.Text = _statusLabel.Text; };
             status.Text = _statusLabel.Text;
-            root.Controls.Add(status, 0, 0);
+            content.Controls.Add(status, 0, 0);
             _serviceCapabilityStatusLabel.AutoSize = true;
-            _serviceCapabilityStatusLabel.MaximumSize = new Size(860, 0);
-            _serviceCapabilityStatusLabel.Margin = new Padding(0, 0, 0, 10);
+            _serviceCapabilityStatusLabel.Dock = DockStyle.Fill;
+            _serviceCapabilityStatusLabel.ForeColor = OperatorTheme.Warning;
+            _serviceCapabilityStatusLabel.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
             _serviceCapabilityStatusLabel.Visible = false;
-            root.Controls.Add(_serviceCapabilityStatusLabel, 0, 1);
-            var advanced = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
-            advanced.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            advanced.Controls.Add(BuildInstallerPanel(), 0, 0);
-            advanced.Controls.Add(BuildOfficialControllerPanel(), 0, 1);
-            var removal = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-            ConfigureButton(_bindButton, "Привязать к ЕСМ");
+            content.Controls.Add(_serviceCapabilityStatusLabel, 0, 1);
+            content.Controls.Add(BuildInstallerPanel(), 0, 2);
+            content.Controls.Add(BuildOfficialControllerPanel(), 0, 3);
+            var removal = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
+                Margin = Padding.Empty };
+            ConfigureButton(_bindButton, "Привязать выбранную ККТ");
+            _serviceToolTip.SetToolTip(_bindButton, "Привязать выбранный комплект к ЕСМ.");
             _bindButton.Tag = "BindSelectedEsm";
             ConfigureButton(_removeServiceButton, "Удалить выбранный комплект");
+            _serviceToolTip.SetToolTip(_removeServiceButton, "Удалить выбранный комплект с этого ПК.");
             ConfigureButton(_removeAllServicesButton, "Удалить контроллеры и ЛМ…");
+            _serviceToolTip.SetToolTip(_removeAllServicesButton, "Удалить все созданные контроллеры и ЛМ ЧЗ на этом ПК.");
             ConfigureButton(_resetControllersButton, "Сбросить контроллеры…");
+            _serviceToolTip.SetToolTip(_resetControllersButton, "Сбросить контроллеры ЕСМ на этом ПК.");
             _resetControllersButton.Click += async delegate { await ConfirmAndResetControllersAsync(); };
             _removeAllServicesButton.Tag = "RemoveAllCreatedComponents";
             ConfigureButton(_cleanupButton, "Завершить очистку");
+            _serviceToolTip.SetToolTip(_cleanupButton, "Завершить очистку служебных компонентов.");
             _bindButton.Click += async delegate { await BindSelectedAsync(); };
             _removeServiceButton.Click += async delegate { await ConfirmAndRemoveServiceAsync(); };
             _removeAllServicesButton.Click += async delegate { await ConfirmAndRemoveEverythingAsync(); };
             _cleanupButton.Click += async delegate { await ConfirmAndCleanupServiceAsync(); };
-            var selectedActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-            selectedActions.Controls.Add(_selectedServiceScopeLabel);
+            var selectedActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
+                Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap) };
             foreach (Button button in new[] { _bindButton, _removeServiceButton, _cleanupButton })
                 selectedActions.Controls.Add(button);
-            advanced.Controls.Add(selectedActions, 0, 2);
-            removal.Controls.Add(new Label { Text = "Все созданные комплекты на этом ПК", AutoSize = true, Anchor = AnchorStyles.Left });
+            _selectedServiceScopeLabel = CreateServiceHeading();
+            content.Controls.Add(_selectedServiceScopeLabel, 0, 4);
+            content.Controls.Add(selectedActions, 0, 5);
+            content.Controls.Add(CreateServiceHeading("Все созданные комплекты на этом ПК"), 0, 6);
             removal.Controls.Add(_resetControllersButton);
             removal.Controls.Add(_removeAllServicesButton);
-            advanced.Controls.Add(removal, 0, 3);
+            content.Controls.Add(removal, 0, 7);
             _serviceOperations.Dock = DockStyle.Fill;
             _serviceOperations.AutoScroll = true;
-            _serviceOperations.Controls.Add(advanced);
-            root.Controls.Add(_serviceOperations, 0, 2);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-            var close = new Button { Text = "Закрыть" };
-            OperatorTheme.Button(close, false);
+            _serviceOperations.Margin = Padding.Empty;
+            _serviceOperations.Controls.Add(content);
+            root.Controls.Add(_serviceOperations, 0, 0);
+            var close = new Button();
+            ConfigureButton(close, "Закрыть");
             close.Click += delegate { dialog.Close(); };
             ConfigureButton(_serviceCancelButton, "Остановить");
             _serviceCancelButton.Click += delegate { CancelCurrentOperation(); };
-            actions.Controls.Add(close);
-            actions.Controls.Add(_serviceCancelButton);
-            root.Controls.Add(actions, 0, 3);
+            root.Controls.Add(OperatorTheme.DialogActions(close, _serviceCancelButton), 0, 1);
             dialog.Controls.Add(root);
             dialog.CancelButton = close;
+            dialog.ActiveControl = close;
+            dialog.AccessibleName = "Служебные операции ЛМ ЧЗ";
+            dialog.AccessibleDescription = "Привязка к ЕСМ, удаление и очистка комплектов ЛМ ЧЗ.";
             dialog.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; dialog.Hide(); }
             };
             return dialog;
+        }
+
+        private Label CreateServiceHeading(string text = "")
+        {
+            return new Label { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold),
+                Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, OperatorTheme.ControlGap) };
         }
 
         private Form BuildKktDetailsDialog()
@@ -94,25 +110,32 @@ namespace EsmTspiot.WinForms.Shared
                     (value == null || string.IsNullOrEmpty(value.ToString()) ? "—" : value.ToString()));
                 text.AppendLine();
             }
-            var dialog = new Form { Text = "Сведения о кассе", Name = "kkt-details-dialog",
+            return BuildOverviewTextDialog("Сведения о кассе", "kkt-details-dialog", text.ToString());
+        }
+
+        private Form BuildOverviewTextDialog(string title, string name, string text)
+        {
+            var dialog = new Form { Text = title, Name = name,
                 Icon = OperatorTheme.AppIcon,
-                ClientSize = new Size(680, 580), MinimumSize = new Size(480, 380),
+                ClientSize = new Size(680, 430), MinimumSize = new Size(480, 300),
                 StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false,
                 Font = Font, ForeColor = OperatorTheme.Ink, BackColor = OperatorTheme.Surface };
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14),
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(OperatorTheme.WorkspaceInset),
                 ColumnCount = 1, RowCount = 2 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(new TextBox { Name = "kkt-details", Text = text.ToString(), Multiline = true,
-                ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
+            root.Controls.Add(new TextBox { Name = "kkt-details", Text = text, Multiline = true,
+                ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, Margin = Padding.Empty,
                 BackColor = Color.White, BorderStyle = BorderStyle.None }, 0, 0);
             var close = new Button { Text = "Закрыть", Anchor = AnchorStyles.Right, DialogResult = DialogResult.Cancel };
             OperatorTheme.Button(close, false);
-            root.Controls.Add(close, 0, 1);
+            root.Controls.Add(OperatorTheme.DialogActions(close), 0, 1);
             dialog.Controls.Add(root);
             dialog.AcceptButton = dialog.CancelButton = close;
             dialog.ActiveControl = close;
+            dialog.AccessibleName = title;
+            dialog.AccessibleDescription = "Все поля выбранной строки обзора ККТ.";
             return dialog;
         }
     }

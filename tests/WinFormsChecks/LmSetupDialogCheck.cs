@@ -54,12 +54,8 @@ public static class LmSetupDialogCheck
             if (dialog.Controls.Find("lm-group-1234567894", true).Length != 1 ||
                 dialog.Controls.Find("lm-group-7701234560", true).Length != 1)
                 throw new Exception("Three KKTs with two INNs must produce two groups.");
-            var login = Find<TextBox>(dialog, "lm-login-7701234560");
-            var password = Find<TextBox>(dialog, "lm-password-7701234560");
             var host = Find<TextBox>(dialog, "lm-host-7701234560");
             var port = Find<TextBox>(dialog, "lm-port-7701234560");
-            if (!password.UseSystemPasswordChar || login.Text != "admin" || password.Text != "admin")
-                throw new Exception("Credentials must default to admin/admin and hide the password.");
             if (host.Text != "lm-server" || port.Text != "6995" || !CanRead(type, dialog))
                 throw new Exception("Saved remote host and port must be separate valid fields.");
             host.Text = "http://bad/path";
@@ -75,10 +71,9 @@ public static class LmSetupDialogCheck
             if (!(bool)type.GetMethod("TryReadValues", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(dialog, read) ||
                 ((IDictionary<string, string>)read[0])["7701234560"] != "another-server:6995")
                 throw new Exception("A copied trailing slash must preserve the normalized remote endpoint.");
-            password.Text = "endpoint-password";
-            host.Text = "third-server";
-            if (password.Text != "admin" || !CanRead(type, dialog))
-                throw new Exception("Changing endpoint must reset its credentials.");
+            var accepted = (IDictionary<string, LmGatewayCredentials>)read[1];
+            if (accepted["7701234560"].Login != "admin" || accepted["7701234560"].Password != "admin")
+                throw new Exception("Credentials must retain their standard defaults.");
             Find<Button>(dialog, "lm-defer").PerformClick();
             if (saved || dialog.DialogResult == DialogResult.OK)
                 throw new Exception("Defer must not save entered settings.");
@@ -256,14 +251,19 @@ public static class LmSetupDialogCheck
             inventory, new LocalModuleBaseInventory { IsInstalled = true }, null);
         if ((bool)requires.Invoke(null, new object[] { plan, inventory }))
             throw new Exception("Adopting the installed base LM must not request MSI installation confirmation.");
+        type.GetProperty("BaseInventory", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(
+            inventory, new LocalModuleBaseInventory { IsInstalled = true, AssignedInn = "7701234560" }, null);
+        if (!(bool)requires.Invoke(null, new object[] { plan, inventory }))
+            throw new Exception("A historical base assignment alone must not skip the installation plan.");
     }
 
     private static void CheckInstallerDialog(LocalModuleInstallerSelection selection)
     {
         Type type = typeof(LmGatewayPage).Assembly.GetType(
             "EsmTspiot.WinForms.Shared.LocalModuleInstallerConfirmationDialog", true);
+        const string plan = "00105700000001 · ИНН 1234567894 · 127.0.0.1:5995 · установить ЛМ";
         using (var dialog = (Form)Activator.CreateInstance(type,
-            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { selection }, null))
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { selection, plan }, null))
         {
             dialog.Show();
             Application.DoEvents();
@@ -276,6 +276,16 @@ public static class LmSetupDialogCheck
                 Find<AntdUI.Button>(dialog, name);
             if (((Control)dialog.CancelButton).Name != "lm-msi-cancel")
                 throw new Exception("Escape must cancel MSI installation.");
+            var scope = Find<TextBox>(dialog, "lm-msi-plan");
+            if (!scope.ReadOnly || scope.Text != plan || scope.ClientSize.Height < 40)
+                throw new Exception("The same confirmation must contain the readable, fixed installation plan.");
+            string directory = Environment.GetEnvironmentVariable("MULTIKKT_UI_SCREENSHOT_DIR");
+            if (!string.IsNullOrEmpty(directory))
+                using (var image = new System.Drawing.Bitmap(dialog.Width, dialog.Height))
+                {
+                    dialog.DrawToBitmap(image, new System.Drawing.Rectangle(System.Drawing.Point.Empty, dialog.Size));
+                    image.Save(System.IO.Path.Combine(directory, "msi-confirmation.png"));
+                }
         }
     }
 

@@ -22,13 +22,21 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Label _wizardContext = new Label();
         private readonly ProgressBar _wizardProgress = new ProgressBar();
         private readonly TableLayoutPanel _wizardEditorsPanel = new TableLayoutPanel();
-        private readonly Panel _wizardInstallerPanel = new Panel();
+        private readonly DataGridView _wizardLmGroups = new DataGridView();
+        private readonly SortedDictionary<string, LmSetupEditor> _wizardActiveEditors =
+            new SortedDictionary<string, LmSetupEditor>(StringComparer.Ordinal);
+        private readonly Button _showWizardDetails = new Button();
+        private readonly Button _wizardRefreshEsm = new Button();
+        private FlowLayoutPanel _wizardModeBar;
+        private FlowLayoutPanel _wizardActions;
+        private RowStyle _wizardTableRow;
+        private RowStyle _wizardEmptySpaceRow;
+        private readonly Label _wizardEmptyState = new Label();
         private readonly TextBox _wizardResult = new TextBox();
         private readonly TableLayoutPanel _wizardResultPanel = new TableLayoutPanel();
         private readonly Button _hideWizardDetails = new Button();
         private readonly Button _wizardApply = new Button();
         private readonly Button _wizardDefer = new Button();
-        private readonly Button _wizardPlacement = new Button();
         private readonly Button _wizardLog = new Button();
         private readonly Button _wizardEditLm = new Button();
         private readonly Button _wizardContinueSelected = new Button();
@@ -55,31 +63,33 @@ namespace EsmTspiot.WinForms.Shared
         private bool _closeAfterOperation;
         private bool _wizardPartialSetup;
         private bool _wizardLmEditing;
-        private bool _wizardNeedsInstaller;
         private string _wizardValidationProblem;
 
         private Control BuildWizardPage()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-                Padding = new Padding(6), Margin = Padding.Empty };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7,
+                Margin = Padding.Empty };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(_wizardSteps, 0, 0);
-            var mode = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+            root.RowStyles.Add(_wizardTableRow = new RowStyle(SizeType.Absolute, 0));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(_wizardEmptySpaceRow = new RowStyle(SizeType.Percent, 100F));
+            var mode = _wizardModeBar = new FlowLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0)
+            };
             OperatorTheme.Segments(_wizardMode, "Автоматически", "По одной кассе");
             _wizardMode.Name = "wizard-mode";
-            _wizardMode.Size = new Size(340, 38);
-            _wizardMode.Items[0].IconSvg = "ThunderboltOutlined";
-            _wizardMode.Items[1].IconSvg = "SelectOutlined";
-            _wizardMode.Margin = new Padding(0, 0, 14, 4);
+            _wizardMode.Size = new Size(265, 29);
+            _wizardMode.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0);
             mode.Controls.Add(_wizardMode);
             _fmuApiCheckBox.Text = "Пропустить контроллеры ЛМ ЧЗ (для FMU-API)";
             _fmuApiCheckBox.Tag = "FmuApiMode";
             _fmuApiCheckBox.AutoSize = true;
+            _fmuApiCheckBox.Margin = new Padding(0, 5, 0, 1);
             _fmuApiCheckBox.CheckedChanged += delegate
             {
                 if (_busy)
@@ -96,67 +106,75 @@ namespace EsmTspiot.WinForms.Shared
                 "Регистрация и ЛМ сохраняются. FMU-API устанавливается и настраивается отдельно.");
             mode.Controls.Add(_fmuApiCheckBox);
             root.Controls.Add(mode, 0, 1);
-            var headings = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+            var headings = new TableLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty
+            };
+            var title = new FlowLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty
+            };
             _wizardHeading.AutoSize = true;
-            _wizardHeading.Font = new Font("Segoe UI", 15F, FontStyle.Bold);
+            _wizardHeading.Font = new Font("Segoe UI", 13F, FontStyle.Bold);
             _wizardHeading.ForeColor = OperatorTheme.Ink;
-            _wizardHeading.Margin = new Padding(0, 3, 0, 3);
-            _wizardMessage.AutoSize = true;
+            _wizardHeading.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0);
+            title.Controls.Add(_wizardHeading);
+            title.Controls.Add(_wizardSteps);
+            headings.Controls.Add(title, 0, 0);
+            _wizardMessage.AutoSize = false;
+            _wizardMessage.AutoEllipsis = true;
+            _wizardMessage.Dock = DockStyle.Fill;
+            _wizardMessage.Height = _wizardMessage.Font.Height + 4;
             _wizardMessage.ForeColor = OperatorTheme.Muted;
-            _wizardMessage.Margin = new Padding(0, 0, 0, 4);
-            headings.Controls.Add(_wizardHeading, 0, 0);
+            _wizardMessage.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
             headings.Controls.Add(_wizardMessage, 0, 1);
             _wizardProgress.Dock = DockStyle.Top;
-            _wizardProgress.Height = 10;
+            _wizardProgress.Height = 5;
+            _wizardProgress.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
             _wizardProgress.Style = ProgressBarStyle.Marquee;
             _wizardProgress.Visible = false;
             headings.Controls.Add(_wizardProgress, 0, 2);
-            root.Controls.Add(headings, 0, 2);
+            root.Controls.Add(headings, 0, 0);
 
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
-            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            scroll.Controls.Add(content);
+            _wizardEmptyState.Text = "Подключите ККТ по USB/VCOM. Закройте Frontol и тест драйвера АТОЛ.";
+            _wizardEmptyState.AutoSize = true;
+            _wizardEmptyState.ForeColor = OperatorTheme.Ink;
+            _wizardEmptyState.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
+            root.Controls.Add(_wizardEmptyState, 0, 2);
+
+            var tableHost = new Panel { Dock = DockStyle.Fill,
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0) };
             _wizardGridPanel = BuildDiscoveredKktsPanel();
-            _wizardGridPanel.Height = 190;
-            _wizardGridPanel.Dock = DockStyle.Top;
-            content.Controls.Add(_wizardGridPanel, 0, 1);
+            _wizardGridPanel.Dock = DockStyle.Fill;
+            tableHost.Controls.Add(_wizardGridPanel);
+            ConfigureWizardLmGroups();
+            tableHost.Controls.Add(_wizardLmGroups);
+            root.Controls.Add(tableHost, 0, 3);
+
+            var content = new TableLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty
+            };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             _wizardContext.AutoSize = true;
-            _wizardContext.Margin = new Padding(0, 2, 0, 2);
-            content.Controls.Add(_wizardContext, 0, 2);
+            _wizardContext.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
+            content.Controls.Add(_wizardContext, 0, 1);
             _wizardManualDetails = BuildWizardKktDetails();
-            content.Controls.Add(_wizardManualDetails, 0, 3);
+            content.Controls.Add(_wizardManualDetails, 0, 2);
             _wizardEditorsPanel.Name = "wizard-lm-editors";
             _wizardEditorsPanel.Dock = DockStyle.Top;
             _wizardEditorsPanel.AutoSize = true;
+            _wizardEditorsPanel.Margin = Padding.Empty;
             _wizardEditorsPanel.ColumnCount = 1;
             _wizardEditorsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             content.Controls.Add(_wizardEditorsPanel, 0, 0);
-            _wizardInstallerPanel.Dock = DockStyle.Top;
-            _wizardInstallerPanel.Height = 76;
-            var installer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
-            installer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            installer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var installerCaption = new Label { AutoSize = true, Text = "Официальный MSI ЛМ ЧЗ — для локальных ЛМ" };
-            installer.Controls.Add(installerCaption, 0, 0);
-            installer.SetColumnSpan(installerCaption, 2);
-            _automaticLmInstallerTextBox.ReadOnly = true;
-            _automaticLmInstallerTextBox.Dock = DockStyle.Top;
-            installer.Controls.Add(_automaticLmInstallerTextBox, 0, 1);
-            var browse = new Button { AutoSize = true, Text = "Выбрать MSI…" };
-            browse.Click += delegate { _lmGatewayPage.SelectLocalModuleInstaller(this); UpdateAutomaticInstallerSelection(); UpdateWizardActions(); };
-            installer.Controls.Add(browse, 1, 1);
-            _wizardInstallerPanel.Controls.Add(installer);
-            content.Controls.Add(_wizardInstallerPanel, 0, 4);
             _wizardResult.Multiline = _wizardResult.ReadOnly = true;
             _wizardResult.Dock = DockStyle.Top;
             _wizardResult.Height = 130;
+            _wizardResult.Margin = Padding.Empty;
             _wizardResult.ScrollBars = ScrollBars.Vertical;
             _wizardResult.BackColor = SystemColors.Window;
             _wizardResult.BorderStyle = BorderStyle.FixedSingle;
             _wizardResultPanel.Dock = DockStyle.Top;
             _wizardResultPanel.AutoSize = true;
-            _wizardResultPanel.Margin = Padding.Empty;
+            _wizardResultPanel.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
             _wizardResultPanel.ColumnCount = 2;
             _wizardResultPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             _wizardResultPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -168,15 +186,17 @@ namespace EsmTspiot.WinForms.Shared
             _hideWizardDetails.Click += delegate { _wizardResultPanel.Visible = false; UpdateWizardActions(); };
             _wizardResultPanel.Controls.Add(_hideWizardDetails, 1, 0);
             _wizardResultPanel.Visible = false;
-            content.Controls.Add(_wizardResultPanel, 0, 5);
+            content.Controls.Add(_wizardResultPanel, 0, 3);
             _wizardFallback = BuildManualFallbackPanel();
-            content.Controls.Add(_wizardFallback, 0, 6);
-            content.Controls.Add(BuildRecoveryGroup(), 0, 7);
-            root.Controls.Add(scroll, 0, 3);
+            content.Controls.Add(_wizardFallback, 0, 4);
+            content.Controls.Add(BuildRecoveryGroup(), 0, 5);
+            root.Controls.Add(content, 0, 4);
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
-                FlowDirection = FlowDirection.RightToLeft,
-                Padding = new Padding(0, 8, 0, 0) };
+            var actions = _wizardActions = new FlowLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0)
+            };
+            ConfigureButton(_wizardRefreshEsm, "Обновить данные ЕСМ", CheckCurrentInstancesAsync);
             ConfigureButton(_bulkRegisterButton, "Найти и зарегистрировать кассы", ConfigureAllKktsAutomaticallyAsync);
             _bulkRegisterButton.Tag = "EndToEndAutomaticSetup";
             ConfigureButton(_setupSelectedButton, "Зарегистрировать выбранную ККТ", SetupManualSelectionAsync);
@@ -186,9 +206,12 @@ namespace EsmTspiot.WinForms.Shared
             _wizardDefer.Text = "Отложить";
             _wizardDefer.AutoSize = true;
             _wizardDefer.Click += delegate { DeferWizardLm(); };
-            _wizardPlacement.Text = "Изменить размещение ЛМ";
-            _wizardPlacement.AutoSize = true;
-            _wizardPlacement.Click += delegate { _wizardNeedsInstaller = false; UpdateWizardActions(); };
+            _showWizardDetails.Text = "Результат…";
+            _showWizardDetails.Click += delegate
+            {
+                _wizardResultPanel.Visible = !_wizardResultPanel.Visible;
+                UpdateWizardActions();
+            };
             ConfigureButton(_configureFrontolButton, "Настроить Frontol…", ConfigureFrontolAsync);
             _configureFrontolButton.Tag = "ConfigureFrontol";
             ConfigureButton(_restoreFrontolButton, "Восстановить Frontol из снимка…", RestoreFrontolAsync);
@@ -212,33 +235,41 @@ namespace EsmTspiot.WinForms.Shared
             _wizardContinueSelected.Text = "Продолжить настройку выбранной ККТ";
             _wizardContinueSelected.Click += delegate { ShowWizardForRegisteredKkt(GetWizardSelectedKkt()); };
             _wizardDiagnose.AutoSize = true;
-            _wizardDiagnose.Text = "Диагностика";
+            _wizardDiagnose.Text = "Диагностика ЛМ";
             _wizardDiagnose.Click += async delegate
             {
                 LmGatewayKkt selected = GetWizardSelectedKkt();
                 if (_busy || selected == null) return;
-                Task diagnosis = _lmGatewayPage.DiagnoseKktAsync(selected.KktSerial);
-                _workspaceTabs.SelectedTab = _instancesTab;
-                await diagnosis;
+                string report = await _lmGatewayPage.DiagnoseKktAsync(selected.KktSerial);
+                if (IsDisposed || Disposing) return;
+                LmGatewayKkt current = GetWizardSelectedKkt();
+                if (current != null && current.KktSerial == selected.KktSerial && !string.IsNullOrEmpty(report))
+                {
+                    SetWizardResult(report);
+                    _wizardMessage.Text = "Диагностика ККТ завершена. Откройте «Результат…».";
+                    _automaticToolTip.SetToolTip(_wizardMessage, _wizardMessage.Text);
+                    UpdateWizardActions();
+                }
             };
             _automaticStopButton.Text = "Остановить";
             _automaticStopButton.Tag = "CancelEndToEndAutomaticSetup";
             _automaticStopButton.AutoSize = true;
             _automaticStopButton.Click += delegate { RequestWizardStop(); };
             foreach (Button button in new[] { _bulkRegisterButton, _setupSelectedButton, _wizardApply,
-                _findKktsButton, _wizardDefer, _wizardPlacement, _wizardEditLm, _wizardContinueSelected, _wizardDiagnose,
-                _configureFrontolButton, _wizardLog, _automaticStopButton })
+                _findKktsButton, _wizardDefer, _wizardEditLm, _wizardContinueSelected, _wizardDiagnose, _showWizardDetails,
+                _configureFrontolButton, _wizardLog, _wizardRefreshEsm, _automaticStopButton })
             {
                 OperatorTheme.Button(button, false);
+                button.Height = 29;
                 button.Padding = Padding.Empty;
-                button.Margin = new Padding(0, 0, 8, 4);
                 actions.Controls.Add(button);
             }
             foreach (Button primary in new[] { _bulkRegisterButton, _setupSelectedButton, _wizardApply })
             {
                 OperatorTheme.Button(primary, true);
+                primary.Height = 29;
             }
-            root.Controls.Add(actions, 0, 4);
+            root.Controls.Add(actions, 0, 5);
             _wizardMode.SelectIndexChanged += delegate { WizardModeChanged(); };
             _automationStatusLabel.TextChanged += delegate
             {
@@ -250,14 +281,13 @@ namespace EsmTspiot.WinForms.Shared
             _dkktPortTextBox.TextChanged += delegate { InvalidateWizardDestination(); };
             root.SizeChanged += delegate
             {
-                Size wrap = new Size(Math.Max(260, root.ClientSize.Width - 28), 0);
-                _wizardHeading.MaximumSize = _wizardMessage.MaximumSize = _wizardContext.MaximumSize = wrap;
-                _manualDiscoveryHint.MaximumSize = wrap;
+                Size wrap = new Size(Math.Max(260, root.ClientSize.Width - OperatorTheme.SectionGap), 0);
+                _wizardHeading.MaximumSize = _wizardContext.MaximumSize = _wizardEmptyState.MaximumSize = wrap;
             };
             ShowWizardStage(1, "Настройка всех подключённых касс",
                 "Найдём и зарегистрируем кассы, затем предложим настроить ЛМ ЧЗ.");
             UpdateWizardActions();
-            return OperatorTheme.Card(root, false);
+            return root;
         }
 
         private string WizardDestination()
@@ -286,6 +316,7 @@ namespace EsmTspiot.WinForms.Shared
         private void ShowWizardStage(int stage, string heading, string message, bool attention = false)
         {
             _wizardHeading.Text = heading;
+            _automaticToolTip.SetToolTip(_wizardMessage, message);
             _wizardMessage.Text = message;
             _wizardMessage.ForeColor = attention ? OperatorTheme.Error : OperatorTheme.Ink;
             _wizardSteps.SetStage(stage, attention);
@@ -294,19 +325,29 @@ namespace EsmTspiot.WinForms.Shared
         private void ClearWizardPending()
         {
             _wizardPending.Clear();
-            _wizardLmEditing = _wizardNeedsInstaller = false;
+            _wizardLmEditing = false;
+            _wizardActiveEditors.Clear();
             _wizardEditorsPanel.Controls.Clear();
             _wizardEditorsPanel.Visible = false;
-            _wizardInstallerPanel.Visible = false;
+            _wizardLmGroups.Rows.Clear();
             _wizardContext.Text = string.Empty;
         }
 
-        private void InvalidateWizardDestination()
+        private void ClearWizardLmDrafts()
         {
-            if (!_wizardBuilt || _busy || _wizardDestination == WizardDestination()) return;
+            _wizardEditorsPanel.Controls.Clear();
+            foreach (LmSetupEditor editor in _wizardEditors.Values)
+                editor.Dispose();
+            _wizardEditors.Clear();
+        }
+
+        private void InvalidateWizardDestination(bool allowDuringCheck = false)
+        {
+            if (!_wizardBuilt || (_busy && !allowDuringCheck) || _wizardDestination == WizardDestination()) return;
             _registrationSupportPending = _registrationProcessFinished = false;
             _wizardDestination = WizardDestination();
             ClearWizardPending();
+            ClearWizardLmDrafts();
             _connectionStatusLabel.Text = "ЕСМ: не проверено";
             _connectionStatusLabel.ForeColor = SystemColors.ControlText;
             _wizardAutomaticPending.Clear();
@@ -393,8 +434,11 @@ namespace EsmTspiot.WinForms.Shared
                     foreach (LmGatewayKkt kkt in _wizardPending) _wizardAutomaticPending.Add(CopyWizardKkt(kkt));
                     _wizardAutomaticDestination = _wizardPendingDestination;
                 }
-                _wizardEditorsPanel.RowStyles.Clear();
-                _wizardEditorsPanel.RowCount = byInn.Count;
+                _wizardLmGroups.Rows.Clear();
+                var manualInns = new SortedSet<string>(StringComparer.Ordinal);
+                if (!automatic)
+                    foreach (var known in _wizardKnownKkts.Values)
+                        if (known.RegistrationConfirmed) manualInns.Add(known.KktInn);
                 int row = 0;
                 foreach (var pair in byInn)
                 {
@@ -402,21 +446,39 @@ namespace EsmTspiot.WinForms.Shared
                     LmSetupEditor editor;
                     if (!_wizardEditors.TryGetValue(key, out editor))
                     {
-                        editor = _lmGatewayPage.CreateLmSetupEditor(pair.Value);
+                        int ordinal = row;
+                        if (!automatic)
+                            foreach (string inn in manualInns)
+                            {
+                                if (StringComparer.Ordinal.Compare(inn, pair.Key) >= 0) break;
+                                ordinal++;
+                            }
+                        editor = _lmGatewayPage.CreateLmSetupEditor(pair.Value, ordinal);
                         editor.InputsChanged += delegate { UpdateWizardActions(); };
                         _wizardEditors.Add(key, editor);
                     }
                     editor.FmuApiMode = _lmGatewayPage.FmuApiMode;
-                    editor.UpdateKktSummary(pair.Value);
-                    _wizardEditorsPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                    _wizardEditorsPanel.Controls.Add(editor, 0, row++);
+                    editor.UpdateKktSummary(pair.Value, _organizations.GetName);
+                    _wizardActiveEditors.Add(pair.Key, editor);
+                    if (automatic)
+                    {
+                        LmGatewayKkt first = pair.Value[0];
+                        string organization = _organizations.GetName(first.KktSerial, pair.Key);
+                        int index = _wizardLmGroups.Rows.Add(string.IsNullOrEmpty(organization) ? "Не получено" : organization,
+                            pair.Key, pair.Value.Count, "", "", "");
+                        _wizardLmGroups.Rows[index].Tag = pair.Key;
+                    }
+                    row++;
                 }
                 _wizardLmEditing = true;
+                if (automatic && _wizardLmGroups.Rows.Count > 0)
+                    _wizardLmGroups.CurrentCell = _wizardLmGroups.Rows[0].Cells[0];
+                ShowSelectedWizardEditor();
                 _wizardContext.Text = automatic ? "Зарегистрировано ККТ: " + _wizardPending.Count + ". Один ЛМ на ИНН."
                     : _wizardPending.Count == 0 ? string.Empty
                     : "Выбрана ККТ " + _wizardPending[0].KktSerial + " · ИНН " + _wizardPending[0].KktInn +
                         " · ЕСМ " + _wizardPending[0].Port + " · ПО " + _wizardPending[0].SoftPort;
-                ShowWizardStage(3, "Где будет работать ЛМ ЧЗ?",
+                ShowWizardStage(3, "Настройка ЛМ ЧЗ",
                     automatic ? "Выберите размещение для каждого ИНН. Регистрация уже сохранена."
                         : "ККТ уже зарегистрирована. Привязка выполняется для выбранной ККТ. ЛМ общий для касс этого ИНН.");
             }
@@ -427,6 +489,73 @@ namespace EsmTspiot.WinForms.Shared
             }
             finally { _updatingWizard = false; }
             UpdateWizardActions();
+        }
+
+        private void ConfigureWizardLmGroups()
+        {
+            _wizardLmGroups.Name = "wizard-lm-groups";
+            _wizardLmGroups.Dock = DockStyle.Fill;
+            _wizardLmGroups.AllowUserToAddRows = false;
+            _wizardLmGroups.AllowUserToDeleteRows = false;
+            _wizardLmGroups.AllowUserToResizeRows = false;
+            _wizardLmGroups.ReadOnly = true;
+            _wizardLmGroups.MultiSelect = false;
+            _wizardLmGroups.RowHeadersVisible = false;
+            _wizardLmGroups.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            _wizardLmGroups.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            OperatorTheme.Grid(_wizardLmGroups);
+            foreach (string text in new[] { "Организация", "ИНН", "ККТ", "Размещение", "Адрес ЛМ", "Состояние" })
+            {
+                int index = _wizardLmGroups.Columns.Add(text, text);
+                _wizardLmGroups.Columns[index].SortMode = DataGridViewColumnSortMode.NotSortable;
+                _wizardLmGroups.Columns[index].FillWeight = text == "ККТ" ? 36 : 100;
+            }
+            _wizardLmGroups.CurrentCellChanged += delegate
+            {
+                if (!_updatingWizard && _wizardLmEditing && WizardAutomatic)
+                    ShowSelectedWizardEditor();
+            };
+        }
+
+        private void ShowSelectedWizardEditor()
+        {
+            LmSetupEditor editor = null;
+            var row = _wizardLmGroups.CurrentRow;
+            if (WizardAutomatic && row != null && row.Tag is string)
+                _wizardActiveEditors.TryGetValue((string)row.Tag, out editor);
+            if (editor == null)
+                foreach (LmSetupEditor candidate in _wizardActiveEditors.Values)
+                {
+                    editor = candidate;
+                    break;
+                }
+            if (editor == null || _wizardEditorsPanel.Controls.Contains(editor)) return;
+            _wizardEditorsPanel.SuspendLayout();
+            _wizardEditorsPanel.Controls.Clear();
+            editor.Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0);
+            _wizardEditorsPanel.Controls.Add(editor, 0, 0);
+            _wizardEditorsPanel.ResumeLayout(true);
+        }
+
+        private void UpdateWizardGroupStatus()
+        {
+            foreach (DataGridViewRow row in _wizardLmGroups.Rows)
+            {
+                var editor = _wizardActiveEditors[(string)row.Tag];
+                IDictionary<string, string> endpoints;
+                IDictionary<string, LmGatewayCredentials> credentials;
+                string problem;
+                bool valid = editor.TryReadValues(out endpoints, out credentials, out problem);
+                LmSetupEditor.ClearCredentials(credentials);
+                string target;
+                if (!endpoints.TryGetValue((string)row.Tag, out target)) target = null;
+                row.Cells["Размещение"].Value = target == string.Empty ? "На этом ПК" :
+                    target == null ? "—" : "Готовый ЛМ";
+                row.Cells["Адрес ЛМ"].Value = target == string.Empty ? "По плану" : target;
+                row.Cells["Состояние"].Value = valid ? "Готово" : "Проверьте параметры";
+                row.Cells["Состояние"].Style.ForeColor = valid ? OperatorTheme.Green : OperatorTheme.Error;
+                row.Cells["Состояние"].ToolTipText = problem ?? string.Empty;
+            }
         }
 
         private static LmGatewayKkt CopyWizardKkt(LmGatewayKkt source)
@@ -451,9 +580,7 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayKkt found = null;
                 foreach (LmGatewayKkt candidate in fresh)
                     if (candidate.KktSerial == expected.KktSerial) { found = candidate; break; }
-                if (found == null || !found.RegistrationConfirmed || found.InstanceId != expected.InstanceId ||
-                    found.FnSerial != expected.FnSerial || found.KktInn != expected.KktInn ||
-                    found.Port != expected.Port || found.SoftPort != expected.SoftPort || found.DkktPort != expected.DkktPort)
+                if (!LmGatewayPage.SameRegisteredKkt(expected, found))
                     throw new InvalidOperationException("Регистрация ККТ " + expected.KktSerial +
                         " изменилась или не подтверждена. Обновите данные. Настройки не записаны.");
                 matched.Add(CopyWizardKkt(found));
@@ -500,10 +627,8 @@ namespace EsmTspiot.WinForms.Shared
             endpoints = new Dictionary<string, string>(StringComparer.Ordinal);
             credentials = new Dictionary<string, LmGatewayCredentials>(StringComparer.Ordinal);
             problem = null;
-            foreach (Control control in _wizardEditorsPanel.Controls)
+            foreach (LmSetupEditor editor in _wizardActiveEditors.Values)
             {
-                var editor = control as LmSetupEditor;
-                if (editor == null) continue;
                 IDictionary<string, string> groupEndpoints;
                 IDictionary<string, LmGatewayCredentials> groupCredentials;
                 if (!editor.TryReadValues(out groupEndpoints, out groupCredentials, out problem))
@@ -516,6 +641,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task ApplyWizardLmAsync()
         {
+            RequireFreshEsmData();
             bool setupStarted = false;
             bool automaticScope = WizardAutomatic;
             IDictionary<string, string> endpoints;
@@ -528,24 +654,25 @@ namespace EsmTspiot.WinForms.Shared
                 _automaticCancellation = new CancellationTokenSource();
                 _automaticStopButton.Enabled = true;
                 IList<LmGatewayKkt> kkts = await ValidatePendingWizardTargetsAsync(_automaticCancellation.Token);
-                bool local = false;
-                foreach (string endpoint in endpoints.Values) if (string.IsNullOrEmpty(endpoint)) local = true;
-                if (local && !_lmGatewayPage.HasLocalModuleInstallerSelection)
+                ShowWizardStage(3, "Настройка ЛМ ЧЗ", "Проверяем состав и параметры установки.");
+                FullAutomaticLocalSetupOutcome outcome = await _lmGatewayPage.RunFullAutomaticLocalSetupFromHostAsync(
+                    kkts, _automaticCancellation.Token, endpoints, async delegate(CancellationToken token)
+                    {
+                        await ValidatePendingWizardTargetsAsync(token);
+                        _lmGatewayPage.SaveLmSetup(endpoints, credentials);
+                        setupStarted = true;
+                        ShowWizardStage(3, "Применяем настройки ЛМ ЧЗ", "Настраиваем подтверждённый набор ККТ.");
+                    }, credentials);
+                if (outcome.InstallerDeferred)
                 {
-                    _wizardNeedsInstaller = true;
-                    ShowWizardStage(3, "Выберите официальный MSI ЛМ ЧЗ",
-                        "Установщик нужен для локальных ЛМ. Регистрация ККТ сохранена.");
+                    ShowWizardStage(3, "Установка ЛМ ЧЗ отложена", "Регистрация сохранена. Можно продолжить настройку.");
                     return;
                 }
-                _lmGatewayPage.SaveLmSetup(endpoints, credentials);
-                ShowWizardStage(3, "Применяем настройки ЛМ ЧЗ", "Выполняется настройка выбранного набора ККТ.");
-                setupStarted = true;
-                FullAutomaticLocalSetupOutcome outcome = await _lmGatewayPage.RunFullAutomaticLocalSetupFromHostAsync(
-                    kkts, _automaticCancellation.Token);
                 string registrationWarning = automaticScope ? _wizardRegistrationWarning : string.Empty;
                 SetWizardResult(registrationWarning +
                     (string.IsNullOrEmpty(registrationWarning) ? string.Empty : "\r\n\r\n") + outcome.FormatSummary());
-                _wizardLmEditing = _wizardNeedsInstaller = false;
+                _wizardLmEditing = false;
+                ClearWizardLmDrafts();
                 foreach (LmGatewayKkt kkt in kkts)
                 {
                     string result;
@@ -572,12 +699,13 @@ namespace EsmTspiot.WinForms.Shared
         private void DeferWizardLm()
         {
             if (_busy) return;
-            _wizardLmEditing = _wizardNeedsInstaller = false;
+            _wizardLmEditing = false;
             ShowWizardStage(3, "Настройка ЛМ ЧЗ отложена", "Регистрация сохранена. Выберите кассу в таблице, чтобы продолжить.");
             foreach (LmGatewayKkt kkt in _wizardPending)
                 if (!_wizardKktResults.ContainsKey(kkt.KktSerial))
                     SetWizardLmRowStatus(kkt.KktSerial, "Настройка отложена");
             _wizardPending.Clear();
+            ClearWizardLmDrafts();
             UpdateWizardActions();
             FinishRegistrationProcess();
         }
@@ -596,16 +724,21 @@ namespace EsmTspiot.WinForms.Shared
             bool confirmed = selectedKkt != null && selectedKkt.RegistrationConfirmed;
             bool hasPending = _wizardPending.Count > 0;
             bool editing = hasPending && _wizardLmEditing;
+            bool showGroups = editing && !manual && !_busy;
             bool empty = _discoveredKktsGrid.Rows.Count == 0;
-            _wizardEmptyState.Visible = empty;
+            bool showTable = showGroups || !empty;
+            _wizardTableRow.SizeType = showTable ? SizeType.Percent : SizeType.Absolute;
+            _wizardTableRow.Height = showTable ? 100 : 0;
+            _wizardEmptySpaceRow.SizeType = showTable ? SizeType.Absolute : SizeType.Percent;
+            _wizardEmptySpaceRow.Height = showTable ? 0 : 100;
+            _wizardActions.FlowDirection = showTable ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            _wizardEmptyState.Visible = !showTable && !_busy;
             _discoveredKktsGrid.Visible = !empty;
-            if (empty) _wizardEmptyState.BringToFront();
-            _wizardEditorsPanel.Visible = editing && !_wizardNeedsInstaller;
-            _wizardInstallerPanel.Visible = editing && _wizardNeedsInstaller;
-            int gridHeight = _discoveredKktsGrid.ColumnHeadersHeight + SystemInformation.HorizontalScrollBarHeight + 6;
-            for (int row = 0; row < Math.Min(4, _discoveredKktsGrid.Rows.Count); row++)
-                gridHeight += _discoveredKktsGrid.Rows[row].Height;
-            _wizardGridPanel.Height = empty ? 138 : gridHeight;
+            _wizardEditorsPanel.Visible = editing;
+            _wizardModeBar.Visible = !editing;
+            _wizardLmGroups.Visible = showGroups;
+            _wizardGridPanel.Visible = showTable && !showGroups;
+            if (showGroups) UpdateWizardGroupStatus();
             _manualDiscoveryToolbar.Visible = false;
             _manualDiscoveryHint.Visible = false;
             _wizardContext.Visible = !editing && confirmed;
@@ -614,25 +747,26 @@ namespace EsmTspiot.WinForms.Shared
                     ? "Список пуст. Нажмите «Найти ККТ» или раскройте ручные операции ниже."
                     : "Подключите ККТ по USB/VCOM и нажмите «Найти и зарегистрировать кассы».";
             _wizardMode.Enabled = !_busy;
-            _wizardEditorsPanel.Enabled = _wizardInstallerPanel.Enabled = !_busy;
+            _wizardEditorsPanel.Enabled = _discoveredKktsGrid.Enabled = !_busy;
             _wizardProgress.Visible = _busy;
             _wizardManualDetails.Visible = manual && !editing &&
                 ((_manualSelectedSerial != null && !confirmed) || _manualFallbackToggle.Checked);
             _wizardFallback.Visible = manual && !editing && !_busy;
             _findKktsButton.Visible = manual && !_busy;
             OperatorTheme.Button(_findKktsButton, empty);
+            _findKktsButton.Height = 29;
             _findKktsButton.Text = empty ? "Найти ККТ" : "Повторить поиск";
             _manualStopButton.Visible = false;
             _bulkRegisterButton.Visible = !manual && !editing && !_busy;
+            _bulkRegisterButton.Enabled = !_busy && !_esmDataStale;
             _setupSelectedButton.Visible = manual && !editing && !_busy && !confirmed && _manualSelectedSerial != null;
-            _setupSelectedButton.Enabled = !_busy && _manualSelectedSerial != null && ManualRegistrationBlock(_manualSelectedSerial) == null;
+            _setupSelectedButton.Enabled = !_busy && !_esmDataStale && _manualSelectedSerial != null && ManualRegistrationBlock(_manualSelectedSerial) == null;
             _setupSelectedButton.Text = _manualSelectedSerial != null && ManualPortsAreFixed(_manualSelectedSerial) &&
                 !_manualRegistered.Contains(_manualSelectedSerial)
                 ? "Завершить регистрацию ККТ" : "Зарегистрировать выбранную ККТ";
             _wizardApply.Visible = editing && !_busy;
             _wizardDefer.Visible = editing && !_busy;
-            _wizardPlacement.Visible = editing && _wizardNeedsInstaller && !_busy;
-            _wizardApply.Text = _wizardNeedsInstaller ? "Продолжить" : manual ? "Применить настройки ЛМ"
+            _wizardApply.Text = manual ? "Применить"
                 : "Настроить ЛМ для " + _wizardPending.Count + " ККТ";
             _wizardEditLm.Visible = !_busy && !editing && (manual ? confirmed : _wizardAutomaticPending.Count > 0);
             _wizardEditLm.Text = manual ? "Изменить настройки ЛМ" : "Настроить ЛМ для зарегистрированных ККТ";
@@ -645,19 +779,36 @@ namespace EsmTspiot.WinForms.Shared
             {
                 bool valid = TryReadWizardValues(out endpoints, out credentials, out problem);
                 LmSetupEditor.ClearCredentials(credentials);
-                _wizardApply.Enabled = !_busy && valid &&
-                    (!_wizardNeedsInstaller || _lmGatewayPage.HasLocalModuleInstallerSelection);
+                _wizardApply.Enabled = !_busy && !_esmDataStale && valid;
                 if (!valid && !string.IsNullOrEmpty(problem))
-                { _wizardValidationProblem = problem; _wizardMessage.Text = problem; _wizardMessage.ForeColor = OperatorTheme.Error; }
+                {
+                    _wizardValidationProblem = problem;
+                    _wizardMessage.Text = problem;
+                    _automaticToolTip.SetToolTip(_wizardMessage, problem);
+                    _wizardMessage.ForeColor = OperatorTheme.Error;
+                }
                 else if (!string.IsNullOrEmpty(_wizardValidationProblem))
                 {
                     _wizardValidationProblem = null;
+                    _automaticToolTip.SetToolTip(_wizardMessage, null);
                     _wizardMessage.Text = "Параметры заполнены. Они будут применены после нажатия кнопки.";
                     _wizardMessage.ForeColor = SystemColors.ControlText;
                 }
             }
             _configureFrontolButton.Visible = !_busy && !editing;
-            _wizardLog.Visible = !_busy && _wizardResult.Visible;
+            _configureFrontolButton.Enabled = !_busy && !_esmDataStale;
+            _wizardLog.Visible = !_busy && _wizardResultPanel.Visible;
+            _showWizardDetails.Visible = !_busy && !editing && _wizardResult.Text.Length > 0 && !_wizardResultPanel.Visible;
+            _wizardRefreshEsm.Visible = _esmDataStale && !_busy;
+            if (_esmDataStale && !_busy)
+            {
+                _wizardMessage.Text = "Обновите данные ЕСМ перед записью. Последний список сохранён.";
+                _wizardMessage.ForeColor = OperatorTheme.Warning;
+            }
+            var actionMargin = showTable
+                ? new Padding(OperatorTheme.SectionGap, 0, 0, OperatorTheme.ControlGap)
+                : new Padding(0, 0, OperatorTheme.SectionGap, OperatorTheme.ControlGap);
+            foreach (Control button in _wizardActions.Controls) button.Margin = actionMargin;
             _automaticStopButton.Visible = _busy;
             _automaticStopButton.Enabled = _busy && (_automaticCancellation == null || !_automaticCancellation.IsCancellationRequested);
         }
@@ -675,21 +826,24 @@ namespace EsmTspiot.WinForms.Shared
         {
             _wizardResult.Text = details ?? string.Empty;
             _wizardResult.Height = failure ? 56 : 130;
-            _wizardResultPanel.Visible = !string.IsNullOrEmpty(details);
+            _wizardResultPanel.Visible = false;
         }
 
         private void ShowWizardFailure(Exception error)
         {
             if (!_wizardBuilt) return;
-            _workspaceTabs.SelectedTab = _automationTab;
             bool cancelled = error is OperationCanceledException;
             string message = SensitiveDataMasker.Mask(error.Message);
             AppendLog((cancelled ? "Операция остановлена: " : "Ошибка операции: ") + message + "\r\n\r\n");
             SetWizardResult(cancelled ? "Уже выполненные действия сохранены. Регистрация не откатывается."
                 : message, true);
+            if (!cancelled && _workspaceTabs.SelectedTab != _automationTab)
+                MessageBox.Show(this, message, "Не удалось завершить операцию",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
             ShowWizardStage(_wizardPending.Count > 0 ? 3 : _discoveredKktsGrid.Rows.Count > 0 ? 2 : 1,
                 cancelled ? "Настройка остановлена" : "Не удалось завершить операцию",
                 cancelled ? "Можно продолжить после проверки текущего состояния." : message, !cancelled);
+            UpdateWizardActions();
         }
 
         private void ShowWizardForRegisteredKkt(LmGatewayKkt kkt)
@@ -803,9 +957,7 @@ namespace EsmTspiot.WinForms.Shared
             if (disposing)
             {
                 _updatingWizard = true;
-                foreach (LmSetupEditor editor in _wizardEditors.Values)
-                    if (!editor.IsDisposed) editor.Dispose();
-                _wizardEditors.Clear();
+                ClearWizardLmDrafts();
                 if (_connectionDialog != null) _connectionDialog.Dispose();
             }
             base.Dispose(disposing);

@@ -259,7 +259,7 @@ public static class LmRefreshCheck
             Task binding = (Task)typeof(LmGatewayPage)
                 .GetMethod("BindReadyDirectControllersAsync", flags)
                 .Invoke(page, new object[] { new List<LmGatewayKkt> { kkt },
-                    outcome, CancellationToken.None, false });
+                    outcome, CancellationToken.None, false, null });
             // The isolated API completes synchronously; no hardware or waiting.
             if (!binding.IsCompleted) throw new Exception("Binding unexpectedly waited.");
             binding.GetAwaiter().GetResult();

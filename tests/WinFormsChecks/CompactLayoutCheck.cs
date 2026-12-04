@@ -16,6 +16,7 @@ public static class CompactLayoutCheck
 
     public static void Run()
     {
+        CheckStartupBounds();
         CheckUpdates();
         var ports = new SetupFlowCheck.Connections();
         var transport = new SetupFlowCheck.Transport(ports);
@@ -57,27 +58,37 @@ public static class CompactLayoutCheck
             if (stateBounds.Width != stateColumn.Width || !grid.ClientRectangle.Contains(stateBounds))
                 throw new Exception("The LM state must be fully visible at 1000 pixels without scrolling.");
             Capture(form, "compact-02-inventory-large.png");
-            var url = (TextBox)Field(form, "_baseUrlTextBox");
-            var driverPort = (TextBox)Field(form, "_dkktPortTextBox");
+            var activeUrl = (TextBox)Field(form, "_baseUrlTextBox");
+            var url = (TextBox)Field(form, "_connectionUrlDraft");
+            var driverPort = (TextBox)Field(form, "_connectionPortDraft");
             Invoke(form, "ShowConnectionSettings");
             var connection = (Form)Field(form, "_connectionDialog");
             AssertAppIcon(connection);
             if (url.FindForm() != connection || driverPort.FindForm() != connection || connection.Owner != form)
-                throw new Exception("The original connection fields must live in the owned settings window.");
+                throw new Exception("Connection drafts must live in the owned settings window.");
+            SmallWindowCheck.AssertActions(connection);
             Capture(connection, "compact-03-connection.png");
-            string original = url.Text;
+            string original = activeUrl.Text;
             url.Text = "http://127.0.0.1:51078";
+            if (activeUrl.Text != original)
+                throw new Exception("Changing a draft must not invalidate the current endpoint or its rows.");
+            transport.PendingInstances = new TaskCompletionSource<HttpResponseMessage>();
+            transport.PendingInstances.SetResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+            Await((Task)Invoke(form, "CheckConnectionDraftAsync"));
+            if (activeUrl.Text != original || !(bool)Field(form, "_esmDataStale"))
+                throw new Exception("A failed connection trial must preserve the active endpoint and mark its data stale.");
+            transport.PendingInstances = null;
+            Await(page.RefreshAsync());
             connection.Close();
             if (connection.IsDisposed || url.IsDisposed)
-                throw new Exception("Closing connection settings must preserve the shared input controls.");
+                throw new Exception("Closing connection settings must preserve its controls.");
             Invoke(form, "ShowConnectionSettings");
-            if (url.Text != "http://127.0.0.1:51078")
-                throw new Exception("Reopening settings must retain the entered address.");
+            if (url.Text != original)
+                throw new Exception("Reopening connection settings discards an unverified address.");
             Invoke(form, "SetBusy", true);
             if (url.Enabled || driverPort.Enabled || ((Control)Field(form, "_checkButton")).Enabled)
                 throw new Exception("Connection fields must stay locked while an operation is running.");
             Invoke(form, "SetBusy", false);
-            url.Text = original;
             connection.Close();
             Size beforeService = grid.Size;
             Invoke(page, "ShowServiceOperations");
@@ -86,6 +97,26 @@ public static class CompactLayoutCheck
             AssertCentered(form, service);
             if (!service.Visible || service.Owner != form || grid.Size != beforeService)
                 throw new Exception("Service operations must open separately without shrinking the inventory.");
+            var installerPath = (TextBox)Field(page, "_localModuleInstallerPathTextBox");
+            installerPath.Text = @"C:\Installers\regime-2.6.1-7.msi";
+            var viewport = (Panel)Field(page, "_serviceOperations");
+            var reset = (Control)Field(page, "_resetControllersButton");
+            Size originalServiceSize = service.Size;
+            foreach (Size size in new[] { originalServiceSize, service.MinimumSize })
+            {
+                service.Size = size;
+                Application.DoEvents();
+                foreach (string field in new[] { "_ensureLocalModulesButton", "_ensureControllersButton", "_bindAllEsmButton" })
+                {
+                    var action = (Control)Field(page, field);
+                    AssertServiceControlVisible(action);
+                }
+                Capture(service, "service-operations-" + size.Width + "x" + size.Height + ".png");
+                if (size == service.MinimumSize) viewport.ScrollControlIntoView(reset);
+                AssertServiceControlVisible(reset);
+                viewport.AutoScrollPosition = Point.Empty;
+            }
+            service.Size = originalServiceSize;
             Capture(service, "compact-04-service-operations.png");
             foreach (string name in new[] { "LmRole", "LmInstallRoot", "LmOwnership" })
                 if (!grid.Columns[name].Visible)
@@ -122,6 +153,25 @@ public static class CompactLayoutCheck
         }
     }
 
+    private static void CheckStartupBounds()
+    {
+        var sizing = typeof(MainForm).GetMethod("StartupBounds", BindingFlags.Static | BindingFlags.NonPublic);
+        var small = new Rectangle(-1366, 40, 1366, 728);
+        var large = new Rectangle(0, 0, 1920, 1040);
+        var compact = (Rectangle)sizing.Invoke(null, new object[] { small, 96 });
+        var normal = (Rectangle)sizing.Invoke(null, new object[] { large, 96 });
+        if (!small.Contains(compact) || !large.Contains(normal) ||
+            compact.Width <= 1120 || compact.Height < 690 ||
+            normal.Width <= compact.Width || normal.Height <= compact.Height)
+            throw new Exception("Startup should make use of each screen's working area and remain centered.");
+        foreach (int dpi in new[] { 120, 144 })
+        {
+            var scaled = (Rectangle)sizing.Invoke(null, new object[] { small, dpi });
+            if (!small.Contains(scaled) || scaled.X != small.X + (small.Width - scaled.Width) / 2)
+                throw new Exception("Startup must remain inside a scaled monitor with a taskbar.");
+        }
+    }
+
     private static void CheckQuickStart(MainForm form)
     {
         string directory = Path.Combine(Path.GetTempPath(), "MultiKKT-guide-" + Guid.NewGuid().ToString("N"));
@@ -142,6 +192,7 @@ public static class CompactLayoutCheck
                         foreach (Control area in dialog.Controls)
                             foreach (Control item in area.Controls)
                                 fits &= item.Visible && area.ClientRectangle.Contains(item.Bounds);
+                        SmallWindowCheck.AssertActions(dialog);
                         Capture(dialog, "quick-start-guide.png");
                     }
                 }
@@ -175,6 +226,15 @@ public static class CompactLayoutCheck
             if (File.Exists(marker)) File.Delete(marker);
             if (Directory.Exists(directory)) Directory.Delete(directory);
         }
+    }
+
+    private static void AssertServiceControlVisible(Control action)
+    {
+        Rectangle bounds = action.RectangleToScreen(action.ClientRectangle);
+        for (Control parent = action.Parent; parent != null; parent = parent.Parent)
+            if (!action.Visible || !parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds))
+                throw new Exception("Service action is clipped: " + action.Text + " by " +
+                    parent.GetType().Name + " " + parent.Bounds + ".");
     }
 
     private static void AssertCentered(Form owner, Form child)

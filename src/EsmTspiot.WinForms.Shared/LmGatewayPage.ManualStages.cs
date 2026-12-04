@@ -42,7 +42,7 @@ namespace EsmTspiot.WinForms.Shared
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 WrapContents = true,
-                Margin = new Padding(0, 2, 0, 0)
+                Margin = Padding.Empty
             };
 
             ConfigureButton(_ensureLocalModulesButton, "Шаг 1: ЛМ ЧЗ");
@@ -57,7 +57,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 await RunManualStageAsync(ManualContourStage.Controllers);
             };
-            ConfigureButton(_bindAllEsmButton, "Шаг 3: привязка к ЕСМ");
+            ConfigureButton(_bindAllEsmButton, "Шаг 3: привязать список ККТ");
             _bindAllEsmButton.Tag = "BindReadyEsm";
             _bindAllEsmButton.Click += async delegate
             {
@@ -224,12 +224,19 @@ namespace EsmTspiot.WinForms.Shared
                     inventory.Listeners, ReservedExistingLocalApiPorts());
                 RequireUsableLocalModulePlan(plan);
             }
+            bool installationApproved = RequiresLocalModuleInstallation(plan, inventory);
+            bool installerReady = installationApproved
+                ? ConfirmLocalModuleInstallerForInstallation(_serviceOperationsWindow,
+                    DescribeAutomaticLmPlan(plan, inventory, localLmKkts, ReadRemoteLocalModulesStrict(), FmuApiMode, false))
+                : RequireLocalModuleInstaller(_serviceOperationsWindow);
+            if (!installerReady)
+            {
+                _statusLabel.Text = "Подготовка ЛМ отложена.";
+                return;
+            }
+            cancellation.ThrowIfCancellationRequested();
             _lastAutomaticLocalModuleLines.Clear();
-            bool ready = await EnsureMsiLocalModulesAsync(
-                plan,
-                inventory,
-                localLmKkts,
-                cancellation).ConfigureAwait(true);
+            bool ready = await EnsureMsiLocalModulesAsync(plan, inventory, cancellation, installationApproved).ConfigureAwait(true);
             string summary = ready ? "Подготовка ЛМ завершена."
                 : "Подготовка ЛМ не завершена. Результат по каждому ИНН указан в журнале.";
             await RefreshAfterManualStageAsync(summary, cancellation)

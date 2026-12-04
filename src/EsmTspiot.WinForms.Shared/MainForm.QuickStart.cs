@@ -35,7 +35,7 @@ namespace EsmTspiot.WinForms.Shared
             using (var headingFont = new Font(Font, FontStyle.Bold))
             {
                 var steps = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true,
-                    Padding = new Padding(20, 14, 20, 0), ColumnCount = 1 };
+                    Margin = Padding.Empty, ColumnCount = 1 };
                 steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
                 AddQuickStartStep(steps, headingFont, "1. Подготовьте кассы",
                     "Установите штатные ЕСМ/ТС ПИоТ и драйвер АТОЛ. Подключите кассы по USB/VCOM. " +
@@ -50,16 +50,18 @@ namespace EsmTspiot.WinForms.Shared
                     "В «Обзоре касс» видны зарегистрированные кассы и состояние ЛМ, в «Журнале» — подробности. " +
                     "Бизнес-инициализацию ЛМ и проверку продажи выполните отдельно.");
 
-                var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
-                    FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(12, 6, 12, 12) };
                 var done = new Button { Text = "Понятно", DialogResult = DialogResult.OK };
                 var instruction = new Button { Text = "Открыть инструкцию", DialogResult = DialogResult.Yes };
                 OperatorTheme.Button(done, true);
                 OperatorTheme.Button(instruction, false);
-                actions.Controls.Add(done);
-                actions.Controls.Add(instruction);
-                dialog.Controls.Add(steps);
-                dialog.Controls.Add(actions);
+                var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                    Padding = new Padding(OperatorTheme.WorkspaceInset) };
+                root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                root.Controls.Add(steps, 0, 0);
+                root.Controls.Add(OperatorTheme.DialogActions(done, instruction), 0, 1);
+                dialog.Controls.Add(root);
                 dialog.AcceptButton = done;
                 dialog.ActiveControl = done;
                 if (dialog.ShowDialog(this) == DialogResult.Yes) OpenInstruction();

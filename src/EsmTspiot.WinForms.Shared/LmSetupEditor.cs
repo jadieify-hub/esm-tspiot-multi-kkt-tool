@@ -14,9 +14,10 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Func<string, string, LmGatewayCredentials> _credentials;
         private bool _creating = true;
         private bool _fmuApiMode;
+        private readonly ToolTip _summaryTip = new ToolTip();
 
         internal LmSetupEditor(IList<LmGatewayKkt> kkts, IDictionary<string, string> remote,
-            Func<string, string, LmGatewayCredentials> credentials, bool fmuApiMode)
+            Func<string, string, LmGatewayCredentials> credentials, bool fmuApiMode, bool restorePlacement, int firstOrdinal = 0)
         {
             _credentials = credentials;
             Dock = DockStyle.Top;
@@ -54,7 +55,7 @@ namespace EsmTspiot.WinForms.Shared
                 _groups.Add(fields);
                 groups.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 int row = groups.RowCount++;
-                groups.Controls.Add(BuildGroup(fields, pair.Value, endpoint), 0, row);
+                groups.Controls.Add(BuildGroup(fields, pair.Value, endpoint, restorePlacement, firstOrdinal + row), 0, row);
             }
 
 
@@ -71,30 +72,35 @@ namespace EsmTspiot.WinForms.Shared
             {
                 _fmuApiMode = value;
                 foreach (InnFields fields in _groups)
-                    for (int column = 0; column < 4; column++)
-                    {
-                        Control control = fields.Table.GetControlFromPosition(column, 4);
-                        if (control != null) control.Visible = !value;
-                    }
+                    fields.Parameters.Visible = !value;
                 OnInputsChanged();
             }
         }
 
-        internal void UpdateKktSummary(IList<LmGatewayKkt> kkts)
+        internal void UpdateKktSummary(IList<LmGatewayKkt> kkts, Func<string, string, string> organizationName)
         {
             foreach (InnFields fields in _groups)
             {
                 var serials = new List<string>();
+                string organization = null;
                 foreach (LmGatewayKkt kkt in kkts)
                     if (kkt != null && kkt.KktInn == fields.Inn && !serials.Contains(kkt.KktSerial))
+                    {
                         serials.Add(kkt.KktSerial);
-                Control[] labels = Controls.Find("lm-kkts-" + fields.Inn, true);
-                if (labels.Length > 0)
-                {
-                    labels[0].Text = "ККТ: " + string.Join(", ", serials.ToArray());
-                    labels[0].Visible = serials.Count > 0;
-                }
+                        if (string.IsNullOrEmpty(organization) && organizationName != null)
+                            organization = organizationName(kkt.KktSerial, fields.Inn);
+                    }
+                SetSummary(fields, serials, organization);
             }
+        }
+
+        private void SetSummary(InnFields fields, IList<string> serials, string organization)
+        {
+            string inn = "ИНН " + (fields.Inn.Length == 0 ? "не указан" : fields.Inn);
+            fields.Title.Text = string.IsNullOrEmpty(organization) ? inn : organization + " · " + inn;
+            fields.Kkts.Text = serials.Count == 0 ? string.Empty : "ККТ: " + string.Join(", ", serials);
+            _summaryTip.SetToolTip(fields.Title, fields.Title.Text);
+            _summaryTip.SetToolTip(fields.Kkts, fields.Kkts.Text);
         }
 
         private void OnInputsChanged()
@@ -115,62 +121,74 @@ namespace EsmTspiot.WinForms.Shared
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
+                _creating = true;
                 foreach (InnFields fields in _groups)
-                {
-                    fields.Login.Clear();
-                    fields.Password.Clear();
-                }
+                    ClearDraftCredentials(fields);
+                _summaryTip.Dispose();
+            }
             base.Dispose(disposing);
         }
 
-        private Control BuildGroup(InnFields fields, IList<string> serials, string endpoint)
+        private Control BuildGroup(InnFields fields, IList<string> serials, string endpoint, bool restorePlacement, int ordinal)
         {
-            var group = new OperatorCard {
-                Name = "lm-group-" + fields.Inn,
-                Text = "ИНН " + (fields.Inn.Length == 0 ? "не указан" : fields.Inn),
-                Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(12), Radius = 4,
-                BorderWidth = 1, BorderColor = OperatorTheme.Line,
-                Back = OperatorTheme.Surface, BackColor = OperatorTheme.Surface,
-                Margin = new Padding(0, 0, 18, 8)
+            var group = new TableLayoutPanel {
+                Name = "lm-group-" + fields.Inn, Dock = DockStyle.Top, AutoSize = true,
+                ColumnCount = 1, Margin = new Padding(0, 0, 0, 5),
+                Padding = new Padding(6, 3, 6, 2), BackColor = OperatorTheme.Soft
             };
-            TableLayoutPanel table = new TableLayoutPanel {
-                Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = 6
-            };
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62F));
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38F));
-            for (int index = 0; index < table.RowCount; index++)
-                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Label kkts = new Label {
-                Name = "lm-kkts-" + fields.Inn, AutoSize = true,
-                Text = serials.Count == 0 ? "ККТ: —" : "ККТ: " + string.Join(", ", new List<string>(serials).ToArray()),
-                Margin = new Padding(0, 0, 0, 4), MaximumSize = new Size(620, 0), Visible = serials.Count > 0
-            };
-            table.Controls.Add(kkts, 0, 0);
-            table.SetColumnSpan(kkts, 4);
-            OperatorTheme.Segments(fields.Placement, "Автоматически на этом ПК", "Использовать установленный ЛМ");
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            var header = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Margin = Padding.Empty };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52F));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48F));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var identity = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Height = 36, Margin = Padding.Empty };
+            identity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            identity.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            identity.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            fields.Title.Font = new Font(Font, FontStyle.Bold);
+            fields.Kkts.Name = "lm-kkts-" + fields.Inn;
+            identity.Controls.Add(fields.Title, 0, 0);
+            identity.Controls.Add(fields.Kkts, 0, 1);
+            header.Controls.Add(identity, 0, 0);
+            SetSummary(fields, serials, null);
+            OperatorTheme.Segments(fields.Placement, "На этом ПК", "Готовый ЛМ");
+            fields.Placement.AccessibleName = "Размещение ЛМ для ИНН " + fields.Inn;
             fields.Placement.Name = "lm-placement-" + fields.Inn;
-            fields.Placement.Height = 38;
+            fields.Placement.Height = 29;
+            fields.Placement.Margin = Padding.Empty;
             fields.Placement.Dock = DockStyle.Fill;
-            fields.Placement.Margin = new Padding(0, 0, 0, 4);
-            table.Controls.Add(fields.Placement, 0, 1);
-            table.SetColumnSpan(fields.Placement, 4);
-            AddField(table, 0, 2, "Адрес", fields.Host, "lm-host-" + fields.Inn);
-            AddField(table, 2, 2, "Порт", fields.Port, "lm-port-" + fields.Inn);
+            header.Controls.Add(fields.Placement, 1, 0);
+            fields.Parameters.Name = "lm-parameters-" + fields.Inn;
+            fields.Parameters.AccessibleName = "Учётные данные ЛМ для ИНН " + fields.Inn;
+            OperatorTheme.Button(fields.Parameters, false);
+            fields.Parameters.Height = 29;
+            fields.Parameters.Click += delegate { EditCredentials(fields); };
+            header.Controls.Add(fields.Parameters, 2, 0);
+            group.Controls.Add(header, 0, 0);
+
+            var endpointRow = new Panel { Dock = DockStyle.Top, Height = 38, Margin = Padding.Empty };
+            TableLayoutPanel table = fields.EndpointFields;
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72F));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28F));
+            AddField(table, 0, 0, "Адрес", fields.Host, "lm-host-" + fields.Inn);
+            AddField(table, 2, 0, "Порт", fields.Port, "lm-port-" + fields.Inn);
+            endpointRow.Controls.Add(table);
+            endpointRow.Controls.Add(fields.LocalHint);
+            group.Controls.Add(endpointRow, 0, 1);
+
+            var errors = new TableLayoutPanel { Dock = DockStyle.Top, Height = Font.Height + 4,
+                ColumnCount = 2, Margin = Padding.Empty };
+            errors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55F));
+            errors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45F));
             fields.HostError.Name = "lm-host-error-" + fields.Inn;
             fields.PortError.Name = "lm-port-error-" + fields.Inn;
-            table.Controls.Add(fields.HostError, 1, 3);
-            table.Controls.Add(fields.PortError, 3, 3);
-            AddField(table, 0, 4, "Логин", fields.Login, "lm-login-" + fields.Inn);
-            AddField(table, 2, 4, "Пароль", fields.Password, "lm-password-" + fields.Inn);
-            fields.LocalHint.AutoSize = true;
-            fields.LocalHint.MaximumSize = new Size(650, 0);
-            fields.LocalHint.Margin = new Padding(0, 6, 0, 0);
-            table.Controls.Add(fields.LocalHint, 0, 5);
-            table.SetColumnSpan(fields.LocalHint, 4);
-            fields.Password.UseSystemPasswordChar = true;
-            fields.Port.Text = string.Empty;
+            errors.Controls.Add(fields.HostError, 0, 0);
+            errors.Controls.Add(fields.PortError, 1, 0);
+            group.Controls.Add(errors, 0, 2);
+
             string host;
             int port;
             bool isRemote = LocalModuleTargetAddress.TryParseEndpoint(endpoint, out host, out port);
@@ -178,23 +196,43 @@ namespace EsmTspiot.WinForms.Shared
             {
                 fields.Host.Text = host;
                 fields.Port.Text = port.ToString(CultureInfo.InvariantCulture);
+                fields.SavedEndpoint = LocalModuleTargetAddress.Key(host, port);
             }
-            fields.Placement.SelectIndex = isRemote ? 1 : 0;
+            else
+            {
+                fields.Host.Text = "127.0.0.1";
+                if (ordinal == 0)
+                    fields.Port.Text = LmGatewayDraftDefaults.TargetLmPort;
+                else if (ordinal <= LocalModuleMsiIdentity.MaximumCloneOrdinal)
+                    fields.Port.Text = LocalModuleMsiIdentity.ApiPortForClone(ordinal).ToString(CultureInfo.InvariantCulture);
+            }
+            fields.Placement.SelectIndex = isRemote && restorePlacement ? 1 : 0;
             fields.Placement.SelectIndexChanged += delegate { UpdateEndpoint(fields); OnInputsChanged(); };
             fields.Host.TextChanged += delegate { UpdateEndpoint(fields); OnInputsChanged(); };
             fields.Port.TextChanged += delegate { UpdateEndpoint(fields); OnInputsChanged(); };
-            fields.Login.TextChanged += delegate { OnInputsChanged(); };
-            fields.Password.TextChanged += delegate { OnInputsChanged(); };
-            fields.Table = table;
             UpdateEndpoint(fields);
-            var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
-            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            content.Controls.Add(new Label { Text = group.Text, AutoSize = true,
-                Font = new Font("Segoe UI", 10F, FontStyle.Bold), ForeColor = OperatorTheme.Ink,
-                Margin = new Padding(0, 0, 0, 6) }, 0, 0);
-            content.Controls.Add(table, 0, 1);
-            group.Controls.Add(content);
             return group;
+        }
+
+        private void EditCredentials(InnFields fields)
+        {
+            using (var dialog = new LmGatewayBindingDialog(string.Empty, fields.Inn,
+                fields.Endpoint, editCredentials: true))
+            {
+                dialog.SetCredentials(fields.Credentials);
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                ClearDraftCredentials(fields);
+                fields.Credentials = dialog.Credentials;
+                OnInputsChanged();
+            }
+        }
+
+        private static void ClearDraftCredentials(InnFields fields)
+        {
+            LmGatewayCredentials credentials = fields.Credentials;
+            if (credentials == null) return;
+            credentials.Login = string.Empty;
+            credentials.Password = string.Empty;
         }
 
         private static void AddField(TableLayoutPanel table, int column, int row,
@@ -212,17 +250,13 @@ namespace EsmTspiot.WinForms.Shared
 
         private void UpdateEndpoint(InnFields fields)
         {
-            fields.Host.Enabled = fields.Placement.SelectIndex == 1;
-            fields.Port.Enabled = fields.Placement.SelectIndex == 1;
-            fields.LocalHint.Text = fields.Placement.SelectIndex == 0
-                ? "ЛМ на этом ПК настроит программа. Адрес и порт назначаются автоматически."
-                : "Готовый ЛМ на этом или другом компьютере. Укажите модуль для этого ИНН; установка и переустановка не выполняются.";
-            fields.LocalHint.Visible = true;
-            for (int column = 0; column < 4; column++)
-            {
-                Control control = fields.Table.GetControlFromPosition(column, 2);
-                if (control != null) control.Visible = fields.Placement.SelectIndex == 1;
-            }
+            bool existing = fields.Placement.SelectIndex == 1;
+            fields.EndpointFields.Visible = existing;
+            fields.LocalHint.Visible = !existing;
+            fields.LocalHint.Text = string.IsNullOrEmpty(fields.SavedEndpoint)
+                ? "Адрес и порт назначаются автоматически."
+                : "Адрес и порт назначаются автоматически. Ранее указан ЛМ " + fields.SavedEndpoint + ".";
+            _summaryTip.SetToolTip(fields.LocalHint, fields.LocalHint.Text);
             string endpoint = string.Empty;
             string hostError = null;
             string portError = null;
@@ -240,22 +274,14 @@ namespace EsmTspiot.WinForms.Shared
             fields.HostError.Visible = hostError != null;
             fields.PortError.Text = portError ?? string.Empty;
             fields.PortError.Visible = portError != null;
+            _summaryTip.SetToolTip(fields.HostError, hostError);
+            _summaryTip.SetToolTip(fields.PortError, portError);
             string previousEndpoint = fields.Endpoint;
             fields.Endpoint = endpoint;
             if (string.Equals(endpoint, previousEndpoint, StringComparison.OrdinalIgnoreCase)) return;
-            LmGatewayCredentials value = endpoint != null && _credentials != null
-                ? _credentials(fields.Inn, endpoint) : LmGatewayCredentialDefaults.Create();
-            if (value == null) value = LmGatewayCredentialDefaults.Create();
-            try
-            {
-                fields.Login.Text = value.Login;
-                fields.Password.Text = value.Password;
-            }
-            finally
-            {
-                value.Login = string.Empty;
-                value.Password = string.Empty;
-            }
+            ClearDraftCredentials(fields);
+            fields.Credentials = (endpoint != null && _credentials != null
+                ? _credentials(fields.Inn, endpoint) : null) ?? LmGatewayCredentialDefaults.Create();
         }
 
         internal bool TryReadValues(out IDictionary<string, string> endpoints,
@@ -271,15 +297,15 @@ namespace EsmTspiot.WinForms.Shared
                 else if (fields.Endpoint == null)
                     problem = "ИНН " + fields.Inn + ". " +
                         (fields.HostError.Text.Length > 0 ? fields.HostError.Text : fields.PortError.Text);
-                else if (!FmuApiMode && (string.IsNullOrWhiteSpace(fields.Login.Text) ||
-                    string.IsNullOrWhiteSpace(fields.Password.Text)))
+                else if (!FmuApiMode && (string.IsNullOrWhiteSpace(fields.Credentials.Login) ||
+                    string.IsNullOrWhiteSpace(fields.Credentials.Password)))
                     problem = "Для ИНН " + fields.Inn + " заполните логин и пароль ЛМ ЧЗ.";
                 else
                 {
                     endpoints.Add(fields.Inn, fields.Endpoint);
                     credentials.Add(fields.Inn, new LmGatewayCredentials {
-                        Login = FmuApiMode ? "admin" : fields.Login.Text.Trim(),
-                        Password = FmuApiMode ? "admin" : fields.Password.Text
+                        Login = FmuApiMode ? "admin" : fields.Credentials.Login.Trim(),
+                        Password = FmuApiMode ? "admin" : fields.Credentials.Password
                     });
                 }
                 if (problem != null)
@@ -294,17 +320,24 @@ namespace EsmTspiot.WinForms.Shared
 
         private sealed class InnFields
         {
-            internal TableLayoutPanel Table;
             internal string Inn;
             internal string Endpoint;
-            internal readonly Label HostError = new Label { AutoSize = true, ForeColor = OperatorTheme.Error };
-            internal readonly Label PortError = new Label { AutoSize = true, ForeColor = OperatorTheme.Error };
+            internal string SavedEndpoint;
+            internal LmGatewayCredentials Credentials = LmGatewayCredentialDefaults.Create();
+            internal readonly Label Title = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
+            internal readonly Label Kkts = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
+            internal readonly Label HostError = new Label {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true, ForeColor = OperatorTheme.Error };
+            internal readonly Label PortError = new Label {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true, ForeColor = OperatorTheme.Error };
             internal readonly AntdUI.Segmented Placement = new OperatorSegments();
+            internal readonly AntdUI.Button Parameters = new AntdUI.Button { AutoSize = true, Text = "Параметры…" };
+            internal readonly TableLayoutPanel EndpointFields = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
             internal readonly TextBox Host = new TextBox();
             internal readonly TextBox Port = new TextBox();
-            internal readonly TextBox Login = new TextBox();
-            internal readonly TextBox Password = new TextBox();
-            internal readonly Label LocalHint = new Label();
+            internal readonly Label LocalHint = new Label {
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
         }
     }
 }

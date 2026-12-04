@@ -6,6 +6,9 @@ namespace EsmTspiot.WinForms.Shared
 {
     internal static class OperatorTheme
     {
+        internal const int WorkspaceInset = 12;
+        internal const int SectionGap = 8;
+        internal const int ControlGap = 4;
         internal static readonly Icon AppIcon;
         internal static readonly Color Ink = Color.FromArgb(31, 43, 51);
         internal static readonly Color Muted = Color.FromArgb(87, 103, 112);
@@ -71,6 +74,19 @@ namespace EsmTspiot.WinForms.Shared
             control.SelectIndex = 0;
         }
 
+        internal static FlowLayoutPanel DialogActions(params Control[] buttons)
+        {
+            var row = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft, WrapContents = true,
+                Margin = new Padding(0, SectionGap, 0, 0) };
+            foreach (Control button in buttons)
+            {
+                button.Margin = new Padding(SectionGap, 0, 0, ControlGap);
+                row.Controls.Add(button);
+            }
+            return row;
+        }
+
         internal static void Dialog(Form dialog)
         {
             dialog.BackColor = Surface;
@@ -90,7 +106,7 @@ namespace EsmTspiot.WinForms.Shared
                     button.FlatAppearance.MouseOverBackColor = Selection;
                     button.BackColor = Surface;
                     button.ForeColor = Ink;
-                    button.Padding = new Padding(8, 4, 8, 4);
+                    button.Padding = new Padding(SectionGap, 2, SectionGap, 2);
                     button.MinimumSize = new Size(0, 34);
                 }
                 var grid = control as DataGridView;

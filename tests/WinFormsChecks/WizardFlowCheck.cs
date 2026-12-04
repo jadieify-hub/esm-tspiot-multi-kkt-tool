@@ -24,6 +24,25 @@ public static class WizardFlowCheck
             form.Size = new System.Drawing.Size(1000, 740);
             Application.DoEvents();
             Capture(form, "wizard-01-auto-start.png");
+            var automatic = (Button)Field(form, "_bulkRegisterButton");
+            var heading = (Label)Field(form, "_wizardHeading");
+            var guide = (Label)Field(form, "_wizardEmptyState");
+            foreach (var size in new[] { new System.Drawing.Size(1536, 1024), new System.Drawing.Size(920, 680) })
+            {
+                form.Size = size;
+                Application.DoEvents();
+                var headingOrigin = form.PointToClient(heading.PointToScreen(System.Drawing.Point.Empty));
+                var actionOrigin = form.PointToClient(automatic.PointToScreen(System.Drawing.Point.Empty));
+                var modeOrigin = form.PointToClient(Find<AntdUI.Segmented>(form, "wizard-mode").PointToScreen(System.Drawing.Point.Empty));
+                var guideOrigin = form.PointToClient(guide.PointToScreen(System.Drawing.Point.Empty));
+                if (!guide.Visible || actionOrigin.X != headingOrigin.X || modeOrigin.X != headingOrigin.X ||
+                    guideOrigin.X != headingOrigin.X || actionOrigin.Y - guideOrigin.Y > guide.Height + 16)
+                    throw new Exception("The wizard heading, mode, guide and start action must share an edge and form one compact block.");
+                CheckAccessible(form, automatic);
+                Capture(form, "wizard-start-" + size.Width + "x" + size.Height + ".png");
+            }
+            form.Size = new System.Drawing.Size(1000, 740);
+            Application.DoEvents();
             var navigation = Find<AntdUI.Segmented>(form, "workspace-navigation");
             if (navigation.BackActive != Find<AntdUI.Segmented>(form, "wizard-mode").BackActive ||
                 navigation.BackActive == navigation.BackHover || navigation.ForeActive != System.Drawing.Color.White)
@@ -39,16 +58,21 @@ public static class WizardFlowCheck
             Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex = 1;
             Capture(form, "wizard-02-manual-empty.png");
             var result = (TextBox)Field(form, "_wizardResult");
-            var fallback = (Control)Field(form, "_wizardFallback");
             const string failure = "Не удалось получить список экземпляров ЕСМ/ТС ПИоТ.";
             Invoke(form, "ShowWizardFailure", new InvalidOperationException(failure));
-            int expanded = fallback.Top;
+            if (result.Visible)
+                throw new Exception("An error must not shrink the wizard table before details are requested.");
+            var findKkts = (Button)Field(form, "_findKktsButton");
+            int compactActionTop = findKkts.PointToScreen(System.Drawing.Point.Empty).Y;
+            ((Button)Field(form, "_showWizardDetails")).PerformClick();
+            Application.DoEvents();
+            if (!result.Visible) throw new Exception("The error details must be available before discovery.");
             Find<Button>(form, "hide-wizard-details").PerformClick();
             Application.DoEvents();
-            if (result.Visible || fallback.Top >= expanded || !((TextBox)Field(form, "_logTextBox")).Text.Contains(failure))
-                throw new Exception("Hiding wizard error details must reclaim space and preserve the logged failure.");
+            if (result.Visible || findKkts.PointToScreen(System.Drawing.Point.Empty).Y != compactActionTop ||
+                !((TextBox)Field(form, "_logTextBox")).Text.Contains(failure))
+                throw new Exception("Closing error details must restore the compact discovery layout and preserve the log.");
             Invoke(form, "ShowWizardFailure", new InvalidOperationException(failure));
-            if (!result.Visible) throw new Exception("A new failure must reopen the details.");
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
             if (result.Visible) throw new Exception("A successful retry must clear obsolete discovery error details.");
             Invoke(form, "SetWizardResult", "Регистрация завершена не полностью.", false);
@@ -78,6 +102,7 @@ public static class WizardFlowCheck
             var host = Find<TextBox>(form, "lm-host-1234567894");
             Capture(form, "wizard-04-lm-local.png");
             Find<AntdUI.Segmented>(form, "lm-placement-1234567894").SelectIndex = 1;
+            host.Clear();
             if (!Find<Label>(form, "lm-host-error-1234567894").Visible)
                 throw new Exception("The remote host requires a visible field error when empty.");
             host.Text = "lm-server";
@@ -85,9 +110,14 @@ public static class WizardFlowCheck
             if (Find<Label>(form, "lm-host-error-1234567894").Visible ||
                 !Find<Label>(form, "lm-port-error-1234567894").Visible)
                 throw new Exception("An invalid port must show only the port field error.");
-            form.Size = new System.Drawing.Size(920, 640);
+            form.Size = new System.Drawing.Size(920, 680);
             Application.DoEvents();
-            CheckAccessible(form, Find<TextBox>(form, "lm-password-1234567894"));
+            int rowsHeight = grid.ColumnHeadersHeight + 6 * grid.RowTemplate.Height;
+            if (grid.ClientSize.Height < rowsHeight)
+                throw new Exception("The compact manual wizard needs room for at least six KKT rows: " +
+                    grid.ClientSize.Height + " px available, " + rowsHeight + " required.");
+            Application.DoEvents();
+            CheckAccessible(form, Find<Button>(form, "lm-parameters-1234567894"));
             Capture(form, "remote-small-invalid.png");
             form.Size = new System.Drawing.Size(1000, 740);
             Capture(form, "wizard-05-lm-invalid.png");
@@ -102,7 +132,7 @@ public static class WizardFlowCheck
                 throw new Exception("Correcting the remote port must clear its field error.");
             Capture(form, "wizard-06-lm-remote.png");
             CheckAccessible(form, Find<Button>(form, "wizard-apply"));
-            CheckAccessible(form, Find<TextBox>(form, "lm-password-1234567894"));
+            CheckAccessible(form, Find<Button>(form, "lm-parameters-1234567894"));
             tabs.SelectedTab = (TabPage)Field(form, "_logTab");
             Invoke(form, "UpdateWizardActions");
             tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
@@ -130,6 +160,10 @@ public static class WizardFlowCheck
             { Application.DoEvents(); Thread.Sleep(5); }
             if (transport.InfoCalls != 1 || (bool)Field(form, "_busy"))
                 throw new Exception("The first diagnosis click from the wizard must run before the working tab's lazy refresh.");
+            Application.DoEvents();
+            if (tabs.SelectedTab != (TabPage)Field(form, "_automationTab") ||
+                !((TextBox)Field(form, "_wizardResult")).Text.Contains("00105700000002"))
+                throw new Exception("Diagnostics must report the selected KKT in the current wizard tab.");
             Capture(form, "wizard-07-selected-diagnostics.png");
             tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
             Invoke(form, "ShowWizardLmStep", new[] { new LmGatewayKkt { InstanceId = "00105700000002",
@@ -207,6 +241,15 @@ public static class WizardFlowCheck
             if (((DataGridView)Field(inventory, "_grid")).Rows.Count != 2)
                 throw new Exception("The distinct inventory must display both actual registrations.");
             Capture(form, "wizard-09-inventory.png");
+            ((Button)Field(inventory, "_installControllerButton")).PerformClick();
+            var overviewHost = (Control)Field(inventory, "_overviewEditorHost");
+            if (!overviewHost.Visible || tabs.SelectedTab != (TabPage)Field(form, "_instancesTab") ||
+                ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex != 0 || pending.Count != 2)
+                throw new Exception("Editing from inventory must open inside inventory and keep the automatic wizard scope.");
+            Capture(form, "wizard-09-overview-edit.png");
+            Find<Button>(inventory, "overview-lm-close").PerformClick();
+            if (overviewHost.Visible || pending.Count != 2 || tabs.SelectedTab != (TabPage)Field(form, "_instancesTab"))
+                throw new Exception("Closing inventory editing must stay in the selected tab without disturbing the wizard.");
             using (var details = (Form)Invoke(inventory, "BuildKktDetailsDialog"))
             {
                 details.Show(form);
@@ -241,6 +284,33 @@ public static class WizardFlowCheck
                 if (Find<Label>(form, "lm-kkts-1234567894").Text != "ККТ: " + kkt.KktSerial)
                     throw new Exception("The manual LM card must identify only the selected KKT of a shared INN.");
             }
+
+            registered[1].KktInn = "7701234560";
+            ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex = 0;
+            Invoke(form, "ShowWizardLmStep", registered, true);
+            form.Size = new System.Drawing.Size(920, 680);
+            Application.DoEvents();
+            var groupGrid = Find<DataGridView>(form, "wizard-lm-groups");
+            var action = Find<Button>(form, "wizard-apply");
+            CheckAccessible(form, Find<Control>(form, "lm-group-1234567894"));
+            CheckAccessible(form, groupGrid);
+            CheckAccessible(form, action);
+            if (groupGrid.Rows.Count != 2 || groupGrid.DisplayedRowCount(false) != 2)
+                throw new Exception("Both INNs must be simultaneously visible in the automatic table.");
+            var prior = groupGrid.RectangleToScreen(groupGrid.ClientRectangle);
+            var priorAction = action.RectangleToScreen(action.ClientRectangle);
+            Capture(form, "wizard-12-two-organizations.png");
+            Find<AntdUI.Segmented>(form, "lm-placement-1234567894").SelectIndex = 1;
+            Application.DoEvents();
+            if (prior != groupGrid.RectangleToScreen(groupGrid.ClientRectangle) ||
+                priorAction != action.RectangleToScreen(action.ClientRectangle))
+                throw new Exception("Changing LM placement must not move the INN table or the main action.");
+            Find<TextBox>(form, "lm-port-1234567894").Clear();
+            groupGrid.CurrentCell = groupGrid.Rows[1].Cells[0];
+            Find<AntdUI.Segmented>(form, "lm-placement-7701234560").SelectIndex = 1;
+            if (Find<TextBox>(form, "lm-port-7701234560").Text != "6995" || action.Enabled)
+                throw new Exception("The second INN needs port 6995; invalid edits in the first must block the full plan.");
+            Capture(form, "wizard-13-two-organizations-invalid.png");
         }
     }
 

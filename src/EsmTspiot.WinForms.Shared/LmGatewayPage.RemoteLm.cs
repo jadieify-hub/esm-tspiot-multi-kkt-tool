@@ -38,10 +38,10 @@ namespace EsmTspiot.WinForms.Shared
             PromptLmSetup(owner, kkts);
         }
 
-        internal LmSetupEditor CreateLmSetupEditor(IList<LmGatewayKkt> kkts)
+        internal LmSetupEditor CreateLmSetupEditor(IList<LmGatewayKkt> kkts, int ordinal, bool restorePlacement = false)
         {
             return new LmSetupEditor(kkts, ReadRemoteLocalModulesStrict(),
-                GetLmCredentialsForEndpoint, FmuApiMode);
+                GetLmCredentialsForEndpoint, FmuApiMode, restorePlacement, ordinal);
         }
 
         internal void SaveLmSetup(IDictionary<string, string> choices,
@@ -67,7 +67,6 @@ namespace EsmTspiot.WinForms.Shared
         {
             _appliedLmTargets.Clear();
             _savedControllerEndpoints.Clear();
-            if (FmuApiMode) return;
             try
             {
                 foreach (DirectControllerProvisioningItemRequest item in new DirectControllerOperatorInventoryReader().ReadRemovalItems())
@@ -162,9 +161,10 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
-        private IList<LmGatewayKkt> SelectLocalLmKkts(IList<LmGatewayKkt> kkts)
+        private IList<LmGatewayKkt> SelectLocalLmKkts(IList<LmGatewayKkt> kkts,
+            IDictionary<string, string> remote = null)
         {
-            SortedDictionary<string, string> remote = ReadRemoteLocalModulesStrict();
+            remote = remote ?? ReadRemoteLocalModulesStrict();
             List<LmGatewayKkt> result = new List<LmGatewayKkt>();
             if (kkts == null) return result;
             for (int index = 0; index < kkts.Count; index++)
@@ -176,10 +176,11 @@ namespace EsmTspiot.WinForms.Shared
             return result;
         }
 
-        private IDictionary<string, int> CreateControllerTargetPorts(LocalModuleMsiPlan plan)
+        private IDictionary<string, int> CreateControllerTargetPorts(LocalModuleMsiPlan plan,
+            IDictionary<string, string> endpoints = null)
         {
             IDictionary<string, int> result = plan.CreateTargetApiPortMap();
-            foreach (KeyValuePair<string, string> pair in ReadRemoteLocalModulesStrict())
+            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadRemoteLocalModulesStrict())
             {
                 string host;
                 int port;
@@ -189,9 +190,9 @@ namespace EsmTspiot.WinForms.Shared
             return result;
         }
 
-        private IList<int> ReservedExistingLocalApiPorts()
+        private IList<int> ReservedExistingLocalApiPorts(IDictionary<string, string> endpoints = null)
         {
-            SortedDictionary<string, string> endpoints = ReadRemoteLocalModulesStrict();
+            endpoints = endpoints ?? ReadRemoteLocalModulesStrict();
             if (endpoints.Count == 0) return new List<int>();
             var localHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
                 LocalModuleTargetAddress.Local, Environment.MachineName
@@ -224,10 +225,10 @@ namespace EsmTspiot.WinForms.Shared
             return ports;
         }
 
-        private IDictionary<string, string> CreateControllerTargetAddresses()
+        private IDictionary<string, string> CreateControllerTargetAddresses(IDictionary<string, string> endpoints = null)
         {
             Dictionary<string, string> result = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (KeyValuePair<string, string> pair in ReadRemoteLocalModulesStrict())
+            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadRemoteLocalModulesStrict())
             {
                 string host;
                 int port;

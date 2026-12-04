@@ -39,10 +39,11 @@ namespace EsmTspiot.WinForms.Shared
             TableLayoutPanel root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(12),
+                Padding = new Padding(OperatorTheme.WorkspaceInset),
                 ColumnCount = 1,
                 RowCount = 5
             };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -51,6 +52,7 @@ namespace EsmTspiot.WinForms.Shared
             Label identity = new Label
             {
                 AutoSize = true,
+                Margin = Padding.Empty,
                 Text = "ККТ: " + _item.KktSerial + "   ИНН: " + (inn ?? string.Empty)
             };
             root.Controls.Add(identity, 0, 0);
@@ -61,16 +63,18 @@ namespace EsmTspiot.WinForms.Shared
                 Text = "Будут удалены созданные программой контроллер этой ККТ, профиль и связанный ЛМ ЧЗ, " +
                     "если он больше не нужен другим ККТ того же ИНН.\r\n\r\n" +
                     "Настройка связи в ЕСМ не очищается. Другие комплекты не будут затронуты.",
-                Margin = new Padding(0, 12, 0, 12)
+                Margin = new Padding(0, OperatorTheme.SectionGap, 0, OperatorTheme.SectionGap)
             };
             root.Controls.Add(warning, 0, 1);
             root.Controls.Add(new Label
             {
                 AutoSize = true,
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
                 Text = "Для подтверждения введите полный серийный номер ККТ " + _item.KktSerial + ":"
             }, 0, 2);
             _confirmation.Dock = DockStyle.Top;
-            _confirmation.Margin = new Padding(0, 4, 0, 10);
+            _confirmation.Margin = new Padding(0, OperatorTheme.ControlGap, 0, 0);
             _confirmation.TextChanged += delegate
             {
                 _removeButton.Enabled = string.Equals(
@@ -79,12 +83,6 @@ namespace EsmTspiot.WinForms.Shared
                     StringComparison.Ordinal);
             };
             root.Controls.Add(_confirmation, 0, 3);
-            FlowLayoutPanel buttons = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                AutoSize = true
-            };
             Button cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             _removeButton.Text = "Удалить комплект и данные";
             _removeButton.AutoSize = true;
@@ -104,9 +102,7 @@ namespace EsmTspiot.WinForms.Shared
                 DialogResult = DialogResult.OK;
                 Close();
             };
-            buttons.Controls.Add(cancel);
-            buttons.Controls.Add(_removeButton);
-            root.Controls.Add(buttons, 0, 4);
+            root.Controls.Add(OperatorTheme.DialogActions(cancel, _removeButton), 0, 4);
             CancelButton = cancel;
             Controls.Add(root);
         }

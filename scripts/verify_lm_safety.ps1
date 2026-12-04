@@ -187,21 +187,21 @@ function Test-AllowedSecretHit {
         # Reviewed: copies live only in the session dictionary, never in the endpoint file.
         return $text -match '^\s*(return )?new LmGatewayCredentials \{ Login = value\.Login, Password = value\.Password \};\s*$'
     }
+    if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayPage.MsiLocalModules.cs") {
+        # Copies are scoped to this verified binding and never added to the package request.
+        return $text -match '^\s*return new LmGatewayCredentials \{ Login = approved\.Login, Password = approved\.Password \};\s*$'
+    }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmSetupEditor.cs") {
         # Reviewed input, masking and disposal of session-only credentials.
-        return $text -match '^\s*fields\.Password\.(Clear\(\);|UseSystemPasswordChar = true;|Text = value\.Password;)\s*$' -or
-            $text -match '^\s*value\.Password = string\.Empty;\s*$' -or
-            $text -match '^\s*Password = FmuApiMode \? "admin" : fields\.Password\.Text\s*$' -or
-            $text -match '^\s*fields\.Password\.TextChanged \+= delegate \{ OnInputsChanged\(\); \};\s*$' -or
-            $text -match '^\s*string\.IsNullOrWhiteSpace\(fields\.Password\.Text\)\)\)\s*$' -or
-            $text -match '^\s*internal readonly TextBox Password = new TextBox\(\);\s*$' -or
-            $text -match '^\s*AddField\(table, 2, 4, .*fields\.Password, "lm-password-" \+ fields\.Inn\);\s*$'
+        return $text -match '^\s*(value|credentials)\.Password = string\.Empty;\s*$' -or
+            $text -match '^\s*Password = FmuApiMode \? "admin" : fields\.Credentials\.Password\s*$' -or
+            $text -match '^\s*string\.IsNullOrWhiteSpace\(fields\.Credentials\.Password\)\)\)\s*$'
     }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayBindingDialog.cs") {
         return $text -match 'Password\s*=\s*_passwordTextBox\.Text|_passwordTextBox\.Text\s*=\s*credentials\.Password|credentials\.Password\s*=\s*string\.Empty'
     }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayPage.Binding.cs") {
-        return $text -match 'delegate\(CancellationToken token\)|ExecuteSelectedBindingAsync\(plan, credentials, token\)|credentials\.Password\s*=\s*string\.Empty|Password\s*=\s*credentials\.Password'
+        return $text -match 'delegate\(CancellationToken token\)|ExecuteSelectedBindingAsync\(plan, credentials, cancellation\)|credentials\.Password\s*=\s*string\.Empty|Password\s*=\s*credentials\.Password'
     }
     if ($relative -eq "src/EsmTspiot.ServiceProvisioner/WindowsServiceApi.cs") {
         return $text -match '^\s*string password[,);]'
@@ -302,8 +302,10 @@ if ($bindingPage -match 'Dictionary\s*<\s*string\s*,\s*LmGatewayCredentials|priv
 if ($bindingDialog -notmatch 'UseSystemPasswordChar\s*=\s*true') {
     throw "The one-time ESM binding dialog must mask its password field."
 }
-if ($gatewayPageServices -notmatch '(?s)private async Task StartAutomaticSetupAsync\(\).*?RunFullAutomaticLocalSetupFromHostAsync') {
-    throw "The LM-tab automatic entry point must use the controller/MSI local-module workflow."
+$overviewSetupSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot "src/EsmTspiot.WinForms.Shared/LmGatewayPage.Wizard.cs"))
+if ($gatewayPageServices -notmatch '(?s)Task StartAutomaticSetupAsync\(\).*?OpenOverviewLmEditor\(' -or
+    $overviewSetupSource -notmatch '(?s)Task ApplyOverviewLmAsync\(\).*?SameRegisteredKkt.*?RunFullAutomaticLocalSetupFromHostAsync') {
+    throw "The inventory editor must verify a single registered KKT and use the shared controller/MSI workflow."
 }
 $automaticRequestCount = ([regex]::Matches(
     $gatewayPageMsi, 'new LmServiceProvisioningBatchRequest')).Count

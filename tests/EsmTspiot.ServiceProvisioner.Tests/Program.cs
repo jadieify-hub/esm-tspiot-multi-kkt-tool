@@ -3441,6 +3441,20 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             LocalModuleMsiProvisioningItemRequest clone = MsiRequest(
                 "1234567890", 1, 6995, 7984, null);
 
+            LocalModuleMsiProvisioningContext reuseOnly = CreateMsiContext(platform, repository, journals, false);
+            LocalModuleMsiProvisioningItemResult denied = provisioner.Ensure(clone, reuseOnly);
+            AssertEqual(LmServiceProvisioningStatus.Failed, denied.Status,
+                "A reuse-only request must stop when the expected module is absent.");
+            AssertTrue(platform.Events.Count == 0 && repository.Read(clone.Inn) == null,
+                "A reuse-only request may not prepare or install a missing product.");
+            clone.InstallIfMissing = false;
+            denied = provisioner.Ensure(clone, context);
+            AssertEqual(LmServiceProvisioningStatus.Failed, denied.Status,
+                "Consent for one row of a mixed plan must not authorize installing a reuse-only row.");
+            AssertTrue(platform.Events.Count == 0 && repository.Read(clone.Inn) == null,
+                "A reuse-only row must be rejected before product preparation even with global consent.");
+            clone.InstallIfMissing = true;
+
             LocalModuleMsiProvisioningItemResult created =
                 provisioner.Ensure(clone, context);
             AssertEqual(LmServiceProvisioningStatus.Succeeded, created.Status,
@@ -3453,8 +3467,9 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             }, platform.Events, "New clone ensure order must be exact.");
             int mutationCount = platform.Events.Count;
             clone.ExpectedManifestSha256 = created.ManifestSha256;
+            clone.InstallIfMissing = false;
             LocalModuleMsiProvisioningItemResult repeated =
-                provisioner.Ensure(clone, context);
+                provisioner.Ensure(clone, reuseOnly);
             AssertEqual(LmServiceProvisioningStatus.Succeeded, repeated.Status,
                 "A matching ready clone must be a successful no-op.");
             AssertContains(repeated.Message, "Использован ранее установленный ЛМ");
@@ -3535,7 +3550,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     platform,
                     repository,
                     journals,
-                    delegate { return new string('a', 32); });
+                    delegate { return new string('a', 32); }, true);
             LocalModuleMsiProvisioningItemResult resumed =
                 provisioner.Ensure(interrupted, resumedContext);
             AssertEqual(LmServiceProvisioningStatus.Succeeded, resumed.Status,
@@ -4197,14 +4212,14 @@ namespace EsmTspiot.ServiceProvisioner.Tests
         private static LocalModuleMsiProvisioningContext CreateMsiContext(
             FakeLocalModuleMsiLifecyclePlatform platform,
             FakeLocalModuleMsiRepository repository,
-            FakeLocalModuleMsiJournalStore journals)
+            FakeLocalModuleMsiJournalStore journals, bool installationApproved = true)
         {
             return new LocalModuleMsiProvisioningContext(
                 "10000000000000000000000000000001",
                 platform,
                 repository,
                 journals,
-                delegate { return new string('e', 32); });
+                delegate { return new string('e', 32); }, installationApproved);
         }
 
         private static void MsiLocalModuleProtocolV3HashesAndValidatesEveryItem()
@@ -4239,12 +4254,22 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             AssertMsiHashChanges(request,
                 delegate { item.ExpectedManifestSha256 = new string('d', 64); },
                 delegate { item.ExpectedManifestSha256 = null; }, "manifest fingerprint");
+            AssertMsiHashChanges(request,
+                delegate { item.InstallIfMissing = false; },
+                delegate { item.InstallIfMissing = null; }, "per-INN install approval");
+            item.InstallIfMissing = true;
+            request.LocalModuleInstallerSelection.LicenseNoticeAccepted = false;
+            request.PlanHash = CanonicalLmPlanHasher.Compute(request);
+            AssertFalse(ProvisioningRequestValidator.Validate(request).IsValid,
+                "A row must not grant installation without confirmed package rights.");
+            item.InstallIfMissing = null;
+            request.LocalModuleInstallerSelection.LicenseNoticeAccepted = true;
 
             string[] exactFields =
             {
                 "Inn", "CloneOrdinal", "ApiPort", "DatabasePort",
                 "InstallVolumeRoot", "RemoteAddress",
-                "ExpectedManifestSha256"
+                "ExpectedManifestSha256", "InstallIfMissing"
             };
             System.Reflection.PropertyInfo[] properties =
                 typeof(LocalModuleMsiProvisioningItemRequest).GetProperties();
@@ -4325,7 +4350,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     platform,
                     new FakeLocalModuleMsiRepository(),
                     new FakeLocalModuleMsiJournalStore(),
-                    delegate { return new string('e', 32); });
+                    delegate { return new string('e', 32); }, true);
             using (LocalModuleMsiProvisioningSession session =
                 new LocalModuleMsiProvisioningSession(
                     request,

@@ -15,8 +15,14 @@ namespace EsmTspiot.WinForms.Shared
             string kktSerial,
             string kktInn,
             string controllerEndpoint)
+            : this(kktSerial, kktInn, controllerEndpoint, false)
         {
-            Text = "Привязка контроллера к ЕСМ";
+        }
+
+        internal LmGatewayBindingDialog(string kktSerial, string kktInn,
+            string controllerEndpoint, bool editCredentials)
+        {
+            Text = editCredentials ? "Учётные данные ЛМ ЧЗ" : "Привязка контроллера к ЕСМ";
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(530, 255);
             MinimumSize = new Size(500, 245);
@@ -33,7 +39,7 @@ namespace EsmTspiot.WinForms.Shared
             BuildLayout(
                 (kktSerial ?? string.Empty).Trim(),
                 (kktInn ?? string.Empty).Trim(),
-                (controllerEndpoint ?? string.Empty).Trim());
+                (controllerEndpoint ?? string.Empty).Trim(), editCredentials);
         }
 
         internal LmGatewayCredentials Credentials
@@ -58,12 +64,12 @@ namespace EsmTspiot.WinForms.Shared
             base.Dispose(disposing);
         }
 
-        private void BuildLayout(string serial, string inn, string endpoint)
+        private void BuildLayout(string serial, string inn, string endpoint, bool editCredentials)
         {
             TableLayoutPanel root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(12),
+                Padding = new Padding(OperatorTheme.WorkspaceInset),
                 ColumnCount = 2,
                 RowCount = 6
             };
@@ -80,7 +86,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 AutoSize = true,
                 Font = new Font(Font, FontStyle.Bold),
-                Text = "ККТ " + serial + "   ИНН " + inn,
+                Text = editCredentials ? "ИНН " + inn : "ККТ " + serial + "   ИНН " + inn,
                 Margin = new Padding(0, 0, 0, 8)
             };
             root.Controls.Add(identity, 0, 0);
@@ -89,7 +95,9 @@ namespace EsmTspiot.WinForms.Shared
             Label endpointLabel = new Label
             {
                 AutoSize = true,
-                Text = "Контроллер: " + endpoint,
+                Text = editCredentials
+                    ? (string.IsNullOrEmpty(endpoint) ? "ЛМ на этом компьютере" : "Адрес ЛМ: " + endpoint)
+                    : "Контроллер: " + endpoint,
                 Margin = new Padding(0, 0, 0, 10)
             };
             root.Controls.Add(endpointLabel, 0, 1);
@@ -106,34 +114,27 @@ namespace EsmTspiot.WinForms.Shared
                 AutoSize = true,
                 MaximumSize = new Size(490, 0),
                 ForeColor = SystemColors.GrayText,
-                Text = "Данные используются только для одного документированного запроса к ЕСМ, " +
+                Text = editCredentials ? "Данные используются в текущем сеансе настройки." :
+                    "Данные используются только для одного документированного запроса к ЕСМ, " +
                     "не сохраняются и очищаются после операции.",
                 Margin = new Padding(0, 10, 0, 8)
             };
             root.Controls.Add(notice, 0, 4);
             root.SetColumnSpan(notice, 2);
 
-            FlowLayoutPanel buttons = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false
-            };
             Button cancel = new Button
             {
                 Text = "Отмена",
                 AutoSize = true,
                 DialogResult = DialogResult.Cancel
             };
-            _confirmButton.Text = "Привязать к ЕСМ";
+            _confirmButton.Text = editCredentials ? "Готово" : "Привязать к ЕСМ";
             _confirmButton.AutoSize = true;
             _confirmButton.Enabled = false;
             _confirmButton.DialogResult = DialogResult.OK;
-            buttons.Controls.Add(cancel);
-            buttons.Controls.Add(_confirmButton);
-            root.Controls.Add(buttons, 0, 5);
-            root.SetColumnSpan(buttons, 2);
+            var actions = OperatorTheme.DialogActions(cancel, _confirmButton);
+            root.Controls.Add(actions, 0, 5);
+            root.SetColumnSpan(actions, 2);
 
             AcceptButton = _confirmButton;
             CancelButton = cancel;
@@ -167,13 +168,19 @@ namespace EsmTspiot.WinForms.Shared
                 !string.IsNullOrWhiteSpace(_passwordTextBox.Text);
         }
 
+        internal void SetCredentials(LmGatewayCredentials credentials)
+        {
+            _loginTextBox.Text = credentials.Login;
+            _passwordTextBox.Text = credentials.Password;
+            UpdateActionState();
+        }
+
         private void PrefillStandardCredentials()
         {
             LmGatewayCredentials credentials = LmGatewayCredentialDefaults.Create();
             try
             {
-                _loginTextBox.Text = credentials.Login;
-                _passwordTextBox.Text = credentials.Password;
+                SetCredentials(credentials);
             }
             finally
             {

@@ -197,7 +197,8 @@ namespace EsmTspiot.ServiceProvisioner
             ILocalModuleMsiProvisioningPlatform platform,
             ILocalModuleMsiManifestRepository manifests,
             ILocalModuleMsiLifecycleJournalStore journals,
-            Func<string> newOwnershipNonce)
+            Func<string> newOwnershipNonce,
+            bool installationApproved)
         {
             if (!ProvisionerCommandLine.IsGuidN(operationId))
                 throw new ArgumentException(
@@ -213,9 +214,11 @@ namespace EsmTspiot.ServiceProvisioner
             Manifests = manifests;
             Journals = journals;
             _newOwnershipNonce = newOwnershipNonce;
+            InstallationApproved = installationApproved;
         }
 
         internal string OperationId { get; private set; }
+        internal bool InstallationApproved { get; private set; }
         internal ILocalModuleMsiProvisioningPlatform Platform { get; private set; }
         internal ILocalModuleMsiManifestRepository Manifests { get; private set; }
         internal ILocalModuleMsiLifecycleJournalStore Journals { get; private set; }
@@ -224,7 +227,8 @@ namespace EsmTspiot.ServiceProvisioner
             string operationId,
             VerifiedLocalModulePackage source,
             string machineRoot,
-            string initiatingSid)
+            string initiatingSid,
+            bool installationApproved)
         {
             PathSafety pathSafety = new PathSafety();
             LocalModuleMsiManifestStore store =
@@ -239,7 +243,7 @@ namespace EsmTspiot.ServiceProvisioner
                     machineRoot),
                 store,
                 store,
-                delegate { return Guid.NewGuid().ToString("N"); });
+                delegate { return Guid.NewGuid().ToString("N"); }, installationApproved);
         }
 
         internal static LocalModuleMsiProvisioningContext
@@ -260,7 +264,7 @@ namespace EsmTspiot.ServiceProvisioner
                     .CreateForInstalledProducts(machineRoot),
                 store,
                 store,
-                delegate { return Guid.NewGuid().ToString("N"); });
+                delegate { return Guid.NewGuid().ToString("N"); }, false);
         }
 
         internal string NewOwnershipNonce()

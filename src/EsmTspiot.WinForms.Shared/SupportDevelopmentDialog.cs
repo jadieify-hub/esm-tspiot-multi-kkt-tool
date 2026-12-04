@@ -90,9 +90,10 @@ namespace EsmTspiot.WinForms.Shared
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
-            root.Padding = new Padding(16);
+            root.Padding = new Padding(OperatorTheme.WorkspaceInset);
             root.ColumnCount = 1;
             root.RowCount = 5;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
@@ -102,7 +103,7 @@ namespace EsmTspiot.WinForms.Shared
             root.Controls.Add(linkRow, 0, 1);
             root.Controls.Add(_copyStatusLabel, 0, 2);
             root.Controls.Add(offlineNotice, 0, 3);
-            root.Controls.Add(_closeButton, 0, 4);
+            root.Controls.Add(OperatorTheme.DialogActions(_closeButton), 0, 4);
             Controls.Add(root);
 
             AcceptButton = _closeButton;

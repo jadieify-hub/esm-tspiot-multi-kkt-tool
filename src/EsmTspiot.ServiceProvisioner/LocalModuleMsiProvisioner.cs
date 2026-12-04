@@ -103,6 +103,9 @@ namespace EsmTspiot.ServiceProvisioner
                 LocalModuleMsiObservedState observed =
                     RequireUnconflicted(request, manifest, context);
                 bool installProduct = manifest == null && !observed.ProductPresent;
+                if (installProduct && (!context.InstallationApproved || request.InstallIfMissing == false))
+                    throw new InvalidDataException(
+                        "ЛМ ЧЗ не установлен. Повторите настройку и подтвердите установку MSI.");
                 if (manifest == null)
                 {
                     if (observed.ProductPresent)

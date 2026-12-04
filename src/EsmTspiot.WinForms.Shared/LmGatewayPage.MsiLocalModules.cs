@@ -32,6 +32,7 @@ namespace EsmTspiot.WinForms.Shared
         internal int EsmAttentionCount { get; set; }
         internal bool Complete { get; set; }
         internal bool Cancelled { get; set; }
+        internal bool InstallerDeferred { get; set; }
         internal string IncompleteReason { get; set; }
         internal IList<string> LocalModuleLines { get; private set; }
         internal IList<string> EsmLines { get; private set; }
@@ -462,14 +463,20 @@ namespace EsmTspiot.WinForms.Shared
         internal async Task<FullAutomaticLocalSetupOutcome>
             RunFullAutomaticLocalSetupFromHostAsync(
                 IList<LmGatewayKkt> registeredKkts,
-                CancellationToken cancellation)
+                CancellationToken cancellation,
+                IDictionary<string, string> choices = null,
+                Func<CancellationToken, Task> confirmTargetsAndSave = null,
+                IDictionary<string, LmGatewayCredentials> confirmedCredentials = null)
         {
             bool fmuApiMode = FmuApiMode;
             if (registeredKkts == null || registeredKkts.Count == 0)
                 throw new InvalidOperationException(
                     "В ЕСМ нет зарегистрированных ККТ для настройки.");
 
-            IList<LmGatewayKkt> localLmKkts = SelectLocalLmKkts(registeredKkts);
+            SortedDictionary<string, string> targets = ReadRemoteLocalModulesStrict();
+            if (choices != null) targets = MergeLmEndpoints(targets, choices);
+            IList<LmGatewayKkt> localLmKkts = SelectLocalLmKkts(registeredKkts, targets);
+            IList<int> reservedPorts = localLmKkts.Count == 0 ? new List<int>() : ReservedExistingLocalApiPorts(targets);
             if (localLmKkts.Count > 0 && !RequireDotNetForLocalModule(this))
                 throw new InvalidOperationException(
                     "Не установлен .NET Framework 4.8 — он нужен для ЛМ ЧЗ. " +
@@ -489,7 +496,7 @@ namespace EsmTspiot.WinForms.Shared
             LocalModuleMsiPlan plan = localLmKkts.Count == 0
                 ? new LocalModuleMsiPlan()
                 : LocalModuleMsiPlanner.Build(localLmKkts, inventory.Assignments,
-                    inventory.BaseInventory, null, inventory.Listeners, ReservedExistingLocalApiPorts());
+                    inventory.BaseInventory, null, inventory.Listeners, reservedPorts);
             if (!plan.IsValid)
                 throw new InvalidOperationException(
                     "Не удалось построить план ЛМ ЧЗ: " +
@@ -503,13 +510,34 @@ namespace EsmTspiot.WinForms.Shared
                     inventory.Assignments,
                     inventory.BaseInventory,
                     requestedVolume,
-                    inventory.Listeners, ReservedExistingLocalApiPorts());
+                    inventory.Listeners, reservedPorts);
                 if (!plan.IsValid)
                     throw new InvalidOperationException(
                         "Системный диск не подходит для ЛМ ЧЗ: " +
                         string.Join("; ", plan.ValidationMessages));
             }
 
+            bool installationApproved = RequiresLocalModuleInstallation(plan, inventory);
+            if (plan.Assignments.Count > 0)
+            {
+                bool installerReady = installationApproved
+                    ? ConfirmLocalModuleInstallerForInstallation(FindForm(),
+                        DescribeAutomaticLmPlan(plan, inventory, registeredKkts, targets, fmuApiMode))
+                    : RequireLocalModuleInstaller(FindForm());
+                if (!installerReady)
+                {
+                    outcome.InstallerDeferred = true;
+                    outcome.IncompleteReason = "установка ЛМ ЧЗ отложена";
+                    _statusLabel.Text = "Настройка ЛМ отложена. Регистрация сохранена.";
+                    return outcome;
+                }
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+            if (confirmTargetsAndSave != null)
+                await confirmTargetsAndSave(cancellation).ConfigureAwait(true);
+            foreach (LmGatewayKkt kkt in registeredKkts)
+                _lastLmStates.Remove(kkt.KktSerial);
             DirectControllerSetupOutcome controllers = null;
             LmAutomaticSetupResult coordinated = null;
             try
@@ -524,18 +552,16 @@ namespace EsmTspiot.WinForms.Shared
                             return true;
                         }
                         return await EnsureMsiLocalModulesAsync(
-                            plan,
-                            inventory,
-                            localLmKkts,
-                            operationCancellation).ConfigureAwait(true);
+                            plan, inventory, operationCancellation, installationApproved).ConfigureAwait(true);
                     },
                     async delegate(CancellationToken operationCancellation)
                     {
                         controllers =
                             await EnsureDirectControllersFromHostAsync(
                                 registeredKkts,
-                                CreateControllerTargetPorts(plan),
-                                operationCancellation).ConfigureAwait(true);
+                                CreateControllerTargetPorts(plan, targets),
+                                operationCancellation,
+                                targetLmEndpoints: targets).ConfigureAwait(true);
                         outcome.Controllers = controllers;
                         return DirectControllerSetupPolicy.IsComplete(
                             registeredKkts.Count,
@@ -549,7 +575,17 @@ namespace EsmTspiot.WinForms.Shared
                         await BindReadyDirectControllersAsync(
                             registeredKkts,
                             controllers,
-                            operationCancellation).ConfigureAwait(true);
+                            operationCancellation,
+                            credentialsForTarget: delegate(LmGatewayKkt kkt)
+                            {
+                                LmGatewayCredentials approved;
+                                if (confirmedCredentials != null &&
+                                    confirmedCredentials.TryGetValue(kkt.KktInn, out approved))
+                                    return new LmGatewayCredentials { Login = approved.Login, Password = approved.Password };
+                                string endpoint;
+                                targets.TryGetValue(kkt.KktInn, out endpoint);
+                                return GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
+                            }).ConfigureAwait(true);
                         FinalizeDirectControllerOutcome(controllers);
                         return controllers.Complete;
                     },
@@ -656,35 +692,45 @@ namespace EsmTspiot.WinForms.Shared
             return systemVolume;
         }
 
+        private static string DescribeAutomaticLmPlan(LocalModuleMsiPlan plan,
+            LocalModuleMsiOperatorInventorySnapshot inventory, IList<LmGatewayKkt> kkts,
+            IDictionary<string, string> remote, bool fmuApiMode, bool configureControllers = true)
+        {
+            var assignments = new Dictionary<string, LocalModuleMsiAssignment>(StringComparer.Ordinal);
+            foreach (LocalModuleMsiAssignment item in plan.Assignments) assignments.Add(item.Inn, item);
+            var describedInns = new HashSet<string>(StringComparer.Ordinal);
+            var lines = new StringBuilder("ККТ в плане: ").Append(kkts.Count)
+                .Append(" · Локальные ЛМ по ИНН: ").Append(assignments.Count).AppendLine().AppendLine();
+            foreach (LmGatewayKkt kkt in kkts)
+            {
+                lines.Append(kkt.KktSerial).Append(" · ИНН ").Append(kkt.KktInn).Append(" · ");
+                LocalModuleMsiAssignment item;
+                if (assignments.TryGetValue(kkt.KktInn, out item))
+                {
+                    lines.Append("127.0.0.1:").Append(item.ApiPort).Append(" · ");
+                    if (!describedInns.Add(item.Inn)) lines.Append("общий ЛМ");
+                    else if (IsModuleAlreadyInstalled(item, inventory)) lines.Append("использовать установленный ЛМ");
+                    else lines.Append("установить ЛМ");
+                }
+                else lines.Append(remote[kkt.KktInn]).Append(" · готовый ЛМ");
+                lines.AppendLine();
+            }
+            lines.AppendLine().AppendLine(fmuApiMode ? "Контроллеры и привязка к ЕСМ пропускаются."
+                : configureControllers
+                    ? "При настройке контроллеров перечисленные экземпляры ЕСМ могут кратковременно перезапуститься."
+                    : "Область шага: локальные ЛМ ЧЗ по перечисленным ИНН.");
+            lines.Append("Подтвердите право использовать пакет ЛМ ЧЗ и запустить настройку.");
+            return lines.ToString();
+        }
+
         private async Task<bool> EnsureMsiLocalModulesAsync(
             LocalModuleMsiPlan plan,
             LocalModuleMsiOperatorInventorySnapshot inventory,
-            IList<LmGatewayKkt> kkts,
-            CancellationToken cancellation)
+            CancellationToken cancellation, bool installationApproved)
         {
-            bool installerConfirmed = RequiresLocalModuleInstallation(plan, inventory)
-                ? ConfirmLocalModuleInstallerForInstallation(this)
-                : RequireLocalModuleInstaller(this);
-            if (!installerConfirmed || MessageBox.Show(
-                    this,
-                    LocalModuleSetupMessagePolicy.BuildInstallConfirmation(plan, kkts),
-                    "Установка ЛМ ЧЗ",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                foreach (LocalModuleMsiAssignment assignment in plan.Assignments)
-                {
-                    var item = new LocalModuleMsiProvisioningItemResult {
-                        Inn = assignment.Inn, Status = LmServiceProvisioningStatus.Cancelled };
-                    RecordLocalModuleResult(plan, item);
-                }
-                return false;
-            }
-
             OfferProgramDataAclRepair();
             LmServiceProvisioningBatchRequest request =
-                CreateMsiEnsureRequest(plan, inventory);
+                CreateMsiEnsureRequest(plan, inventory, installationApproved);
             _statusLabel.Text =
                 "Проверка MSI и установка независимых ЛМ; " +
                 ElevationHint() + "...";
@@ -716,17 +762,23 @@ namespace EsmTspiot.WinForms.Shared
         {
             foreach (LocalModuleMsiAssignment assignment in plan.Assignments)
             {
-                if (inventory.HasInstalledModule(assignment)) continue;
-                if (assignment.CloneOrdinal == 0 && inventory.BaseInventory != null &&
-                    inventory.BaseInventory.IsInstalled) continue;
-                return true;
+                if (!IsModuleAlreadyInstalled(assignment, inventory)) return true;
             }
             return false;
         }
 
+        private static bool IsModuleAlreadyInstalled(LocalModuleMsiAssignment item,
+            LocalModuleMsiOperatorInventorySnapshot inventory)
+        {
+            return inventory.HasInstalledModule(item) || (item.CloneOrdinal == 0 &&
+                inventory.BaseInventory != null && inventory.BaseInventory.IsInstalled &&
+                string.IsNullOrEmpty(inventory.BaseInventory.AssignedInn));
+        }
+
         private LmServiceProvisioningBatchRequest CreateMsiEnsureRequest(
             LocalModuleMsiPlan plan,
-            LocalModuleMsiOperatorInventorySnapshot inventory)
+            LocalModuleMsiOperatorInventorySnapshot inventory,
+            bool installationApproved)
         {
             WindowsIdentity identity = WindowsIdentity.GetCurrent();
             if (identity == null || identity.User == null)
@@ -742,7 +794,7 @@ namespace EsmTspiot.WinForms.Shared
                     LocalModuleInstallerSelection =
                         CopyLocalModuleInstallerForAutomaticSetup(
                             _localModuleInstallerSelection,
-                            true)
+                            installationApproved)
                 };
             for (int index = 0; index < plan.Assignments.Count; index++)
             {
@@ -758,6 +810,7 @@ namespace EsmTspiot.WinForms.Shared
                         DatabasePort = assignment.DatabasePort,
                         InstallVolumeRoot = assignment.InstallVolumeRoot,
                         RemoteAddress = "LocalSubnet",
+                        InstallIfMissing = installationApproved && !IsModuleAlreadyInstalled(assignment, inventory),
                         ExpectedManifestSha256 = existing == null
                             ? string.Empty
                             : existing.ManifestSha256

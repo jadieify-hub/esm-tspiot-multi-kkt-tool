@@ -55,9 +55,10 @@ namespace EsmTspiot.WinForms.Shared
         {
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
-            root.Padding = new Padding(12);
+            root.Padding = new Padding(OperatorTheme.WorkspaceInset);
             root.ColumnCount = 1;
             root.RowCount = 5;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -81,6 +82,7 @@ namespace EsmTspiot.WinForms.Shared
 
             Label confirmationLabel = new Label();
             confirmationLabel.AutoSize = true;
+            confirmationLabel.Dock = DockStyle.Fill;
             confirmationLabel.Text = _requireFullSerial
                 ? "Первая ККТ: введите полный 14-значный серийный номер:"
                 : "Введите последние 4 цифры серийного номера ККТ:";
@@ -99,13 +101,9 @@ namespace EsmTspiot.WinForms.Shared
             confirmationRow.Dock = DockStyle.Fill;
             confirmationRow.AutoSize = true;
             confirmationRow.WrapContents = false;
+            confirmationRow.Margin = _confirmationTextBox.Margin = Padding.Empty;
             confirmationRow.Controls.Add(_confirmationTextBox);
 
-            FlowLayoutPanel buttons = new FlowLayoutPanel();
-            buttons.Dock = DockStyle.Fill;
-            buttons.AutoSize = true;
-            buttons.FlowDirection = FlowDirection.RightToLeft;
-            buttons.WrapContents = false;
 
             _deleteButton.Text = "Удалить ККТ";
             _deleteButton.AutoSize = true;
@@ -116,14 +114,12 @@ namespace EsmTspiot.WinForms.Shared
             _cancelButton.AutoSize = true;
             _cancelButton.DialogResult = DialogResult.Cancel;
 
-            buttons.Controls.Add(_cancelButton);
-            buttons.Controls.Add(_deleteButton);
 
             root.Controls.Add(title, 0, 0);
             root.Controls.Add(details, 0, 1);
             root.Controls.Add(confirmationLabel, 0, 2);
             root.Controls.Add(confirmationRow, 0, 3);
-            root.Controls.Add(buttons, 0, 4);
+            root.Controls.Add(OperatorTheme.DialogActions(_cancelButton, _deleteButton), 0, 4);
             Controls.Add(root);
 
             AcceptButton = _deleteButton;

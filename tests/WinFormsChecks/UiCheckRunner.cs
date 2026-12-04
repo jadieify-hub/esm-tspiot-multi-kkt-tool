@@ -13,6 +13,7 @@ public static class UiCheckRunner
                 try
                 {
                     Control.CheckForIllegalCrossThreadCalls = true;
+                    SmallWindowCheck.Run();
                     CompactLayoutCheck.Run();
                     AntdWorkingCheck.Run();
                     LmEditorCheck.Run();

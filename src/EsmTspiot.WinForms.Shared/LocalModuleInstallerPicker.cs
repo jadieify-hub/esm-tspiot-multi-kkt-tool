@@ -14,7 +14,7 @@ namespace EsmTspiot.WinForms.Shared
     internal static class LocalModuleInstallerPicker
     {
         internal static LocalModuleInstallerSelection ConfirmForInstallation(
-            IWin32Window owner, LocalModuleInstallerSelection selection)
+            IWin32Window owner, LocalModuleInstallerSelection selection, string planText = null)
         {
             if (selection != null && File.Exists(selection.SourcePath))
                 selection = Inspect(selection.SourcePath);
@@ -22,7 +22,7 @@ namespace EsmTspiot.WinForms.Shared
                 delegate { return SelectAndInspect(owner); },
                 delegate(LocalModuleInstallerSelection selected)
                 {
-                    using (var dialog = new LocalModuleInstallerConfirmationDialog(selected))
+                    using (var dialog = new LocalModuleInstallerConfirmationDialog(selected, planText))
                         return dialog.ShowDialog(owner);
                 });
         }
@@ -169,6 +169,11 @@ namespace EsmTspiot.WinForms.Shared
     internal sealed class LocalModuleInstallerConfirmationDialog : Form
     {
         internal LocalModuleInstallerConfirmationDialog(LocalModuleInstallerSelection selection)
+            : this(selection, null)
+        {
+        }
+
+        internal LocalModuleInstallerConfirmationDialog(LocalModuleInstallerSelection selection, string planText)
         {
             Text = "Установка ЛМ ЧЗ — выбранный MSI";
             Icon = OperatorTheme.AppIcon;
@@ -177,11 +182,12 @@ namespace EsmTspiot.WinForms.Shared
             BackColor = OperatorTheme.Surface;
             StartPosition = FormStartPosition.CenterParent;
             MinimizeBox = MaximizeBox = ShowInTaskbar = false;
-            ClientSize = new Size(720, 280);
+            ClientSize = new Size(720, string.IsNullOrEmpty(planText) ? 280 : 430);
             MinimumSize = new Size(640, 310);
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill,
-                Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
+                Padding = new Padding(OperatorTheme.WorkspaceInset), ColumnCount = 1, RowCount = 6 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -199,8 +205,12 @@ namespace EsmTspiot.WinForms.Shared
                 Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill,
                 Text = selection.SourcePath, AccessibleName = "Полный путь к MSI",
                 Margin = new Padding(0, 0, 0, 10) }, 0, 3);
-            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+            if (!string.IsNullOrEmpty(planText))
+                layout.Controls.Add(new TextBox {
+                    Name = "lm-msi-plan", Text = planText, AccessibleName = "План установки и привязки",
+                    Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical,
+                    ReadOnly = true, BackColor = OperatorTheme.Surface
+                }, 0, 4);
             var cancel = new AntdUI.Button { Name = "lm-msi-cancel", Text = "Отмена", AutoSize = true };
             var choose = new AntdUI.Button { Name = "lm-msi-choose", Text = "Выбрать другой MSI…", AutoSize = true };
             var install = new AntdUI.Button { Name = "lm-msi-install", Text = "Установить эту версию", AutoSize = true };
@@ -208,13 +218,11 @@ namespace EsmTspiot.WinForms.Shared
             choose.Click += delegate { DialogResult = DialogResult.Retry; };
             install.Click += delegate { DialogResult = DialogResult.OK; };
             foreach (AntdUI.Button button in new[] { cancel, choose, install })
-            {
                 OperatorTheme.Button(button, button == install);
-                buttons.Controls.Add(button);
-            }
-            layout.Controls.Add(buttons, 0, 4);
+            layout.Controls.Add(OperatorTheme.DialogActions(cancel, choose, install), 0, 5);
             Controls.Add(layout);
             CancelButton = cancel;
+            ActiveControl = cancel;
         }
     }
 }

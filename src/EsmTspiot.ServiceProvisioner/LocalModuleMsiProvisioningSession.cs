@@ -63,7 +63,8 @@ namespace EsmTspiot.ServiceProvisioner
                         request.OperationId,
                         source,
                         machineRoot,
-                        request.InitiatingSid);
+                        request.InitiatingSid,
+                        request.LocalModuleInstallerSelection.LicenseNoticeAccepted);
                 LocalModuleMsiProvisioningSession result =
                     new LocalModuleMsiProvisioningSession(
                         request,

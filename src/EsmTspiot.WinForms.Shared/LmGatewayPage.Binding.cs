@@ -71,9 +71,13 @@ namespace EsmTspiot.WinForms.Shared
             try
             {
                 await RunOperationAsync(
-                    delegate(CancellationToken token)
+                    async delegate(CancellationToken cancellation)
                     {
-                        return ExecuteSelectedBindingAsync(plan, credentials, token);
+                        LmGatewayKkt fresh = await ReadDiagnosticKktAsync(
+                            ValidateAndReadBaseUrl(), item.Kkt.KktSerial, cancellation);
+                        if (!SameRegisteredKkt(item.Kkt, fresh))
+                            throw new InvalidOperationException("Данные выбранной ККТ изменились. Обновите список перед привязкой.");
+                        await ExecuteSelectedBindingAsync(plan, credentials, cancellation);
                     },
                     "Привязка выбранной ККТ к ЕСМ...");
             }

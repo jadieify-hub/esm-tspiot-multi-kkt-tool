@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Text;
 using System.Threading;
@@ -20,6 +21,16 @@ namespace EsmTspiot.WinForms.Shared
         private Form _serviceOperationsWindow;
         private readonly Panel _serviceOperations = new Panel();
         private readonly TextBox _diagnosticsTextBox = new TextBox();
+        private readonly AntdUI.Button _showOverviewResult = new AntdUI.Button();
+        private readonly AntdUI.Button _applyOverviewLm = new AntdUI.Button();
+        private readonly TableLayoutPanel _overviewEditorHost = new TableLayoutPanel();
+        private readonly Panel _overviewEditorPanel = new Panel();
+        private FlowLayoutPanel _overviewActions;
+        private LmSetupEditor _overviewLmEditor;
+        private readonly Dictionary<string, KeyValuePair<LmGatewayKkt, string>> _lastLmStates =
+            new Dictionary<string, KeyValuePair<LmGatewayKkt, string>>(StringComparer.Ordinal);
+        private LmGatewayKkt _overviewEditTarget;
+        private string _overviewEditUrl;
         private readonly Label _selectionSummary = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
         private readonly KktSelectionReport _selectionReport;
         internal event Action KktSelectionChanged;
@@ -54,6 +65,8 @@ namespace EsmTspiot.WinForms.Shared
 
         internal void InvalidateDestination()
         {
+            DisposeOverviewLmEditor();
+            _lastLmStates.Clear();
             _session.ReplaceDiscovery(null);
             _currentDiscovery = null;
             _hasLoaded = false;
@@ -63,9 +76,137 @@ namespace EsmTspiot.WinForms.Shared
             UpdateActionState();
         }
 
-        internal async Task DiagnoseKktAsync(string serial)
+        private Control BuildOverviewLmEditorHost()
         {
-            if (_running || _hostBusy || FmuApiMode) return;
+            _overviewEditorHost.Dock = DockStyle.Top;
+            _overviewEditorHost.AutoSize = true;
+            _overviewEditorHost.ColumnCount = 1;
+            _overviewEditorHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _overviewEditorHost.Margin = Padding.Empty;
+            _overviewEditorPanel.Dock = DockStyle.Top;
+            _overviewEditorPanel.AutoSize = true;
+            _overviewEditorPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _overviewEditorPanel.Margin = Padding.Empty;
+            _overviewEditorHost.Controls.Add(_overviewEditorPanel, 0, 0);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft, Margin = Padding.Empty };
+            ConfigureButton(_applyOverviewLm, "Применить");
+            OperatorTheme.Button(_applyOverviewLm, true);
+            _applyOverviewLm.Height = 29;
+            _applyOverviewLm.Name = "overview-lm-apply";
+            _applyOverviewLm.Click += async delegate { await ApplyOverviewLmAsync(); };
+            var close = new AntdUI.Button { Name = "overview-lm-close" };
+            ConfigureButton(close, "Закрыть");
+            close.Click += delegate { DisposeOverviewLmEditor(); UpdateActionState(); };
+            actions.Controls.Add(_applyOverviewLm);
+            actions.Controls.Add(close);
+            _overviewEditorHost.Controls.Add(actions, 0, 1);
+            _overviewEditorHost.Visible = false;
+            return _overviewEditorHost;
+        }
+
+        private void OpenOverviewLmEditor()
+        {
+            LmGatewayKkt selected = SelectedKkt;
+            if (_running || _hostBusy || selected == null || !selected.RegistrationConfirmed) return;
+            DisposeOverviewLmEditor();
+            _overviewEditTarget = selected;
+            _overviewEditUrl = ValidateAndReadBaseUrl();
+            var inns = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (LmGatewayBindingSessionRow row in _session.Rows)
+                if (row.Kkt.RegistrationConfirmed) inns.Add(row.Kkt.KktInn);
+            int ordinal = 0;
+            foreach (string inn in inns)
+            {
+                if (StringComparer.Ordinal.Compare(inn, selected.KktInn) >= 0) break;
+                ordinal++;
+            }
+            var scoped = new[] { selected };
+            _overviewLmEditor = CreateLmSetupEditor(scoped, ordinal, restorePlacement: true);
+            _overviewLmEditor.UpdateKktSummary(scoped, OrganizationNameProvider);
+            _overviewLmEditor.InputsChanged += UpdateOverviewLmEditor;
+            _overviewEditorPanel.Controls.Add(_overviewLmEditor);
+            UpdateOverviewLmEditor();
+        }
+
+        private void DisposeOverviewLmEditor()
+        {
+            if (_overviewLmEditor != null) _overviewLmEditor.Dispose();
+            _overviewLmEditor = null;
+            _overviewEditTarget = null;
+            _overviewEditUrl = null;
+        }
+
+        private void UpdateOverviewLmEditor()
+        {
+            if (_overviewActions == null) return;
+            if (_overviewEditTarget != null && !_running && !SameRegisteredKkt(_overviewEditTarget, SelectedKkt))
+                DisposeOverviewLmEditor();
+            bool editing = _overviewLmEditor != null;
+            _overviewActions.Visible = !editing;
+            _overviewEditorHost.Visible = editing;
+            _overviewEditorHost.Enabled = !_running && !_hostBusy && !_esmDataStale;
+            if (!editing) return;
+            _applyOverviewLm.Enabled = false;
+            if (!_overviewEditorHost.Enabled) return;
+            if (_overviewLmEditor.FmuApiMode != FmuApiMode)
+                _overviewLmEditor.FmuApiMode = FmuApiMode;
+            IDictionary<string, string> endpoints;
+            IDictionary<string, LmGatewayCredentials> credentials;
+            string problem;
+            _applyOverviewLm.Enabled = _overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem);
+            LmSetupEditor.ClearCredentials(credentials);
+            _selectionActionHintLabel.Text = problem ?? "Привязка будет изменена только для выбранной ККТ.";
+        }
+
+        private async Task ApplyOverviewLmAsync()
+        {
+            LmGatewayKkt expected = _overviewEditTarget;
+            string destination = _overviewEditUrl;
+            if (_overviewLmEditor == null || expected == null || _running || _hostBusy || _esmDataStale) return;
+            IDictionary<string, string> endpoints;
+            IDictionary<string, LmGatewayCredentials> credentials;
+            string problem;
+            if (!_overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem)) return;
+            try
+            {
+                await RunOperationAsync(async delegate(CancellationToken cancellation)
+                {
+                    if (!string.Equals(destination, ValidateAndReadBaseUrl(), StringComparison.Ordinal))
+                        throw new InvalidOperationException("Адрес ЕСМ изменён. Обновите список ККТ.");
+                    LmGatewayKkt actual = await ReadDiagnosticKktAsync(destination, expected.KktSerial, cancellation);
+                    if (!SameRegisteredKkt(expected, actual))
+                        throw new InvalidOperationException("Данные ККТ изменились. Обновите список перед записью.");
+                    FullAutomaticLocalSetupOutcome outcome = await RunFullAutomaticLocalSetupFromHostAsync(
+                        new[] { actual }, cancellation, endpoints, async delegate(CancellationToken beforeWrite)
+                        {
+                            LmGatewayKkt fresh = await ReadDiagnosticKktAsync(destination, expected.KktSerial, beforeWrite);
+                            if (!SameRegisteredKkt(expected, fresh))
+                                throw new InvalidOperationException("Данные ККТ изменились. Обновите список перед записью.");
+                            SaveLmSetup(endpoints, credentials);
+                        }, credentials);
+                    if (outcome.InstallerDeferred) return;
+                    DisposeOverviewLmEditor();
+                    string report = outcome.FormatSummary();
+                    _selectionReport.Record(expected.KktSerial, "Настройка ЛМ ЧЗ",
+                        outcome.Complete ? "настройки применены" : "настройка завершена не полностью", report);
+                }, "Настройка ЛМ · ККТ " + expected.KktSerial);
+            }
+            finally { LmSetupEditor.ClearCredentials(credentials); }
+        }
+
+        internal static bool SameRegisteredKkt(LmGatewayKkt expected, LmGatewayKkt found)
+        {
+            return expected != null && found != null && found.RegistrationConfirmed &&
+                expected.KktSerial == found.KktSerial && expected.InstanceId == found.InstanceId &&
+                expected.FnSerial == found.FnSerial && expected.KktInn == found.KktInn &&
+                expected.Port == found.Port && expected.SoftPort == found.SoftPort && expected.DkktPort == found.DkktPort;
+        }
+
+        internal async Task<string> DiagnoseKktAsync(string serial)
+        {
+            if (_running || _hostBusy || FmuApiMode) return null;
+            string report = null;
             await RunOperationAsync(async delegate(CancellationToken cancellation)
             {
                 string baseUrl = ValidateAndReadBaseUrl();
@@ -90,10 +231,33 @@ namespace EsmTspiot.WinForms.Shared
                 if (observation.IdentityMatches && !string.IsNullOrWhiteSpace(observation.LmStatus))
                     observed = observation.LmStatus + (string.IsNullOrEmpty(observation.LmAddress)
                         ? string.Empty : " · " + observation.LmAddress + ":" + observation.LmPort);
-                _selectionReport.Record(serial, "Диагностика ЛМ", observed, text.ToString());
+                report = text.ToString();
+                RecordLmState(selected, observation);
+                _selectionReport.Record(serial, "Диагностика ЛМ", observed, report);
                 _statusLabel.Text = "Диагностика ККТ " + serial + " завершена.";
-                Log(text.ToString() + Environment.NewLine);
+                Log(report + Environment.NewLine);
             }, "Диагностика выбранной ККТ " + serial + "...");
+            return report ?? (IsDisposed || Disposing ? null : _statusLabel.Text);
+        }
+
+        private void RecordLmState(LmGatewayKkt kkt, LmGatewayReadbackObservation observation)
+        {
+            if (!observation.IdentityMatches || string.IsNullOrWhiteSpace(observation.LmStatus)) return;
+            string state = observation.LmStatus;
+            if (string.Equals(state, "initialization", StringComparison.OrdinalIgnoreCase))
+                state = "Идёт инициализация";
+            if (string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase)) state = "Ready";
+            _lastLmStates[kkt.KktSerial] = new KeyValuePair<LmGatewayKkt, string>(kkt, state);
+            foreach (DataGridViewRow row in _grid.Rows)
+                if (string.Equals(Convert.ToString(row.Cells["KktSerial"].Value), kkt.KktSerial, StringComparison.Ordinal))
+                    row.Cells["LmObservedState"].Value = state;
+        }
+
+        private string LastObservedLmState(LmGatewayKkt kkt)
+        {
+            KeyValuePair<LmGatewayKkt, string> last;
+            return _lastLmStates.TryGetValue(kkt.KktSerial, out last) && SameRegisteredKkt(last.Key, kkt)
+                ? last.Value : "Не проверено";
         }
 
         private Task DiagnoseSelectedKktAsync()
@@ -122,9 +286,12 @@ namespace EsmTspiot.WinForms.Shared
                 string baseUrl = ValidateAndReadBaseUrl();
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, kkt.KktSerial, cancellation);
                 ApiResponse response = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
+                LmGatewayReadbackObservation observation = null;
                 string result = await _readbackWorkflow.ReadInitializationResultAsync(
-                    baseUrl, selected, response, cancellation);
+                    baseUrl, selected, response, cancellation,
+                    delegate(LmGatewayReadbackObservation observed) { observation = observed; });
                 cancellation.ThrowIfCancellationRequested();
+                if (observation != null) RecordLmState(selected, observation);
                 string report = title + " · ККТ " + selected.KktSerial + Environment.NewLine + result;
                 _selectionReport.Record(selected.KktSerial, title, result, report);
                 _statusLabel.Text = "ККТ " + selected.KktSerial + " · " + result;

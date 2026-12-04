@@ -118,6 +118,8 @@ namespace EsmTspiot.Shared.Services
                         item == null ? null : item.RemoteAddress);
                     Append(canonical, "msi-lm-manifest",
                         item == null ? null : item.ExpectedManifestSha256);
+                    if (item != null && item.InstallIfMissing.HasValue)
+                        Append(canonical, "msi-lm-install", item.InstallIfMissing.Value ? "1" : "0");
                 }
             }
 

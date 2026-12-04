@@ -71,26 +71,18 @@ public static class AntdWorkingCheck
                 using (var host = new Form())
                 using (var steps = (Control)Activator.CreateInstance(type, true))
                 {
-                    host.Controls.Add(steps);
-                    host.ClientSize = new System.Drawing.Size((int)(900 * factor), (int)(52 * factor));
-                    steps.Scale(new System.Drawing.SizeF(factor, factor));
+                    var row = new FlowLayoutPanel { Dock = DockStyle.Fill };
+                    host.Controls.Add(row);
+                    row.Controls.Add(steps);
+                    host.ClientSize = new System.Drawing.Size((int)(520 * factor), (int)(32 * factor));
+                    steps.Font = new System.Drawing.Font(steps.Font.FontFamily, steps.Font.Size * factor);
                     host.Show();
                     Application.DoEvents();
-                    var icons = (Control[])type.GetField("_icons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(steps);
-                    var titles = (Control[])type.GetField("_titles", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(steps);
-                    foreach (Control icon in icons)
-                    {
-                        if (!icon.Parent.ClientRectangle.Contains(icon.Bounds))
-                            throw new Exception("Step circles must fit their container at scale " + factor);
-                        var bounds = icon.RectangleToScreen(icon.ClientRectangle);
-                        for (Control parent = icon.Parent; parent != null; parent = parent.Parent)
-                            if (!parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds))
-                                throw new Exception("Step circle clipped at scale " + factor + ": " + parent.GetType().Name +
-                                    " client=" + parent.ClientRectangle + " icon=" + parent.RectangleToClient(bounds) + " host=" + host.ClientSize);
-                    }
-                    for (int index = 0; index < icons.Length; index++)
-                        if (Math.Abs(icons[index].Top + icons[index].Height / 2 - titles[index].Top - titles[index].Height / 2) > 3)
-                            throw new Exception("Step circles and captions must align at scale " + factor);
+                    var label = (Label)steps;
+                    if (label.Text != "Шаг 1 из 3" || !row.ClientRectangle.Contains(label.Bounds) ||
+                        label.PreferredSize.Width > label.ClientSize.Width || label.PreferredHeight > label.ClientSize.Height)
+                        throw new Exception("The compact step label must fit at scale " + factor +
+                            ": row " + row.ClientRectangle + ", label " + label.Bounds + ", text " + label.PreferredSize);
                     string directory = Environment.GetEnvironmentVariable("MULTIKKT_UI_SCREENSHOT_DIR");
                     if (!string.IsNullOrEmpty(directory))
                         using (var bitmap = new System.Drawing.Bitmap(host.Width, host.Height))
