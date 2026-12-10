@@ -312,7 +312,9 @@ public static class LmRefreshCheck
             bool stale = (bool)typeof(LmGatewayPage).GetField("_esmDataStale", flags).GetValue(page);
             if (stale != (failures != 0) || grid.CurrentCell != selectedCell || report.SelectedDetails != details ||
                 page.AutomaticSetupStatus != operation || api.InfoCalls != infoReads || api.BindingCalls != writes)
-                throw new Exception("A live read must retain selection and diagnostics during failure and recovery, without polling readiness or writing.");
+                throw new Exception(string.Format("Live refresh with {0} failed details: stale={1}, same cell={2}, same report={3}, same operation={4}, info reads={5}, writes={6}.",
+                    failures, stale, grid.CurrentCell == selectedCell, report.SelectedDetails == details,
+                    page.AutomaticSetupStatus == operation, api.InfoCalls - infoReads, api.BindingCalls - writes));
         }
         page.Visible = true;
         grid.CurrentCell = grid.Rows[0].Cells["KktSerial"];
