@@ -321,7 +321,7 @@ namespace EsmTspiot.ServiceProvisioner
                 if (!ensure && item.InstallIfMissing.HasValue)
                     result.Add("Разрешение установки допустимо только при подготовке ЛМ.");
                 if (ensure && item.InstallIfMissing == true && (request.LocalModuleInstallerSelection == null ||
-                    !request.LocalModuleInstallerSelection.LicenseNoticeAccepted))
+                    !request.LocalModuleInstallerSelection.InstallationConfirmed))
                     result.Add("Установка ЛМ требует подтверждения выбранного MSI.");
                 if (!ensure && !IsHex(item.ExpectedManifestSha256, 64))
                     result.Add(
@@ -366,7 +366,7 @@ namespace EsmTspiot.ServiceProvisioner
                     selected.SignerThumbprint,
                     observed.SignerThumbprint,
                     StringComparison.OrdinalIgnoreCase) ||
-                selected.LicenseNoticeAccepted != observed.LicenseNoticeAccepted)
+                selected.InstallationConfirmed != observed.InstallationConfirmed)
             {
                 result.Add("Выбранный MSI ЛМ изменился или не совпадает с поддерживаемым пакетом.");
             }

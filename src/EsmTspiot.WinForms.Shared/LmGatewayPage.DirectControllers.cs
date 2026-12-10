@@ -296,19 +296,5 @@ namespace EsmTspiot.WinForms.Shared
                 Log(SensitiveDataMasker.Mask(outcome.Messages[index]) + "\r\n");
             }
         }
-
-        private bool HasDirectControllersForRemoval()
-        {
-            try
-            {
-                return new DirectControllerOperatorInventoryReader()
-                    .ReadRemovalItems().Count > 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
     }
 }

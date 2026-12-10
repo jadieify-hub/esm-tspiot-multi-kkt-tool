@@ -288,7 +288,7 @@ namespace EsmTspiot.WinForms.Shared
         private static LocalModuleInstallerSelection
             CopyLocalModuleInstallerForAutomaticSetup(
             LocalModuleInstallerSelection source,
-            bool licenseNoticeAccepted)
+            bool installationConfirmed)
         {
             if (source == null) return null;
             return new LocalModuleInstallerSelection
@@ -303,7 +303,7 @@ namespace EsmTspiot.WinForms.Shared
                 UpgradeCode = source.UpgradeCode,
                 SignerSubject = source.SignerSubject,
                 SignerThumbprint = source.SignerThumbprint,
-                LicenseNoticeAccepted = licenseNoticeAccepted
+                InstallationConfirmed = installationConfirmed
             };
         }
 
@@ -326,8 +326,86 @@ namespace EsmTspiot.WinForms.Shared
             return null;
         }
 
+        private bool _serviceInventoryStale;
+        private bool _legacyInventoryStale;
+        private Dictionary<string, string> _directControllerStates = new Dictionary<string, string>(StringComparer.Ordinal);
+        private Dictionary<string, string> _moduleServiceStates = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        private sealed class LiveServices
+        {
+            public IList<LmServiceInventoryItem> Services;
+            public ManagedLocalModuleInventorySnapshot Managed;
+            public LocalModuleMsiOperatorInventorySnapshot Msi;
+            public readonly Dictionary<string, string> ModuleStates = new Dictionary<string, string>(StringComparer.Ordinal);
+            public IList<DirectControllerProvisioningItemRequest> Controllers;
+            public readonly Dictionary<string, string> ControllerStates = new Dictionary<string, string>(StringComparer.Ordinal);
+            public SortedDictionary<string, string> Remote;
+            public bool HelperAvailable;
+            public string HelperReason;
+        }
+
+        private async Task<LiveServices> ReadLiveServicesAsync(bool includeServices, CancellationToken cancellation)
+        {
+            try
+            {
+                return await Task.Run(async delegate
+                {
+                    var snapshot = new LiveServices();
+                    try
+                    {
+                        snapshot.Managed = _managedLocalModuleInventoryReader.Read();
+                        if (includeServices)
+                        {
+                            snapshot.HelperAvailable = _serviceProvisioner.IsAvailable(out snapshot.HelperReason);
+                            var servicesInventory = _inventoryReader.Read();
+                            await ProbeManagedServicesAsync(cancellation, servicesInventory);
+                            snapshot.Services = servicesInventory;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        // Legacy manifests may require privileges even when MSI inventory is readable.
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    snapshot.Msi = CreateLocalModuleInventoryReader().Read();
+                    var services = new ReadOnlyWindowsServiceReader();
+                    foreach (var item in snapshot.Msi.Items)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        snapshot.ModuleStates[item.Inn] = DescribeServerServices(services,
+                            LocalModuleMsiIdentity.ApiServiceName(item.CloneOrdinal),
+                            LocalModuleMsiIdentity.DatabaseServiceName(item.CloneOrdinal));
+                    }
+                    snapshot.Controllers = new DirectControllerOperatorInventoryReader().ReadRemovalItems();
+                    if (includeServices)
+                    {
+                        foreach (var controller in snapshot.Controllers)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            string name = DirectControllerIdentity.ServiceNameForOrdinal(controller.Ordinal);
+                            ReadOnlyWindowsService service = services.Query(name);
+                            snapshot.ControllerStates[controller.KktSerial] = service == null ? "отсутствует" :
+                                service.State == ServiceRunningState ? "работает" :
+                                service.State == 1 ? "остановлена" : "состояние SCM " + service.State.ToString();
+                        }
+                    }
+                    snapshot.Remote = ReadRemoteLocalModulesStrict();
+                    return snapshot;
+                }, cancellation);
+            }
+            catch (Exception)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return null;
+            }
+        }
+
         private void RefreshServiceInventory()
         {
+            _moduleServiceStates.Clear();
+            _serviceInventoryStale = false;
+            _legacyInventoryStale = false;
             RefreshAppliedLmTargets();
             _serviceInventory.Clear();
             _managedLocalModuleInventory =
@@ -456,7 +534,7 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
-        private void MergeServiceDrafts()
+        private void MergeServiceDrafts(bool persist = true)
         {
             LoadPersistedServiceDrafts();
             ManagedLocalModulePlan managedPlan = BuildCurrentManagedPlan();
@@ -522,6 +600,7 @@ namespace EsmTspiot.WinForms.Shared
             if (_currentDiscovery != null)
                 foreach (LmGatewayDiscoveryIssue issue in _currentDiscovery.Issues)
                     existing.Add(issue.InstanceId);
+            if (!persist) return;
             List<string> stale = new List<string>();
             foreach (string serial in _serviceDrafts.Keys)
             {
@@ -627,12 +706,13 @@ namespace EsmTspiot.WinForms.Shared
                 difference % 1000 == 0;
         }
 
-        private async Task ProbeManagedServicesAsync(CancellationToken cancellation)
+        private async Task ProbeManagedServicesAsync(CancellationToken cancellation, IList<LmServiceInventoryItem> items = null)
         {
-            for (int index = 0; index < _serviceInventory.Count; index++)
+            items = items ?? _serviceInventory;
+            for (int index = 0; index < items.Count; index++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                LmServiceInventoryItem item = _serviceInventory[index];
+                LmServiceInventoryItem item = items[index];
                 if (item == null || item.Role != LmServiceRole.Managed ||
                     !item.IsRunning || item.Ports == null || item.Target == null)
                 {
@@ -962,19 +1042,25 @@ namespace EsmTspiot.WinForms.Shared
             _initializeLmButton.Enabled = _readbackEsmButton.Enabled && selectedSession.Kkt.RegistrationConfirmed;
             string scope = selectedSession != null ? "ККТ " + selectedSession.Kkt.KktSerial
                 : selected != null ? "ККТ " + selected.KktSerial : "ККТ не выбрана";
-            _selectedServiceScopeLabel.Text = "Выбранный комплект · " + scope;
+            string controllerState = null;
+            bool direct = selectedSession != null && _directControllerStates.TryGetValue(
+                selectedSession.Kkt.KktSerial, out controllerState);
+            _selectedServiceScopeLabel.Text = "Выбранный комплект · " + scope +
+                (direct ? " · служба контроллера " + controllerState :
+                 selected != null ? " · служба контроллера: " + GetServiceStatusText(selected) : string.Empty);
             _serviceToolTip.SetToolTip(_initializeLmButton, scope + ". Запросить инициализацию ЛМ через ЕСМ.");
             _checkGismtButton.Enabled = idle && selectedSession != null && selectedSession.Kkt.RegistrationConfirmed;
             _serviceToolTip.SetToolTip(_checkGismtButton, scope + ". Проверить код маркировки через ЕСМ без сканирования и чека.");
             _serviceToolTip.SetToolTip(_readbackEsmButton, scope + ". Прочитать состояние через ЕСМ без изменения настроек.");
-            _bindButton.Enabled = idle && !FmuApiMode && selectedSession != null && managed &&
+            bool serviceActions = idle && !_serviceInventoryStale && !_legacyInventoryStale;
+            _bindButton.Enabled = serviceActions && !FmuApiMode && selectedSession != null && managed &&
                 selected.IsRunning && selected.IsReady;
-            _removeServiceButton.Enabled = idle && managed && _helperAvailable &&
+            _removeServiceButton.Enabled = serviceActions && managed && _helperAvailable &&
                 selected.Status != LmServiceProvisioningStatus.CleanupPending;
             _removeAllServicesButton.Enabled = idle && _helperAvailable &&
                 HasOwnedComponentsForRemoval();
             _resetControllersButton.Enabled = idle && _helperAvailable;
-            _cleanupButton.Enabled = idle && managed && _helperAvailable &&
+            _cleanupButton.Enabled = serviceActions && managed && _helperAvailable &&
                 selected.Status == LmServiceProvisioningStatus.CleanupPending;
             string setupReason = scope + (FmuApiMode
                 ? ". Открыть настройку ЛМ ЧЗ для FMU-API."
@@ -1364,6 +1450,9 @@ namespace EsmTspiot.WinForms.Shared
             ManagedLocalModuleInventoryItem managedLm,
             LocalModuleMsiInventoryItem msiLm)
         {
+            string observed;
+            if (msiLm != null && _moduleServiceStates.TryGetValue(msiLm.Inn, out observed))
+                return observed;
             if (msiLm != null)
                 return _localModuleMsiInventory.InstalledModuleInns.Contains(msiLm.Inn)
                     ? "Установлен; сверка при операции" : "Не установлен";

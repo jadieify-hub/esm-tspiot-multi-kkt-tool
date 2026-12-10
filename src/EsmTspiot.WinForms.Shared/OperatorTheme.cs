@@ -172,8 +172,8 @@ namespace EsmTspiot.WinForms.Shared
             grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F);
             grid.DefaultCellStyle.ForeColor = Ink;
             grid.DefaultCellStyle.BackColor = Color.White;
-            grid.DefaultCellStyle.SelectionBackColor = Selection;
-            grid.DefaultCellStyle.SelectionForeColor = Ink;
+            grid.DefaultCellStyle.SelectionBackColor = SystemColors.Highlight;
+            grid.DefaultCellStyle.SelectionForeColor = SystemColors.HighlightText;
             grid.DefaultCellStyle.Padding = new Padding(6, 5, 6, 5);
             grid.RowTemplate.Height = 36;
             grid.CellFormatting += delegate(object sender, DataGridViewCellFormattingEventArgs e)
@@ -188,7 +188,7 @@ namespace EsmTspiot.WinForms.Shared
                 else if (value == "Не зарегистрирована" || value == "Настройка отложена" || value == "Не установлен" || value == "Требует применения")
                     fore = Warning;
                 else return;
-                e.CellStyle.ForeColor = e.CellStyle.SelectionForeColor = fore;
+                e.CellStyle.ForeColor = fore;
             };
         }
 

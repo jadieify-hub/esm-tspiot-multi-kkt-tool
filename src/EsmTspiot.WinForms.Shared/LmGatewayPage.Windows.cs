@@ -31,7 +31,14 @@ namespace EsmTspiot.WinForms.Shared
                 ForeColor = OperatorTheme.Muted, Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap) };
             _statusLabel.TextChanged += delegate { status.Text = _statusLabel.Text; };
             status.Text = _statusLabel.Text;
-            content.Controls.Add(status, 0, 0);
+            var statuses = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty,
+                FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            _serviceFreshness.AutoSize = true;
+            _serviceFreshness.ForeColor = OperatorTheme.Muted;
+            _serviceFreshness.Margin = new Padding(0, 0, 0, OperatorTheme.ControlGap);
+            statuses.Controls.Add(_serviceFreshness);
+            statuses.Controls.Add(status);
+            content.Controls.Add(statuses, 0, 0);
             _serviceCapabilityStatusLabel.AutoSize = true;
             _serviceCapabilityStatusLabel.Dock = DockStyle.Fill;
             _serviceCapabilityStatusLabel.ForeColor = OperatorTheme.Warning;

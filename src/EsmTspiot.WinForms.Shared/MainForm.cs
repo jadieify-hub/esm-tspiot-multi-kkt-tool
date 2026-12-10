@@ -72,10 +72,15 @@ namespace EsmTspiot.WinForms.Shared
         private string _lastControlModulePath = string.Empty;
         private bool _fileLogErrorShown;
         private bool _busy;
-        private bool _registrationSupportPending;
-        private bool _registrationProcessFinished;
         private bool _frontolWriteInProgress;
         private System.Threading.CancellationTokenSource _automaticCancellation;
+
+        private System.Windows.Forms.Timer _statusTimer;
+        private System.Threading.CancellationTokenSource _statusRead;
+        private DateTime? _lastEsmInventoryTime;
+        private bool _refreshAfterRead;
+        private bool _lastEsmReachable;
+        private IList<KktInstanceInfo> _lastInstanceList;
 
         public MainForm() : this(new TspiotApiClient(), new AtolFptrConnectionProvider())
         {
@@ -96,7 +101,15 @@ namespace EsmTspiot.WinForms.Shared
                 _client,
                 AppendLog);
             _lmGatewayPage.EsmReachabilityChanged += UpdateConnectionStatus;
-            _lmGatewayPage.EsmInventoryLoaded += delegate { SetEsmDataStale(false); UpdateConnectionStatus(true); };
+            _lmGatewayPage.EsmInventoryLoaded += delegate {
+                _lastEsmInventoryTime = DateTime.Now;
+                SetEsmDataStale(false);
+                UpdateConnectionStatus(true);
+            };
+            _lmGatewayPage.LiveDiscoveryChanged += delegate(LmGatewayDiscovery snapshot) {
+                UpdateInstancesFromSnapshot(snapshot.Instances);
+                ApplyWizardLiveDiscovery(snapshot);
+            };
             _lmGatewayPage.EsmInventoryUnavailable += delegate { SetEsmDataStale(true); };
             _lmGatewayPage.DetailLogger = AppendDetailToFile;
             _lmGatewayPage.OrganizationNameProvider = delegate(string serial, string inn) { return _organizations.GetName(serial, inn); };
@@ -141,6 +154,51 @@ namespace EsmTspiot.WinForms.Shared
                 }
             };
             AppendLog("Файл журнала: " + _fileLogSink.LogFilePath + "\r\n\r\n");
+        }
+
+        internal void StartStatusMonitoring()
+        {
+            if (_statusTimer != null) return;
+            _statusTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            _statusTimer.Tick += delegate { RefreshVisibleStatus(); };
+            Disposed += delegate {
+                _statusTimer.Dispose();
+                _statusTimer = null;
+                if (_statusRead != null) _statusRead.Cancel();
+            };
+            _baseUrlTextBox.TextChanged += delegate {
+                _lastInstanceList = null;
+                _lastEsmInventoryTime = null;
+                if (_statusRead != null) _statusRead.Cancel();
+            };
+            _statusTimer.Start();
+            RefreshVisibleStatus();
+        }
+
+        private async void RefreshVisibleStatus()
+        {
+            if (_statusTimer == null || _statusRead != null || _busy ||
+                IsDisposed || Disposing || !Visible || WindowState == FormWindowState.Minimized) return;
+            using (var read = new System.Threading.CancellationTokenSource())
+            {
+                _statusRead = read;
+                try { await _lmGatewayPage.RefreshLiveStatusAsync(read.Token); }
+                catch (OperationCanceledException) { }
+                catch (Exception error)
+                {
+                    if (!read.IsCancellationRequested && !IsDisposed && !Disposing)
+                    {
+                        if (!_esmDataStale) AppendDetailToFile("Обновление статусов: " + error + "\r\n");
+                        SetEsmDataStale(true);
+                    }
+                }
+                finally { _statusRead = null; }
+            }
+            if (_refreshAfterRead)
+            {
+                _refreshAfterRead = false;
+                RefreshVisibleStatus();
+            }
         }
 
         private void BuildLayout()
@@ -596,7 +654,6 @@ namespace EsmTspiot.WinForms.Shared
                     SetBusy(_lmOperationRunning);
                     _operationStatusLabel.Text = _busy ? "Выполняется операция..." : "Готово";
                     if (_closeAfterOperation && !_busy) BeginInvoke(new Action(Close));
-                    ShowRegistrationSupportIfReady();
                 }
             }
         }
@@ -899,27 +956,27 @@ namespace EsmTspiot.WinForms.Shared
 
             ApiResponse response = await _client.RegisterInstanceAsync(input.BaseUrl, TspiotInputValidator.CreateRegisterRequest(input));
             AppendResponse(response);
-            bool confirmed = response.IsSuccess;
-            if (response.IsConnectionFailure)
+            if (!response.IsSuccess && !response.IsConnectionFailure)
             {
-                BulkKktRegistrationResult result = await _bulkWorkflow.ConfirmRegistrationAfterPutAsync(
-                    input, true, BulkKktRegistrationStatus.Registered, 1, 1, HandleBulkProgress, System.Threading.CancellationToken.None);
-                AppendBulkResult(result);
-                confirmed = result.Status == BulkKktRegistrationStatus.Registered;
-                MessageBox.Show(this, result.FormatLogLine(), "Проверка регистрации", MessageBoxButtons.OK,
-                    confirmed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-            }
-            else
-            {
-                ShowTspiotIdIfPresent(response);
                 ShowResultMessage(response);
+                return;
             }
-            if (confirmed)
+
+            BulkKktRegistrationResult result = await _bulkWorkflow.ConfirmRegistrationAfterPutAsync(
+                input, response.IsConnectionFailure, BulkKktRegistrationStatus.Registered,
+                1, 1, HandleBulkProgress, System.Threading.CancellationToken.None);
+            AppendBulkResult(result);
+            if (result.Status == BulkKktRegistrationStatus.InspectionFailed) BlockScannedKkt(result);
+            bool confirmed = result.Status == BulkKktRegistrationStatus.Registered;
+            string message = result.FormatLogLine();
+            if (confirmed && response.IsSuccess)
             {
-                await RefreshInstancesAfterSuccessfulMutationAsync(input.BaseUrl);
-                _registrationSupportPending = true;
-                FinishRegistrationProcess();
+                string tspiotId = ExtractSimpleJsonString(response.ResponseBody ?? string.Empty, "tspiotId");
+                if (!string.IsNullOrEmpty(tspiotId)) message += "\r\ntspiotId: " + tspiotId;
             }
+            MessageBox.Show(this, message, "Проверка регистрации", MessageBoxButtons.OK,
+                confirmed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            if (confirmed) await RefreshInstancesAfterSuccessfulMutationAsync(input.BaseUrl);
         }
 
         private DkktDeviceInfo SelectDkktDevice(IList<DkktDeviceInfo> candidates)
@@ -953,7 +1010,6 @@ namespace EsmTspiot.WinForms.Shared
         private async Task ConfigureAllKktsAutomaticallyAsync()
         {
             RequireFreshEsmData();
-            _registrationSupportPending = _registrationProcessFinished = false;
             bool fmuApiMode = _lmGatewayPage.FmuApiMode;
             string baseUrl = (_baseUrlTextBox.Text ?? string.Empty).Trim();
             string dkktPort = (_dkktPortTextBox.Text ?? string.Empty).Trim();
@@ -1155,21 +1211,27 @@ namespace EsmTspiot.WinForms.Shared
                 bool registrationHasFailures = registrationOutcome.Cancelled ||
                     HasBulkFailures(registrationOutcome.Results) || !string.IsNullOrWhiteSpace(finalVcomError) ||
                     !string.IsNullOrEmpty(unconfirmedWarning);
-                _wizardRegistrationWarning = registrationHasFailures
-                    ? BuildAutomaticSetupCompletionMessage(registrationOutcome,
-                        "Регистрация завершена не полностью. " + finalVcomError + " " + unconfirmedWarning) : string.Empty;
-                SetWizardResult(_wizardRegistrationWarning);
-                if (registrationHasFailures) AppendLog(_wizardRegistrationWarning + "\r\n\r\n");
-                if (bounded.Count > 0) ShowWizardLmStep(bounded, true);
-                else ShowWizardStage(2, "Регистрация не завершена", "Смотрите результат и журнал; выполненные действия сохранены.", true);
-                if (registrationHasFailures)
-                    _wizardMessage.Text = "Есть ошибки регистрации. ЛМ можно настроить для подтверждённых касс; подробности в журнале.";
                 _automationStatusLabel.Text = registrationHasFailures ? "Требуется внимание" : "Регистрация завершена";
-                if (!registrationHasFailures && bounded.Count > 0)
-                    foreach (BulkKktRegistrationResult result in registrationOutcome.Results)
-                        if (result.Status == BulkKktRegistrationStatus.Registered ||
-                            result.Status == BulkKktRegistrationStatus.RecoveredRegistration)
-                            _registrationSupportPending = true;
+                if (bounded.Count > 0) ShowWizardLmStep(bounded, true);
+                if (registrationHasFailures)
+                {
+                    var serials = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (LmGatewayKkt kkt in candidates) serials.Add(kkt.KktSerial);
+                    foreach (BulkKktRegistrationResult item in registrationOutcome.Results) serials.Add(item.KktSerial);
+                    string heading = bounded.Count == 1
+                        ? "Зарегистрирована 1 из " + serials.Count + " касс"
+                        : "Подтверждено регистраций: " + bounded.Count + " из " + serials.Count;
+                    string nextStep = bounded.Count > 0
+                        ? "Настройте ЛМ для подтверждённых касс. Проверьте остальные кассы в журнале."
+                        : "Проверьте журнал и повторите поиск ККТ.";
+                    _wizardRegistrationWarning = heading + "\r\n" + nextStep + "\r\n" +
+                        BulkKktRegistrationResult.FormatSummary(registrationOutcome.Results);
+                    if (!string.IsNullOrEmpty(finalVcomError)) _wizardRegistrationWarning += "\r\n" + finalVcomError;
+                    if (!string.IsNullOrEmpty(unconfirmedWarning)) _wizardRegistrationWarning += "\r\n" + unconfirmedWarning;
+                    SetWizardResult(_wizardRegistrationWarning);
+                    AppendLog(_wizardRegistrationWarning + "\r\n\r\n");
+                    ShowWizardStage(bounded.Count > 0 ? 3 : 2, heading, nextStep, true);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -1284,6 +1346,7 @@ namespace EsmTspiot.WinForms.Shared
 
             string backup;
             _frontolWriteInProgress = true;
+            UpdateWizardActions();
             try { backup = await Task.Run(delegate { return database.Apply(plan, token); }); }
             finally { _frontolWriteInProgress = false; }
             foreach (FrontolChange change in plan)
@@ -1333,6 +1396,8 @@ namespace EsmTspiot.WinForms.Shared
                     !ConfirmFrontolClosed()) return;
                 var database = new FrontolDatabase(FrontolConfiguration.LoadSettings(FrontolConfiguration.DefaultIniPath));
                 _frontolWriteInProgress = true;
+                _operationStatusLabel.Text = "Восстанавливаем настройки Frontol";
+                UpdateWizardActions();
                 try { await Task.Run(delegate { database.Restore(picker.FileName, System.Threading.CancellationToken.None); }); }
                 finally { _frontolWriteInProgress = false; }
                 AppendLog("Прежние настройки ЕСМ в Frontol восстановлены и проверены. Запустите Frontol заново.\r\n");
@@ -1932,36 +1997,6 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
-        private void FinishRegistrationProcess()
-        {
-            _registrationProcessFinished = _registrationSupportPending;
-            ShowRegistrationSupportIfReady();
-        }
-
-        private void ShowRegistrationSupportIfReady()
-        {
-            if (!_registrationProcessFinished || _busy || _closeAfterOperation || IsDisposed || Disposing) return;
-            _registrationSupportPending = _registrationProcessFinished = false;
-            ShowSupportDevelopment();
-        }
-
-        private static string BuildAutomaticSetupCompletionMessage(
-            BulkRegistrationOutcome registrationOutcome,
-            string stackSummary)
-        {
-            StringBuilder message = new StringBuilder();
-            message.Append("Автоматическая настройка завершена.\r\n\r\n");
-            message.Append(BulkKktRegistrationResult.FormatSummary(
-                registrationOutcome.Results));
-            message.Append("\r\n\r\n");
-            message.Append(stackSummary);
-            message.Append(
-                "\r\n\r\nРезультаты настройки и порты кассового ПО показаны " +
-                "на вкладке «Обзор касс».");
-            return message.ToString();
-        }
-
-
         private void ShowAbout()
         {
             MessageBox.Show(
@@ -2052,13 +2087,12 @@ namespace EsmTspiot.WinForms.Shared
 
         private void UpdateInstancesGrid(ApiResponse response)
         {
-            _instancesGrid.Rows.Clear();
-            _manualInstancesGrid.Rows.Clear();
-
             IList<KktInstanceInfo> instances;
             if (response == null || !response.IsSuccess ||
                 !InstanceInfoParser.TryParse(response, out instances))
             {
+                _lastInstanceList = null;
+                SetEsmDataStale(true);
                 _instancesSummaryLabel.Text = response != null && response.IsSuccess
                     ? "ЕСМ вернул неожиданный формат списка экземпляров."
                     : "Не удалось загрузить список экземпляров.";
@@ -2068,6 +2102,31 @@ namespace EsmTspiot.WinForms.Shared
                 return;
             }
 
+            _lastEsmInventoryTime = DateTime.Now;
+            UpdateInstancesFromSnapshot(instances);
+        }
+
+        private void UpdateInstancesFromSnapshot(IList<KktInstanceInfo> instances)
+        {
+            // The common case is a heartbeat with exactly the same rows.
+            bool unchanged = _lastInstanceList != null && _lastInstanceList.Count == instances.Count &&
+                _manualInstancesGrid.Rows.Count == instances.Count;
+            for (int i = 0; unchanged && i < instances.Count; i++)
+            {
+                var before = _lastInstanceList[i];
+                var after = instances[i];
+                unchanged = before != null && before.Id == after.Id && before.Port == after.Port &&
+                    before.SoftPort == after.SoftPort && before.DkktPort == after.DkktPort &&
+                    before.ServiceState == after.ServiceState;
+            }
+            if (unchanged) return;
+            _lastInstanceList = instances;
+            var grid = _manualInstancesGrid;
+            string selected = grid.SelectedRows.Count == 0 ? null :
+                ((KktDeletionCandidate)grid.SelectedRows[0].Tag).Instance.Id;
+            int scroll = grid.FirstDisplayedScrollingRowIndex;
+            _instancesGrid.Rows.Clear();
+            grid.Rows.Clear();
             KktDeletionPlan plan = KktDeletionPlanner.Build(instances);
             int deletableCount = 0;
             for (int i = 0; i < plan.Candidates.Count; i++)
@@ -2103,6 +2162,15 @@ namespace EsmTspiot.WinForms.Shared
 
             _instancesGrid.ClearSelection();
             _manualInstancesGrid.ClearSelection();
+            foreach (DataGridViewRow row in grid.Rows)
+                if (((KktDeletionCandidate)row.Tag).Instance.Id == selected)
+                {
+                    grid.CurrentCell = row.Cells[0];
+                    row.Selected = true;
+                    break;
+                }
+            if (scroll >= 0 && grid.Rows.Count > 0 && grid.Visible)
+                grid.FirstDisplayedScrollingRowIndex = Math.Min(scroll, grid.Rows.Count - 1);
             KktPortPair nextPair = new KktPortPairAllocator(instances).ReserveNext();
             _nextPortPairLabel.Text = nextPair == null
                 ? "Следующая свободная пара: не найдена"
@@ -2183,21 +2251,18 @@ namespace EsmTspiot.WinForms.Shared
 
         private void UpdateConnectionStatus(bool reachable)
         {
-            if (_esmDataStale)
-            {
-                _connectionStatusLabel.Text = "ЕСМ: нужно обновить";
-                _connectionStatusLabel.ForeColor = OperatorTheme.Warning;
-                return;
-            }
-            if (!reachable)
-            {
-                _connectionStatusLabel.Text = "ЕСМ: нет связи";
-                _connectionStatusLabel.ForeColor = OperatorTheme.Error;
-                return;
-            }
-
-            _connectionStatusLabel.Text = "ЕСМ: доступен";
-            _connectionStatusLabel.ForeColor = OperatorTheme.Green;
+            _lastEsmReachable = reachable;
+            string status = _esmDataStale && reachable ? "ЕСМ: данные устарели"
+                : reachable ? "ЕСМ: доступен" : "ЕСМ: нет связи";
+            _connectionStatusLabel.Text = _esmDataStale && _lastEsmInventoryTime.HasValue
+                ? status + " · " + _lastEsmInventoryTime.Value.ToString("HH:mm") : status;
+            _connectionStatusLabel.ForeColor = _esmDataStale ? OperatorTheme.Warning :
+                reachable ? OperatorTheme.Green : OperatorTheme.Error;
+            string time = _lastEsmInventoryTime.HasValue
+                ? " · последние данные в " + _lastEsmInventoryTime.Value.ToString("HH:mm:ss")
+                : string.Empty;
+            _connectionLiveStatus.Text = status + time;
+            _automaticToolTip.SetToolTip(_connectionStatusLabel, _baseUrlTextBox.Text + " · " + status + time);
         }
 
         private void AppendReadableInstances(ApiResponse response)
@@ -2294,20 +2359,6 @@ namespace EsmTspiot.WinForms.Shared
             if (!string.IsNullOrWhiteSpace(device.KktInn))
             {
                 _kktInnTextBox.Text = device.KktInn;
-            }
-        }
-
-        private void ShowTspiotIdIfPresent(ApiResponse response)
-        {
-            if (response == null || string.IsNullOrEmpty(response.ResponseBody))
-            {
-                return;
-            }
-
-            string tspiotId = ExtractSimpleJsonString(response.ResponseBody, "tspiotId");
-            if (!string.IsNullOrEmpty(tspiotId))
-            {
-                MessageBox.Show(this, "Регистрация выполнена. tspiotId: " + tspiotId, "Регистрация", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -2425,7 +2476,9 @@ namespace EsmTspiot.WinForms.Shared
 
         private void SetBusy(bool busy)
         {
+            bool completed = _busy && !busy;
             _busy = busy;
+            if (busy && _statusRead != null) _statusRead.Cancel();
             foreach (TextBox input in new[] { _baseUrlTextBox, _dkktPortTextBox, _kktSerialTextBox,
                 _fnSerialTextBox, _kktInnTextBox, _portTextBox, _softPortTextBox })
                 input.Enabled = !busy;
@@ -2440,6 +2493,11 @@ namespace EsmTspiot.WinForms.Shared
             _fmuApiCheckBox.Enabled = !busy;
             _lmGatewayPage.SetHostBusy(busy);
             if (!busy) InvalidateWizardDestination();
+            if (completed && _statusTimer != null && !_closeAfterOperation)
+            {
+                if (_statusRead != null) _refreshAfterRead = true;
+                else BeginInvoke(new Action(RefreshVisibleStatus));
+            }
             UpdateDeleteButtonState();
             UpdateWizardActions();
         }

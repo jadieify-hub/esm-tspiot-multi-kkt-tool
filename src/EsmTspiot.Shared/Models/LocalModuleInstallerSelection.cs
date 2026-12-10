@@ -35,7 +35,7 @@ namespace EsmTspiot.Shared.Models
         [DataMember(Order = 10)]
         public string SignerThumbprint { get; set; }
 
-        [DataMember(Order = 11)]
-        public bool LicenseNoticeAccepted { get; set; }
+        [DataMember(Name = "LicenseNoticeAccepted", Order = 11)]
+        public bool InstallationConfirmed { get; set; }
     }
 }

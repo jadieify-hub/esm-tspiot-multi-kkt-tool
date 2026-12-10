@@ -19,6 +19,7 @@ namespace EsmTspiot.WinForms.Shared
         private bool WizardManual { get { return _wizardMode.SelectIndex == 1; } }
         private readonly Label _wizardHeading = new Label();
         private readonly Label _wizardMessage = new Label();
+        private readonly Label _wizardLiveNotice = new Label();
         private readonly Label _wizardContext = new Label();
         private readonly ProgressBar _wizardProgress = new ProgressBar();
         private readonly TableLayoutPanel _wizardEditorsPanel = new TableLayoutPanel();
@@ -132,6 +133,10 @@ namespace EsmTspiot.WinForms.Shared
             _wizardProgress.Style = ProgressBarStyle.Marquee;
             _wizardProgress.Visible = false;
             headings.Controls.Add(_wizardProgress, 0, 2);
+            _wizardLiveNotice.AutoSize = true;
+            _wizardLiveNotice.ForeColor = OperatorTheme.Warning;
+            _wizardLiveNotice.Visible = false;
+            headings.Controls.Add(_wizardLiveNotice, 0, 3);
             root.Controls.Add(headings, 0, 0);
 
             _wizardEmptyState.Text = "Подключите ККТ по USB/VCOM. Закройте Frontol и тест драйвера АТОЛ.";
@@ -301,7 +306,7 @@ namespace EsmTspiot.WinForms.Shared
             SaveSelectedManualInput();
             SetWizardResult(null);
             if (WizardAutomatic && _wizardAutomaticPending.Count > 0 &&
-                _wizardAutomaticDestination == WizardDestination())
+                _wizardAutomaticDestination == WizardDestination() && WizardTargetsCurrent(_wizardAutomaticPending))
                 ShowWizardLmStep(_wizardAutomaticPending, true);
             else if (WizardManual) SelectManualDiscoveredKkt();
             else
@@ -344,7 +349,6 @@ namespace EsmTspiot.WinForms.Shared
         private void InvalidateWizardDestination(bool allowDuringCheck = false)
         {
             if (!_wizardBuilt || (_busy && !allowDuringCheck) || _wizardDestination == WizardDestination()) return;
-            _registrationSupportPending = _registrationProcessFinished = false;
             _wizardDestination = WizardDestination();
             ClearWizardPending();
             ClearWizardLmDrafts();
@@ -566,6 +570,17 @@ namespace EsmTspiot.WinForms.Shared
                 ServiceState = source.ServiceState, RegistrationConfirmed = source.RegistrationConfirmed };
         }
 
+        private bool WizardTargetsCurrent(IList<LmGatewayKkt> targets)
+        {
+            foreach (LmGatewayKkt expected in targets)
+            {
+                LmGatewayKkt current;
+                if (!_wizardKnownKkts.TryGetValue(expected.KktSerial, out current) ||
+                    !LmGatewayPage.SameRegisteredKkt(expected, current)) return false;
+            }
+            return true;
+        }
+
         private async Task<IList<LmGatewayKkt>> ValidatePendingWizardTargetsAsync(CancellationToken cancellation)
         {
             if (_wizardPending.Count == 0 || _wizardPendingDestination != WizardDestination())
@@ -642,7 +657,6 @@ namespace EsmTspiot.WinForms.Shared
         private async Task ApplyWizardLmAsync()
         {
             RequireFreshEsmData();
-            bool setupStarted = false;
             bool automaticScope = WizardAutomatic;
             IDictionary<string, string> endpoints;
             IDictionary<string, LmGatewayCredentials> credentials;
@@ -660,7 +674,6 @@ namespace EsmTspiot.WinForms.Shared
                     {
                         await ValidatePendingWizardTargetsAsync(token);
                         _lmGatewayPage.SaveLmSetup(endpoints, credentials);
-                        setupStarted = true;
                         ShowWizardStage(3, "Применяем настройки ЛМ ЧЗ", "Настраиваем подтверждённый набор ККТ.");
                     }, credentials);
                 if (outcome.InstallerDeferred)
@@ -692,7 +705,6 @@ namespace EsmTspiot.WinForms.Shared
             {
                 LmSetupEditor.ClearCredentials(credentials);
                 if (_automaticCancellation != null) { _automaticCancellation.Dispose(); _automaticCancellation = null; }
-                if (setupStarted) FinishRegistrationProcess();
             }
         }
 
@@ -707,7 +719,6 @@ namespace EsmTspiot.WinForms.Shared
             _wizardPending.Clear();
             ClearWizardLmDrafts();
             UpdateWizardActions();
-            FinishRegistrationProcess();
         }
 
         private void SetWizardLmRowStatus(string serial, string status)
@@ -724,6 +735,7 @@ namespace EsmTspiot.WinForms.Shared
             bool confirmed = selectedKkt != null && selectedKkt.RegistrationConfirmed;
             bool hasPending = _wizardPending.Count > 0;
             bool editing = hasPending && _wizardLmEditing;
+            bool pendingChanged = editing && !WizardTargetsCurrent(_wizardPending);
             bool showGroups = editing && !manual && !_busy;
             bool empty = _discoveredKktsGrid.Rows.Count == 0;
             bool showTable = showGroups || !empty;
@@ -769,6 +781,7 @@ namespace EsmTspiot.WinForms.Shared
             _wizardApply.Text = manual ? "Применить"
                 : "Настроить ЛМ для " + _wizardPending.Count + " ККТ";
             _wizardEditLm.Visible = !_busy && !editing && (manual ? confirmed : _wizardAutomaticPending.Count > 0);
+            _wizardEditLm.Enabled = manual || WizardTargetsCurrent(_wizardAutomaticPending);
             _wizardEditLm.Text = manual ? "Изменить настройки ЛМ" : "Настроить ЛМ для зарегистрированных ККТ";
             _wizardContinueSelected.Visible = !_busy && !manual && !editing && confirmed && _wizardPartialSetup;
             _wizardDiagnose.Visible = !_busy && !editing && confirmed && !_lmGatewayPage.FmuApiMode;
@@ -779,7 +792,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 bool valid = TryReadWizardValues(out endpoints, out credentials, out problem);
                 LmSetupEditor.ClearCredentials(credentials);
-                _wizardApply.Enabled = !_busy && !_esmDataStale && valid;
+                _wizardApply.Enabled = !_busy && !_esmDataStale && !pendingChanged && valid;
                 if (!valid && !string.IsNullOrEmpty(problem))
                 {
                     _wizardValidationProblem = problem;
@@ -800,21 +813,25 @@ namespace EsmTspiot.WinForms.Shared
             _wizardLog.Visible = !_busy && _wizardResultPanel.Visible;
             _showWizardDetails.Visible = !_busy && !editing && _wizardResult.Text.Length > 0 && !_wizardResultPanel.Visible;
             _wizardRefreshEsm.Visible = _esmDataStale && !_busy;
-            if (_esmDataStale && !_busy)
-            {
-                _wizardMessage.Text = "Обновите данные ЕСМ перед записью. Последний список сохранён.";
-                _wizardMessage.ForeColor = OperatorTheme.Warning;
-            }
+            _wizardLiveNotice.Text = _esmDataStale
+                ? "Данные ЕСМ устарели. " + (_lastEsmInventoryTime.HasValue
+                    ? "Последнее обновление в " + _lastEsmInventoryTime.Value.ToString("HH:mm:ss") + "."
+                    : "Успешного обновления ещё не было.")
+                : pendingChanged || (!manual && !editing && !_wizardEditLm.Enabled)
+                    ? "Регистрация или порты выбранных ККТ изменились. Повторите поиск перед настройкой ЛМ."
+                    : string.Empty;
+            _wizardLiveNotice.Visible = !_busy && _wizardLiveNotice.Text.Length > 0;
             var actionMargin = showTable
                 ? new Padding(OperatorTheme.SectionGap, 0, 0, OperatorTheme.ControlGap)
                 : new Padding(0, 0, OperatorTheme.SectionGap, OperatorTheme.ControlGap);
             foreach (Control button in _wizardActions.Controls) button.Margin = actionMargin;
-            _automaticStopButton.Visible = _busy;
-            _automaticStopButton.Enabled = _busy && (_automaticCancellation == null || !_automaticCancellation.IsCancellationRequested);
+            _automaticStopButton.Visible = _busy && !_frontolWriteInProgress;
+            _automaticStopButton.Enabled = _busy && !_frontolWriteInProgress && (_automaticCancellation == null || !_automaticCancellation.IsCancellationRequested);
         }
 
         private void RequestWizardStop()
         {
+            if (_frontolWriteInProgress) return;
             if (_automaticCancellation != null) _automaticCancellation.Cancel();
             _lmGatewayPage.RequestCancellation();
             _automaticStopButton.Enabled = false;

@@ -104,7 +104,7 @@ namespace EsmTspiot.WinForms.Shared
                         .ReadRequiredProperty(fullPath, "UpgradeCode"),
                     SignerSubject = signerSubject,
                     SignerThumbprint = signerThumbprint,
-                    LicenseNoticeAccepted = false
+                    InstallationConfirmed = false
                 };
 
             ValidationResult policy =

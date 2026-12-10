@@ -106,9 +106,9 @@ namespace EsmTspiot.WinForms.Shared
             _grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             _grid.BackgroundColor = SystemColors.Window;
             _grid.SelectionChanged += delegate { _selectButton.Enabled = SelectedDevice != null; };
-            _grid.CellDoubleClick += delegate
+            _grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs e)
             {
-                if (SelectedDevice != null)
+                if (e.RowIndex >= 0 && _grid.Rows[e.RowIndex].Selected && SelectedDevice != null)
                 {
                     DialogResult = DialogResult.OK;
                     Close();

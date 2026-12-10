@@ -155,7 +155,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     SupportedLocalModulePackageIdentity.SignerSubject,
                 SignerThumbprint =
                     "6BA5F6BBE4BE27658253C78889334D0E24858C19",
-                LicenseNoticeAccepted = true
+                InstallationConfirmed = true
             };
         }
 
@@ -182,7 +182,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 UpgradeCode = metadata.UpgradeCode,
                 SignerSubject = certificate.Subject,
                 SignerThumbprint = certificate.Thumbprint,
-                LicenseNoticeAccepted = true
+                InstallationConfirmed = true
             };
         }
 

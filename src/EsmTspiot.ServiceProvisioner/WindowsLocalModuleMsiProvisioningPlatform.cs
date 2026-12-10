@@ -165,7 +165,7 @@ namespace EsmTspiot.ServiceProvisioner
             LocalModuleMsiManifest manifest)
         {
             LocalModuleMsiProvisioningContext.ValidateRequest(request);
-            string installRoot = InstallRoot(request);
+            string installRoot = InstallRoot(request, manifest);
             ProductExpectation expected = ExpectedProduct(request, manifest);
             IList<InstalledLocalModuleProduct> products = _products.ReadAll();
             bool anyProduct = false;
@@ -340,7 +340,7 @@ namespace EsmTspiot.ServiceProvisioner
             RequireSource();
             LocalModuleInstallerProperties.RequireSupportedBy(
                 _source.CapabilityProfile);
-            string installRoot = InstallRoot(request);
+            string installRoot = InstallRoot(request, manifest);
             // Прошлое снятие могло оставить каталог занятым и поставить его
             // в очередь удаления на перезагрузку. Очередь хранит абсолютные
             // пути: поставив сюда новый ЛМ до перезагрузки, мы получим кассу,
@@ -354,14 +354,23 @@ namespace EsmTspiot.ServiceProvisioner
             }
             if (request.CloneOrdinal == 0)
             {
+                // У принятого под учёт вендорского ЛМ PackageCode неизвестен.
+                // Восстановление всё равно требует того же продукта и версии.
+                bool adoptedWithoutPackageCode = manifest.PreExisting &&
+                    string.Equals(manifest.PackageCode,
+                        "{00000000-0000-0000-0000-000000000000}", StringComparison.Ordinal);
                 if (!string.Equals(manifest.ProductCode,
                         _metadata.ProductCode,
                         StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(manifest.PackageCode,
+                    !string.Equals(manifest.ProductVersion,
+                        _metadata.ProductVersion,
+                        StringComparison.Ordinal) ||
+                    (!adoptedWithoutPackageCode && !string.Equals(manifest.PackageCode,
                         _metadata.PackageCode,
-                        StringComparison.OrdinalIgnoreCase))
+                        StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException(
-                        "Prepared base MSI identity changed before install.");
+                        "Выбранный MSI не соответствует сохранённому базовому ЛМ. " +
+                        "Для восстановления выберите исходный MSI.");
                 ProvisionerStepTrace.Write(
                     "ИНН " + request.Inn +
                     ": установщик Windows ставит базовый ЛМ в " + installRoot);
@@ -768,30 +777,27 @@ namespace EsmTspiot.ServiceProvisioner
             LocalModuleMsiProvisioningItemRequest request,
             LocalModuleMsiManifest manifest)
         {
-            if (!string.Equals(InstallRoot(request), manifest.InstallRoot,
-                    StringComparison.OrdinalIgnoreCase) ||
-                manifest.ApiPort != request.ApiPort ||
+            string installRoot = InstallRoot(request, manifest);
+            if (manifest.ApiPort != request.ApiPort ||
                 manifest.DatabasePort != request.DatabasePort)
                 throw new InvalidDataException(
                     "Installed local-module layout does not match its manifest.");
             return LocalModuleInstalledLayout.Create(
-                manifest.InstallRoot,
+                installRoot,
                 manifest.CloneOrdinal,
                 manifest.ApiPort,
                 manifest.DatabasePort);
         }
 
-        private string InstallRoot(LocalModuleMsiProvisioningItemRequest request)
+        private string InstallRoot(LocalModuleMsiProvisioningItemRequest request,
+            LocalModuleMsiManifest manifest = null)
         {
             string volume = LocalModuleInstallRootPolicy.ResolveVolumeRoot(
                 request.InstallVolumeRoot,
                 Path.Combine(request.InstallVolumeRoot,
                     "Program Files", "Regime"));
-            return request.CloneOrdinal == 0
-                ? LocalModuleInstallRootPolicy.BuildBaseInstallDirectory(volume)
-                : LocalModuleInstallRootPolicy.BuildCloneInstallDirectory(
-                    volume,
-                    request.CloneOrdinal);
+            return LocalModuleInstallRootPolicy.ResolveInstallDirectory(
+                volume, request.CloneOrdinal, manifest == null ? null : manifest.InstallRoot);
         }
 
         private ProductExpectation ExpectedProduct(

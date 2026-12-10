@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
@@ -233,6 +233,7 @@ namespace EsmTspiot.Shared.Tests
             Run("Provisioner accepts full administrator without split UAC", ProvisionerAcceptsFullAdministratorWithoutSplitUac);
             Run("Provisioner can inspect the current administrative token", ProvisionerCanInspectCurrentAdministrativeToken);
             Run("Provisioner client creates a supported protected pipe", ProvisionerClientCreatesSupportedProtectedPipe);
+            Run("Provisioner connection stops on process exit and startup timeout", ProvisionerConnectionStopsOnExitAndTimeout);
             Run("Provisioner client explains premature helper exit", ProvisionerClientExplainsPrematureHelperExit);
             Run("MSI provisioner launch verifies helper before process start", MsiProvisionerLaunchVerifiesHelperBeforeProcessStart);
 #endif
@@ -243,7 +244,7 @@ namespace EsmTspiot.Shared.Tests
             Run("LM automatic setup stops after failed installation", LmAutomaticSetupStopsAfterFailedInstallation);
 #if !NETFRAMEWORK
             Run("Full automatic setup keeps LM initialization deferred", FullAutomaticSetupKeepsLmInitializationDeferred);
-            Run("Full automatic setup does not stop after LM failure", FullAutomaticSetupDoesNotStopAfterLmFailure);
+            Run("Full automatic setup stops after LM failure", FullAutomaticSetupStopsAfterLmFailure);
             Run("Full automatic setup ends after applying settings", FullAutomaticSetupEndsAfterApplyingSettings);
             Run("FMU preparation skips controller and ESM binding stages", FmuPreparationSkipsControllerAndBindingStages);
             Run("FMU preparation requires registration and local modules", FmuPreparationRequiresRegistrationAndLocalModules);
@@ -1706,6 +1707,8 @@ namespace EsmTspiot.Shared.Tests
                 LmGatewayDiscovery discovery = new LmGatewayDiscoveryWorkflow(api).DiscoverAsync(
                     "http://127.0.0.1:51077", null, CancellationToken.None).Result;
                 AssertTrue(discovery.IsSuccessful, "A failed detail must not lose the remaining inventory.");
+                AssertTrue(discovery.HasReadFailures, "A failed detail must mark the live read incomplete.");
+                AssertEqual(2, discovery.Instances.Count, "The manual list shares the original ESM snapshot.");
                 AssertEqual(1, discovery.Items.Count, "Failed detail must not become a binding/setup candidate.");
                 AssertEqual("00105700000002", discovery.Items[0].InstanceId, "Keep the valid instance eligible.");
                 AssertEqual(1, discovery.Issues.Count, "Keep one visible failed inventory instance.");
@@ -1734,6 +1737,7 @@ namespace EsmTspiot.Shared.Tests
                 "http://127.0.0.1:51077", null, CancellationToken.None).Result;
 
             AssertTrue(discovery.IsSuccessful, "Unregistered KKT must be a nonfatal issue.");
+            AssertFalse(discovery.HasReadFailures, "An unregistered KKT is a fresh observation.");
             AssertEqual(0, discovery.Items.Count, "Unregistered instance must not be eligible for LM binding.");
             AssertEqual(1, discovery.Issues.Count, "Expected an issue for incomplete registration data.");
             AssertContains(discovery.Issues[0].Message, "не зарегистрирован");
@@ -2498,6 +2502,16 @@ namespace EsmTspiot.Shared.Tests
             AssertTrue(LocalModuleServerKey.TryGetNumber("0000000012", out number) &&
                 number == 12, "server key number");
 
+            var sparse = new[] { LocalModuleServerKey.Format(2), LocalModuleServerKey.Format(3) };
+            var reduced = LocalModuleServerKey.CreatePlanInput(1, sparse);
+            AssertEqual(1, reduced.Count, "keep one server module");
+            AssertEqual(sparse[0], reduced[0].KktInn, "keep the first existing server module");
+            var unchanged = LocalModuleServerKey.CreatePlanInput(2, sparse);
+            AssertEqual(sparse[0], unchanged[0].KktInn, "keep server number 2");
+            AssertEqual(sparse[1], unchanged[1].KktInn, "keep server number 3");
+            AssertEqual(LocalModuleServerKey.Format(1),
+                LocalModuleServerKey.CreatePlanInput(3, sparse)[0].KktInn, "fill the free number");
+
             string systemVolume = Path.GetPathRoot(Environment.SystemDirectory);
             LocalModuleMsiPlan plan = LocalModuleMsiPlanner.Build(
                 LocalModuleServerKey.CreatePlanInput(3),
@@ -2884,7 +2898,7 @@ namespace EsmTspiot.Shared.Tests
                 SignerSubject =
                     SupportedLocalModulePackageIdentity.SignerSubject,
                 SignerThumbprint = new string('b', 40),
-                LicenseNoticeAccepted = true
+                InstallationConfirmed = true
             };
         }
 
@@ -5600,7 +5614,7 @@ namespace EsmTspiot.Shared.Tests
                 "\"NeWpAsSwOrD\":\"new-value\"," +
                 "\"token\":\"token-value\"," +
                 "\"secret\":\"secret-value\"," +
-                "\"authorization\":\"Bearer value\"," +
+                "\"authorization\":\"Bearer value\",\"bearer\":\"json-value\"," +
                 "\"apiKey\":\"key-value\"," +
                 "\"connectionString\":\"Server=local;Password=qwerty\"}";
 
@@ -5612,6 +5626,7 @@ namespace EsmTspiot.Shared.Tests
             AssertContains(masked, "\"token\":\"***\"");
             AssertContains(masked, "\"secret\":\"***\"");
             AssertContains(masked, "\"authorization\":\"***\"");
+            AssertContains(masked, "\"bearer\":\"***\"");
             AssertContains(masked, "\"apiKey\":\"***\"");
             AssertContains(masked, "\"connectionString\":\"***\"");
             AssertFalse(masked.Contains("alpha"), "Escaped password prefix must be masked.");
@@ -5679,6 +5694,7 @@ namespace EsmTspiot.Shared.Tests
                 "    login: admin\n" +
                 "    password: admin # local credential\n" +
                 "    newPassword: \"changed\"\n" +
+                "    bearer: yaml-value\n" +
                 "    token: |\n" +
                 "      first-line\n" +
                 "      second-line\n" +
@@ -5686,6 +5702,7 @@ namespace EsmTspiot.Shared.Tests
             string masked = SensitiveDataMasker.Mask(source);
             AssertContains(masked, "password: *** # local credential");
             AssertContains(masked, "newPassword: ***");
+            AssertContains(masked, "bearer: ***");
             AssertContains(masked, "token: ***");
             AssertFalse(masked.IndexOf("first-line", StringComparison.Ordinal) >= 0,
                 "YAML block secret body must be removed.");
@@ -6201,6 +6218,40 @@ namespace EsmTspiot.Shared.Tests
             AssertContains(failed, "3");
         }
 
+        private static void ProvisionerConnectionStopsOnExitAndTimeout()
+        {
+            using (var pipe = LmServiceProvisionerClient.CreateServer(Guid.NewGuid().ToString("N")))
+            using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 3")
+                { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                try
+                {
+                    LmServiceProvisionerClient.WaitForConnectionAsync(pipe, process, CancellationToken.None,
+                        5000).GetAwaiter().GetResult();
+                    throw new Exception("Expected helper exit before connection.");
+                }
+                catch (IOException ex)
+                {
+                    AssertContains(LmServiceProvisionerClient.CreatePrematureExitException(process, ex).Message, "code 3");
+                }
+            }
+            using (var pipe = LmServiceProvisionerClient.CreateServer(Guid.NewGuid().ToString("N")))
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                try
+                {
+                    LmServiceProvisionerClient.WaitForConnectionAsync(pipe, process, CancellationToken.None,
+                        40).GetAwaiter().GetResult();
+                    throw new Exception("Expected a startup timeout.");
+                }
+                catch (TimeoutException ex)
+                {
+                    AssertContains(ex.Message, "подключения");
+                }
+            }
+        }
+
         private static void FullAutomaticSetupKeepsLmInitializationDeferred()
         {
             LmAutomaticSetupCoordinator coordinator =
@@ -6236,16 +6287,17 @@ namespace EsmTspiot.Shared.Tests
                 "Initialization must be reported without being executed.");
         }
 
-        private static void FullAutomaticSetupDoesNotStopAfterLmFailure()
+        private static void FullAutomaticSetupStopsAfterLmFailure()
         {
             LmAutomaticSetupCoordinator coordinator =
                 new LmAutomaticSetupCoordinator();
             bool bindingCalled = false;
+            bool controllerCalled = false;
 
             LmAutomaticSetupResult result = coordinator.ExecuteFullAsync(
                 delegate { return Task.FromResult(true); },
                 delegate { return Task.FromResult(false); },
-                delegate { return Task.FromResult(true); },
+                delegate { controllerCalled = true; return Task.FromResult(true); },
                 delegate
                 {
                     bindingCalled = true;
@@ -6254,10 +6306,10 @@ namespace EsmTspiot.Shared.Tests
                 null,
                 CancellationToken.None).GetAwaiter().GetResult();
 
-            AssertTrue(bindingCalled,
-                "A missing or failed LM MSI must not cancel ESM controller binding.");
-            AssertTrue(result.ControllerEnsureSucceeded && result.EsmBindingSucceeded,
-                "Deferred LM installation must not discard completed KKT/controller work.");
+            AssertFalse(controllerCalled || bindingCalled,
+                "A failed LM prerequisite must stop controllers and ESM binding.");
+            AssertFalse(result.ControllerEnsureSucceeded || result.EsmBindingSucceeded || result.InitializationDeferred,
+                "Skipped stages must not be reported as completed or deferred initialization.");
             AssertFalse(result.Complete,
                 "A contour without its local modules must not be reported complete.");
             AssertTrue(result.LocalModuleDeferred,

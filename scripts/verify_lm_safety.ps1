@@ -155,6 +155,9 @@ function Test-AllowedSecretHit {
     $relative = Get-RelativeRepositoryPath $Hit.Path
     $text = $Hit.Text
 
+    if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayPage.Server.cs") {
+        return $text.Trim() -ceq 'CancellationToken windowCancellation = lifetime.Token;'
+    }
     if ($relative -eq "src/EsmTspiot.Shared/Logging/SensitiveDataMasker.cs") {
         return $text -match '"(password|newPassword|pass|token|secret|authorization|apiKey)"'
     }

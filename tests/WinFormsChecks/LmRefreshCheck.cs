@@ -298,6 +298,23 @@ public static class LmRefreshCheck
         var report = (KktSelectionReport)typeof(LmGatewayPage).GetField("_selectionReport", flags).GetValue(page);
         if (!report.SelectedDetails.Contains("00105700000002") || (string)grid.CurrentRow.Cells["KktSerial"].Value != "00105700000002")
             throw new Exception("Wizard diagnostics must select and report on the requested KKT in inventory.");
+        var selectedCell = grid.CurrentRow.Cells["KktInn"];
+        grid.CurrentCell = selectedCell;
+        string details = report.SelectedDetails;
+        string operation = page.AutomaticSetupStatus;
+        int infoReads = api.InfoCalls;
+        int writes = api.BindingCalls;
+        page.Visible = false;
+        foreach (int failures in new[] { 1, 0 })
+        {
+            api.DetailFailures = failures;
+            WaitForRefresh(page.RefreshLiveStatusAsync(CancellationToken.None));
+            bool stale = (bool)typeof(LmGatewayPage).GetField("_esmDataStale", flags).GetValue(page);
+            if (stale != (failures != 0) || grid.CurrentCell != selectedCell || report.SelectedDetails != details ||
+                page.AutomaticSetupStatus != operation || api.InfoCalls != infoReads || api.BindingCalls != writes)
+                throw new Exception("A live read must retain selection and diagnostics during failure and recovery, without polling readiness or writing.");
+        }
+        page.Visible = true;
         grid.CurrentCell = grid.Rows[0].Cells["KktSerial"];
         if (report.SelectedDetails != null)
             throw new Exception("Changing the inventory row must remove the previous KKT's detailed report.");
@@ -339,10 +356,10 @@ public static class LmRefreshCheck
                 new LmGatewayKkt { KktSerial = "D", KktInn = "7701234567" } },
             new Dictionary<string, LocalModuleMsiProvisioningItemResult> {
                 { "1234567894", new LocalModuleMsiProvisioningItemResult { Status = LmServiceProvisioningStatus.Succeeded } },
-                { "123456789012", new LocalModuleMsiProvisioningItemResult { Status = LmServiceProvisioningStatus.Failed } },
+                { "123456789012", new LocalModuleMsiProvisioningItemResult { Status = LmServiceProvisioningStatus.RequiresAttention, RebootRequired = true } },
                 { "7701234567", new LocalModuleMsiProvisioningItemResult { Status = LmServiceProvisioningStatus.Cancelled } } },
             new Dictionary<string, LmGatewayBindingStatus>() });
-        if (states["A"] != "ЛМ подготовлен; контроллеры пропущены" || states["B"] != "ЛМ не установлен" ||
+        if (states["A"] != "ЛМ подготовлен; контроллеры пропущены" || states["B"] != "Установлен, требуется перезагрузка" ||
             states["C"] != "Адрес готового ЛМ учтён; контроллеры пропущены" || states["D"] != "Установка ЛМ отложена" ||
             failed.Count != 1 || failed[0] != "B")
             throw new Exception("FMU-mode results must retain per-INN success, remote choices and operator deferrals despite another INN failure.");

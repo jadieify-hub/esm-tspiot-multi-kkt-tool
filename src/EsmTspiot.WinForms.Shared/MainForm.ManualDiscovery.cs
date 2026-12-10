@@ -300,6 +300,57 @@ namespace EsmTspiot.WinForms.Shared
                 : "Найдено ККТ: " + found.Count + ". Выберите строку и проверьте параметры перед настройкой.";
         }
 
+        private void ApplyWizardLiveDiscovery(LmGatewayDiscovery snapshot)
+        {
+            if (!_wizardBuilt || !snapshot.IsSuccessful || snapshot.HasReadFailures) return;
+            bool selectedWasRegistered = _manualRegistered.Contains(_manualSelectedSerial);
+            var items = new Dictionary<string, LmGatewayKkt>(StringComparer.Ordinal);
+            foreach (LmGatewayKkt kkt in snapshot.Items) items[kkt.KktSerial] = kkt;
+            var issues = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (LmGatewayDiscoveryIssue issue in snapshot.Issues) issues[issue.InstanceId] = issue.Message;
+
+            foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+            {
+                string serial = row.Tag as string;
+                TspiotFormInput input;
+                if (serial == null || !_manualInputs.TryGetValue(serial, out input)) continue;
+                LmGatewayKkt kkt;
+                items.TryGetValue(serial, out kkt);
+                BulkKktRegistrationResult block = ManualRegistrationBlock(serial);
+                if (block == null && kkt != null)
+                    block = BulkKktRegistrationResult.CheckIdentity(serial, input.FnSerial, input.KktInn,
+                        kkt.KktSerial, kkt.FnSerial, kkt.KktInn);
+                string status;
+                string detail = null;
+                if (block == null && kkt != null && kkt.RegistrationConfirmed)
+                {
+                    RememberWizardKkt(kkt);
+                    _manualRegistered.Add(serial);
+                    status = "Зарегистрирована";
+                }
+                else
+                {
+                    _wizardKnownKkts.Remove(serial);
+                    _manualRegistered.Remove(serial);
+                    if (block != null) status = block.Details;
+                    else if (issues.TryGetValue(serial, out detail) || kkt != null)
+                        status = "Регистрация не подтверждена";
+                    else status = "Не зарегистрирована";
+                }
+                var cell = row.Cells["Состояние"];
+                if (!Equals(cell.Value, status)) cell.Value = status;
+                cell.ToolTipText = detail ?? status;
+            }
+            if (WizardManual && !_busy && !_wizardLmEditing && _wizardResult.Text.Length == 0 &&
+                _manualSelectedSerial != null && selectedWasRegistered != _manualRegistered.Contains(_manualSelectedSerial))
+            {
+                if (_manualRegistered.Contains(_manualSelectedSerial))
+                    ShowWizardStage(3, "Регистрация выбранной ККТ подтверждена", "Для продолжения нажмите «Изменить настройки ЛМ».");
+                else ShowWizardStage(2, "Регистрация выбранной ККТ не подтверждена", "Проверьте состояние кассы в таблице.");
+            }
+            UpdateWizardActions();
+        }
+
         private void SaveSelectedManualInput()
         {
             TspiotFormInput input;
@@ -375,8 +426,6 @@ namespace EsmTspiot.WinForms.Shared
         private async Task<LmGatewayKkt> RegisterManualSelectionCoreAsync(CancellationToken cancellation)
         {
             RequireFreshEsmData();
-            _registrationSupportPending = _registrationProcessFinished = false;
-            bool registeredNow = false;
             SaveSelectedManualInput();
             TspiotFormInput input;
             if (_manualSelectedSerial == null || !_manualInputs.TryGetValue(_manualSelectedSerial, out input))
@@ -439,8 +488,6 @@ namespace EsmTspiot.WinForms.Shared
                 if (result.Status == BulkKktRegistrationStatus.InspectionFailed) BlockScannedKkt(result);
                 if (result.Status == BulkKktRegistrationStatus.UnknownWriteOutcome)
                     SetManualRowStatus(result.KktSerial, "Результат записи неизвестен");
-                registeredNow |= result.Status == BulkKktRegistrationStatus.Registered ||
-                    result.Status == BulkKktRegistrationStatus.RecoveredRegistration;
                 if (result.Status != BulkKktRegistrationStatus.Registered && result.Status != BulkKktRegistrationStatus.RecoveredRegistration &&
                     result.Status != BulkKktRegistrationStatus.AlreadyExists)
                     throw new InvalidOperationException(result.FormatLogLine());
@@ -461,7 +508,6 @@ namespace EsmTspiot.WinForms.Shared
                     RememberWizardKkt(kkt);
                     _portTextBox.ReadOnly = _softPortTextBox.ReadOnly = true;
                     SetManualRowStatus(kkt.KktSerial, "Зарегистрирована");
-                    _registrationSupportPending = registeredNow;
                     return kkt;
                 }
             throw new InvalidOperationException("ЕСМ не подтвердил регистрацию выбранной ККТ с ожидаемыми ИНН и ФН.");

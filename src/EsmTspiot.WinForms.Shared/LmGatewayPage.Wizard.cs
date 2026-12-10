@@ -66,6 +66,8 @@ namespace EsmTspiot.WinForms.Shared
         internal void InvalidateDestination()
         {
             DisposeOverviewLmEditor();
+            _lastInventoryRead = null;
+            _serviceFreshness.Text = string.Empty;
             _lastLmStates.Clear();
             _session.ReplaceDiscovery(null);
             _currentDiscovery = null;
@@ -140,16 +142,20 @@ namespace EsmTspiot.WinForms.Shared
         private void UpdateOverviewLmEditor()
         {
             if (_overviewActions == null) return;
-            if (_overviewEditTarget != null && !_running && !SameRegisteredKkt(_overviewEditTarget, SelectedKkt))
-                DisposeOverviewLmEditor();
+            bool sameTarget = _overviewEditTarget == null || SameRegisteredKkt(_overviewEditTarget, SelectedKkt);
             bool editing = _overviewLmEditor != null;
             _overviewActions.Visible = !editing;
             _showOverviewResult.Visible = !editing && _selectionReport.HasResult;
             _overviewEditorHost.Visible = editing;
-            _overviewEditorHost.Enabled = !_running && !_hostBusy && !_esmDataStale;
+            _overviewEditorHost.Enabled = !_running && !_hostBusy;
             if (!editing) return;
             _applyOverviewLm.Enabled = false;
-            if (!_overviewEditorHost.Enabled) return;
+            if (!_overviewEditorHost.Enabled || _esmDataStale) return;
+            if (!sameTarget)
+            {
+                _selectionActionHintLabel.Text = "Выбранная ККТ изменилась. Закройте редактор и выберите кассу заново.";
+                return;
+            }
             if (_overviewLmEditor.FmuApiMode != FmuApiMode)
                 _overviewLmEditor.FmuApiMode = FmuApiMode;
             IDictionary<string, string> endpoints;
@@ -164,7 +170,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             LmGatewayKkt expected = _overviewEditTarget;
             string destination = _overviewEditUrl;
-            if (_overviewLmEditor == null || expected == null || _running || _hostBusy || _esmDataStale) return;
+            if (_overviewLmEditor == null || !SameRegisteredKkt(expected, SelectedKkt) || _running || _hostBusy || _esmDataStale) return;
             IDictionary<string, string> endpoints;
             IDictionary<string, LmGatewayCredentials> credentials;
             string problem;
@@ -248,6 +254,7 @@ namespace EsmTspiot.WinForms.Shared
             if (string.Equals(state, "initialization", StringComparison.OrdinalIgnoreCase))
                 state = "Идёт инициализация";
             if (string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase)) state = "Ready";
+            state += " · проверено в " + DateTime.Now.ToString("HH:mm:ss");
             _lastLmStates[kkt.KktSerial] = new KeyValuePair<LmGatewayKkt, string>(kkt, state);
             foreach (DataGridViewRow row in _grid.Rows)
                 if (string.Equals(Convert.ToString(row.Cells["KktSerial"].Value), kkt.KktSerial, StringComparison.Ordinal))

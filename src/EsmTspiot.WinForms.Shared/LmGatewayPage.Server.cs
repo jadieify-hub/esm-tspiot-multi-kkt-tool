@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -34,11 +35,11 @@ namespace EsmTspiot.WinForms.Shared
                     MessageBoxIcon.Information);
                 return;
             }
-            using (Form dialog = BuildLocalModuleServerWindow(ReadServerLocalModules))
+            using (Form dialog = BuildLocalModuleServerWindow(ReadServerTable))
                 dialog.ShowDialog(owner);
         }
 
-        private Form BuildLocalModuleServerWindow(Func<IList<LocalModuleMsiInventoryItem>> readModules)
+        private Form BuildLocalModuleServerWindow(Func<CancellationToken, ListViewItem[]> readRows)
         {
             var dialog = new Form();
             dialog.Text = "Сервер ЛМ ЧЗ";
@@ -155,34 +156,73 @@ namespace EsmTspiot.WinForms.Shared
             Action showMsi = delegate
             {
                 msiLabel.Text = _localModuleInstallerSelection == null
-                    ? "MSI не выбран; он нужен только для установки."
+                    ? "Для установки и проверки служб выберите MSI ЛМ ЧЗ."
                     : _localModuleInstallerSelection.FileName +
                         " | версия " +
                         _localModuleInstallerSelection.ProductVersion;
             };
-            Action reloadTable = delegate
+            var timer = new System.Windows.Forms.Timer { Interval = 5000 };
+            var lifetime = new CancellationTokenSource();
+            CancellationToken windowCancellation = lifetime.Token;
+            DateTime? lastUpdated = null;
+            string lastOutcome = null;
+            string previousError = null;
+            count.Enabled = apply.Enabled = copy.Enabled = removeAll.Enabled = false;
+            status.Text = "Чтение списка ЛМ…";
+            Func<Task> reloadTable = async delegate
             {
-                IList<LocalModuleMsiInventoryItem> items =
-                    readModules();
-                FillServerTable(table, items);
-                if (!busy) count.Value = items.Count;
-                status.Text = items.Count == 0
-                    ? "ЛМ сервера не установлены."
-                    : "Установлено ЛМ сервера: " + items.Count.ToString(
-                        CultureInfo.InvariantCulture) + ".";
+                try
+                {
+                    ListViewItem[] rows = await Task.Run(() => readRows(windowCancellation), windowCancellation);
+                    if (windowCancellation.IsCancellationRequested || busy) return;
+                    UpdateServerTable(table, rows);
+                    if (!lastUpdated.HasValue) count.Value = Math.Min(rows.Length, count.Maximum);
+                    lastUpdated = DateTime.Now;
+                    previousError = null;
+                    count.Enabled = apply.Enabled = true;
+                    copy.Enabled = rows.Length > 0;
+                    removeAll.Enabled = rows.Any(row => LocalModuleServerKey.IsServerKey(row.Name));
+                    status.Text = (string.IsNullOrEmpty(lastOutcome) ? "" : lastOutcome + "\r\n") +
+                        (rows.Length == 0 ? "ЛМ сервера не найдены." : "ЛМ в списке: " + rows.Length + ".") +
+                        " Обновлено в " + lastUpdated.Value.ToString("HH:mm:ss") + ".";
+                }
+                catch (Exception ex)
+                {
+                    if (windowCancellation.IsCancellationRequested || busy) return;
+                    if (!(ex is System.IO.IOException) && !(ex is System.IO.InvalidDataException) &&
+                        !(ex is UnauthorizedAccessException) && !(ex is ArgumentException) &&
+                        !(ex is System.ComponentModel.Win32Exception) &&
+                        !(ex is System.Security.SecurityException)) throw;
+                    apply.Enabled = removeAll.Enabled = false;
+                    string error = "Не удалось обновить список ЛМ: " + SensitiveDataMasker.Mask(ex.Message);
+                    status.Text = (string.IsNullOrEmpty(lastOutcome) ? "" : lastOutcome + "\r\n") + error +
+                        (lastUpdated.HasValue ? " Данные на " + lastUpdated.Value.ToString("HH:mm:ss") + "." : "");
+                    if (previousError != error) Log(error + "\r\n");
+                    previousError = error;
+                }
+            };
+            Task activeRead = Task.FromResult(0);
+            Func<Task> requestRefresh = delegate
+            {
+                if (activeRead.IsCompleted && !busy && !windowCancellation.IsCancellationRequested) activeRead = reloadTable();
+                return activeRead;
             };
             Func<int, Task> run = async delegate(int target)
             {
+                if (busy) return;
                 busy = true;
+                string outcome = null;
+                count.Enabled = copy.Enabled = false;
                 apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
                     reload.Enabled = close.Enabled = false;
                 status.Text = "Выполняется; " + ElevationHint() + "...";
                 try
                 {
+                    await activeRead;
                     await RunOperationAsync(
-                        delegate(CancellationToken cancellation)
+                        async delegate(CancellationToken cancellation)
                         {
-                            return ApplyServerLocalModuleCountAsync(
+                            outcome = await ApplyServerLocalModuleCountAsync(
                                 dialog, target, cancellation);
                         },
                         "Сервер ЛМ ЧЗ: " + ElevationHint() + "...");
@@ -190,11 +230,13 @@ namespace EsmTspiot.WinForms.Shared
                 finally
                 {
                     busy = false;
-                    apply.Enabled = removeAll.Enabled = selectMsi.Enabled =
-                        reload.Enabled = close.Enabled = true;
+                    selectMsi.Enabled = reload.Enabled = close.Enabled = true;
+                    count.Enabled = true;
                     RefreshServiceInventory();
-                    reloadTable();
+                    count.Value = target;
+                    lastOutcome = outcome ?? _statusLabel.Text;
                 }
+                await requestRefresh();
             };
 
             selectMsi.Click += delegate
@@ -210,11 +252,10 @@ namespace EsmTspiot.WinForms.Shared
             {
                 await run(0);
             };
-            reload.Click += delegate { reloadTable(); };
+            reload.Click += async delegate { await requestRefresh(); };
             copy.Click += delegate
             {
-                string text = FormatServerAddresses(
-                    readModules());
+                string text = FormatServerAddresses(table.Items);
                 if (text.Length == 0)
                 {
                     status.Text = "Копировать нечего: ЛМ сервера не установлены.";
@@ -229,7 +270,15 @@ namespace EsmTspiot.WinForms.Shared
             };
 
             showMsi();
-            dialog.Load += delegate { reloadTable(); };
+            timer.Tick += async delegate { if (activeRead.IsCompleted) await requestRefresh(); };
+            dialog.Load += async delegate { timer.Start(); await requestRefresh(); };
+            dialog.FormClosed += delegate { lifetime.Cancel(); timer.Stop(); };
+            dialog.Disposed += delegate
+            {
+                if (!windowCancellation.IsCancellationRequested) lifetime.Cancel();
+                timer.Dispose();
+                lifetime.Dispose();
+            };
             return dialog;
         }
 
@@ -244,15 +293,18 @@ namespace EsmTspiot.WinForms.Shared
             return row;
         }
 
-        private async Task ApplyServerLocalModuleCountAsync(
+        private async Task<string> ApplyServerLocalModuleCountAsync(
             IWin32Window owner,
             int target,
             CancellationToken cancellation)
         {
             LocalModuleMsiOperatorInventorySnapshot inventory =
-                CreateLocalModuleInventoryReader().Read();
+                await Task.Run(() => CreateLocalModuleInventoryReader().Read(), cancellation);
             List<LocalModuleMsiInventoryItem> current =
                 SelectServerLocalModules(inventory);
+            IList<LmGatewayKkt> input = LocalModuleServerKey.CreatePlanInput(target,
+                current.Select(item => item.Inn));
+            var retained = new HashSet<string>(input.Select(kkt => kkt.KktInn), StringComparer.Ordinal);
             List<LocalModuleMsiInventoryItem> extra =
                 new List<LocalModuleMsiInventoryItem>();
             StringBuilder extraNames = new StringBuilder();
@@ -260,7 +312,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 int number;
                 LocalModuleServerKey.TryGetNumber(current[index].Inn, out number);
-                if (number <= target) continue;
+                if (retained.Contains(current[index].Inn)) continue;
                 extra.Add(current[index]);
                 if (extraNames.Length > 0) extraNames.Append(", ");
                 extraNames.Append("№").Append(number.ToString(
@@ -271,17 +323,17 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (MessageBox.Show(
                         owner,
-                        "Будут удалены ЛМ сервера " + extraNames +
-                            " вместе со службами, данными и правилом " +
-                            "брандмауэра. Кассы, настроенные на эти адреса, " +
-                            "потеряют ЛМ. Продолжить?",
+                        "Снять ЛМ сервера " + extraNames + "? Службы, данные и правила " +
+                            "созданных программой ЛМ будут удалены." +
+                            (extra.Any(item => item.PreExisting)
+                                ? " Предустановленный штатный ЛМ сохранится, его серверное назначение будет снято."
+                                : string.Empty),
                         "Сервер ЛМ ЧЗ",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 {
-                    Log("Удаление ЛМ сервера отменено оператором.\r\n");
-                    return;
+                    return "Удаление ЛМ отменено.";
                 }
                 LmServiceProvisioningBatchResult removed =
                     await WithHeartbeatAsync(
@@ -291,20 +343,10 @@ namespace EsmTspiot.WinForms.Shared
                                 LmServiceOperation.RemoveAllMsiLocalModules,
                                 CreateMsiRemovalItems(extra)),
                             cancellation)).ConfigureAwait(true);
-                for (int index = 0;
-                    index < removed.LocalModuleMsiItems.Count;
-                    index++)
-                    Log(DescribeServerResult(
-                        removed.LocalModuleMsiItems[index], "удаление") +
-                        "\r\n");
+                return ServerOperationSummary(removed, "удаление");
             }
 
-            // Уменьшение числа только снимает лишние; установка и
-            // восстановление — когда число не меньше текущего.
-            if (target == 0 || target < current.Count) return;
-            inventory = CreateLocalModuleInventoryReader().Read();
-            IList<LmGatewayKkt> input =
-                LocalModuleServerKey.CreatePlanInput(target);
+            if (target == 0) return "ЛМ сервера не найдены.";
             LocalModuleMsiPlan plan = BuildServerPlan(input, inventory, null);
             string volume = ResolveInstallVolume(plan, inventory);
             if (!string.IsNullOrEmpty(volume))
@@ -317,15 +359,14 @@ namespace EsmTspiot.WinForms.Shared
                 planText.Append("№").Append(number).Append(" · порт API ").Append(item.ApiPort)
                     .AppendLine(IsModuleAlreadyInstalled(item, inventory) ? " · проверить и запустить" : " · установить");
             }
-            planText.AppendLine().Append("Будет включён автозапуск. Подтвердите право использовать пакет ЛМ ЧЗ.");
+            planText.AppendLine().Append("Будет включён автозапуск.");
             bool installationApproved = RequiresLocalModuleInstallation(plan, inventory);
             bool installerConfirmed = installationApproved
                 ? ConfirmLocalModuleInstallerForInstallation(owner, planText.ToString())
                 : RequireLocalModuleInstaller(owner);
             if (!installerConfirmed)
             {
-                Log("Установка ЛМ сервера отложена оператором.\r\n");
-                return;
+                return "Установка ЛМ сервера отложена.";
             }
             cancellation.ThrowIfCancellationRequested();
             LmServiceProvisioningBatchResult result =
@@ -334,11 +375,24 @@ namespace EsmTspiot.WinForms.Shared
                     _localModuleMsiProvisioner.RunEnsureAsync(
                         CreateMsiEnsureRequest(plan, inventory, installationApproved),
                         cancellation)).ConfigureAwait(true);
-            for (int index = 0;
-                index < result.LocalModuleMsiItems.Count;
-                index++)
-                Log(DescribeServerResult(
-                    result.LocalModuleMsiItems[index], "установка") + "\r\n");
+            return ServerOperationSummary(result, "установка");
+        }
+
+        private string ServerOperationSummary(LmServiceProvisioningBatchResult result, string action)
+        {
+            var problems = new List<string>();
+            foreach (var item in result.LocalModuleMsiItems)
+            {
+                string line = DescribeServerResult(item, action);
+                Log(line + "\r\n");
+                if (item.Status != LmServiceProvisioningStatus.Succeeded &&
+                    item.Status != LmServiceProvisioningStatus.RemovedLocalArtifactsBindingRetained)
+                    problems.Add(line);
+            }
+            if (problems.Count == 0) return "Операция завершена.";
+            if (problems.Count == 1) return problems[0];
+            return "Требуют внимания: " + problems.Count + ". " + problems[0] +
+                " Остальные результаты — в журнале.";
         }
 
         private static LocalModuleMsiPlan BuildServerPlan(
@@ -391,57 +445,79 @@ namespace EsmTspiot.WinForms.Shared
             return result;
         }
 
-        private IList<LocalModuleMsiInventoryItem> ReadServerLocalModules()
+        private static List<LocalModuleMsiInventoryItem> GetServerDisplayModules(
+            LocalModuleMsiOperatorInventorySnapshot inventory)
         {
-            try
+            var items = SelectServerLocalModules(inventory);
+            var baseModule = inventory.BaseInventory;
+            if (baseModule != null && baseModule.IsInstalled &&
+                string.IsNullOrEmpty(baseModule.AssignedInn))
             {
-                return SelectServerLocalModules(
-                    CreateLocalModuleInventoryReader().Read());
+                // Эта строка нужна для просмотра. В операции удаления идут только записи учёта.
+                items.Insert(0, new LocalModuleMsiInventoryItem { ApiPort = baseModule.ApiPort });
             }
-            catch (Exception ex)
-            {
-                if (!(ex is System.IO.IOException) &&
-                    !(ex is UnauthorizedAccessException) &&
-                    !(ex is System.IO.InvalidDataException) &&
-                    !(ex is ArgumentException) &&
-                    !(ex is System.Security.SecurityException))
-                    throw;
-                Log("Учёт ЛМ сервера не прочитан: " +
-                    SensitiveDataMasker.Mask(ex.Message) + "\r\n");
-                return new List<LocalModuleMsiInventoryItem>();
-            }
+            return items;
         }
 
-        private static void FillServerTable(
-            ListView table,
-            IList<LocalModuleMsiInventoryItem> items)
+        private static ListViewItem[] ReadServerTable(CancellationToken cancellation)
         {
+            var items = GetServerDisplayModules(CreateLocalModuleInventoryReader().Read());
+            cancellation.ThrowIfCancellationRequested();
+            var rows = new ListViewItem[items.Count];
             string host = FirstLocalIPv4();
             ReadOnlyWindowsServiceReader services =
                 new ReadOnlyWindowsServiceReader();
-            table.BeginUpdate();
-            table.Items.Clear();
             for (int index = 0; index < items.Count; index++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 LocalModuleMsiInventoryItem item = items[index];
                 int number;
-                LocalModuleServerKey.TryGetNumber(item.Inn, out number);
+                bool numbered = LocalModuleServerKey.TryGetNumber(item.Inn, out number);
                 string apiService =
                     LocalModuleMsiIdentity.ApiServiceName(item.CloneOrdinal);
                 string databaseService =
                     LocalModuleMsiIdentity.DatabaseServiceName(item.CloneOrdinal);
                 ListViewItem row = new ListViewItem(
-                    number.ToString(CultureInfo.InvariantCulture));
+                    numbered ? number.ToString(CultureInfo.InvariantCulture) : "—");
                 row.SubItems.Add(apiService + ", " + databaseService);
                 row.SubItems.Add(item.ApiPort.ToString(
                     CultureInfo.InvariantCulture));
                 row.SubItems.Add(host + ":" + item.ApiPort.ToString(
                     CultureInfo.InvariantCulture));
-                row.SubItems.Add(DescribeServerServices(
-                    services, apiService, databaseService));
-                table.Items.Add(row);
+                row.SubItems.Add((numbered ? "" : "Штатный ЛМ · ") +
+                    DescribeServerServices(services, apiService, databaseService));
+                row.Name = numbered ? item.Inn : "base";
+                rows[index] = row;
             }
-            table.EndUpdate();
+            return rows;
+        }
+
+        private static void UpdateServerTable(ListView table, ListViewItem[] rows)
+        {
+            bool sameKeys = table.Items.Cast<ListViewItem>().Select(row => row.Name)
+                .SequenceEqual(rows.Select(row => row.Name));
+            if (sameKeys)
+            {
+                for (int i = 0; i < rows.Length; i++)
+                    for (int j = 0; j < rows[i].SubItems.Count; j++)
+                        if (table.Items[i].SubItems[j].Text != rows[i].SubItems[j].Text)
+                            table.Items[i].SubItems[j].Text = rows[i].SubItems[j].Text;
+                return;
+            }
+
+            var selected = new HashSet<string>(table.SelectedItems.Cast<ListViewItem>().Select(row => row.Name));
+            var top = table.TopItem;
+            int topIndex = top == null ? 0 : top.Index;
+            table.BeginUpdate();
+            try
+            {
+                table.Items.Clear();
+                table.Items.AddRange(rows);
+            }
+            finally { table.EndUpdate(); }
+            foreach (var row in rows) row.Selected = selected.Contains(row.Name);
+            if (rows.Length > 0 && top != null)
+                table.TopItem = table.Items[top.Name] ?? rows[Math.Min(topIndex, rows.Length - 1)];
         }
 
         private static string DescribeServerServices(
@@ -449,40 +525,20 @@ namespace EsmTspiot.WinForms.Shared
             string apiService,
             string databaseService)
         {
-            try
-            {
-                ReadOnlyWindowsService api = services.Query(apiService);
-                ReadOnlyWindowsService database = services.Query(databaseService);
-                if (api == null || database == null) return "службы не найдены";
-                return api.State == ServiceRunningState &&
-                    database.State == ServiceRunningState
-                    ? "службы работают"
-                    : "службы остановлены; запустит кнопка установки";
-            }
-            catch (System.ComponentModel.Win32Exception ex)
-            {
-                return "состояние не прочитано: " + ex.Message;
-            }
+            ReadOnlyWindowsService api = services.Query(apiService);
+            ReadOnlyWindowsService database = services.Query(databaseService);
+            if (api == null || database == null) return "службы не найдены";
+            return api.State == ServiceRunningState && database.State == ServiceRunningState
+                ? "службы работают"
+                : "службы остановлены; запустит кнопка установки";
         }
 
-        private static string FormatServerAddresses(
-            IList<LocalModuleMsiInventoryItem> items)
+        private static string FormatServerAddresses(ListView.ListViewItemCollection rows)
         {
-            string host = FirstLocalIPv4();
             StringBuilder text = new StringBuilder();
-            for (int index = 0; index < items.Count; index++)
-            {
-                int number;
-                LocalModuleServerKey.TryGetNumber(items[index].Inn, out number);
-                text.Append("ЛМ №")
-                    .Append(number.ToString(CultureInfo.InvariantCulture))
-                    .Append(": ")
-                    .Append(host)
-                    .Append(':')
-                    .Append(items[index].ApiPort.ToString(
-                        CultureInfo.InvariantCulture))
-                    .Append("\r\n");
-            }
+            foreach (ListViewItem row in rows)
+                text.Append(row.Name == "base" ? "Штатный ЛМ" : "ЛМ №" + row.Text)
+                    .Append(": ").AppendLine(row.SubItems[3].Text);
             return text.ToString();
         }
 

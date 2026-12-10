@@ -169,13 +169,40 @@ namespace EsmTspiot.Shared.Services
             return ChooseBaseInstallDirectory(volumeRoot, File.Exists);
         }
 
+        public static string ResolveInstallDirectory(
+            string volumeRoot, int cloneOrdinal, string recordedRoot)
+        {
+            if (cloneOrdinal == 0)
+                return ChooseBaseInstallDirectory(volumeRoot, File.Exists, recordedRoot);
+
+            string clone = BuildCloneInstallDirectory(volumeRoot, cloneOrdinal);
+            if (recordedRoot != null &&
+                !string.Equals(recordedRoot, clone, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(
+                    "Сохранённый каталог клона ЛМ не совпадает с планом.");
+            return clone;
+        }
+
         public static string ChooseBaseInstallDirectory(
             string volumeRoot,
             Func<string, bool> fileExists)
         {
+            return ChooseBaseInstallDirectory(volumeRoot, fileExists, null);
+        }
+
+        private static string ChooseBaseInstallDirectory(
+            string volumeRoot, Func<string, bool> fileExists, string recordedRoot)
+        {
             string root = Path.GetPathRoot(Path.GetFullPath(volumeRoot));
             string native = Path.Combine(root, "Program Files", "Regime");
             string x86 = Path.Combine(root, "Program Files (x86)", "Regime");
+            if (recordedRoot != null)
+            {
+                if (string.Equals(recordedRoot, native, StringComparison.OrdinalIgnoreCase)) return native;
+                if (string.Equals(recordedRoot, x86, StringComparison.OrdinalIgnoreCase)) return x86;
+                throw new InvalidDataException(
+                    "Сохранённый каталог базового ЛМ не совпадает с планом.");
+            }
             return !fileExists(Path.Combine(native, "bin", "nssm.exe")) &&
                 fileExists(Path.Combine(x86, "bin", "nssm.exe"))
                 ? x86

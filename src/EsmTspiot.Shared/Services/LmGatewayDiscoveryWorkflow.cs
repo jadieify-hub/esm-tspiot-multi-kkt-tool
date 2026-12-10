@@ -47,6 +47,7 @@ namespace EsmTspiot.Shared.Services
                 return discovery;
             }
 
+            discovery.Instances = instances;
             for (int index = 0; index < instances.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -62,6 +63,7 @@ namespace EsmTspiot.Shared.Services
                 discovery.EsmReachable = ApiResponse.HasHttpResponse(detailResponse);
                 if (detailResponse == null || !detailResponse.IsSuccess)
                 {
+                    discovery.HasReadFailures = true;
                     AddIssue(discovery, instance, "Не удалось получить данные экземпляра ККТ из ЕСМ. " +
                         (detailResponse == null ? string.Empty : SensitiveDataMasker.Mask(
                             string.IsNullOrWhiteSpace(detailResponse.DecodedMessage)
@@ -73,6 +75,7 @@ namespace EsmTspiot.Shared.Services
                 KktInstanceDetails details;
                 if (!InstanceDetailsParser.TryParse(detailResponse.ResponseBody, out details))
                 {
+                    discovery.HasReadFailures = true;
                     AddIssue(discovery, instance, "ЕСМ вернул некорректные данные экземпляра ККТ." +
                         TspiotErrorDecoder.DescribeResponseBody(detailResponse.ResponseBody));
                     continue;

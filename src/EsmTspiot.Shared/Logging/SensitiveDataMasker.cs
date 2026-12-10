@@ -16,6 +16,7 @@ namespace EsmTspiot.Shared.Logging
             "token",
             "secret",
             "authorization",
+            "bearer",
             "apiKey",
             "connectionString"
         };

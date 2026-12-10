@@ -69,19 +69,26 @@ namespace EsmTspiot.WinForms.Shared
             _savedControllerEndpoints.Clear();
             try
             {
-                foreach (DirectControllerProvisioningItemRequest item in new DirectControllerOperatorInventoryReader().ReadRemovalItems())
-                {
-                    _appliedLmTargets[item.KktSerial] = new LmGatewayTarget(
-                        LocalModuleTargetAddress.Describe(item.TargetLocalModuleAddress), item.TargetLocalModulePort);
-                    _savedControllerEndpoints[item.KktSerial] = LocalModuleTargetAddress.Key(
-                        LocalModuleTargetAddress.Local, DirectControllerIdentity.GrpcPortForOrdinal(item.Ordinal));
-                }
+                ApplyControllerInventory(new DirectControllerOperatorInventoryReader().ReadRemovalItems());
             }
             catch (Exception ex)
             {
                 if (!(ex is IOException) && !(ex is InvalidDataException) && !(ex is UnauthorizedAccessException) &&
                     !(ex is ArgumentException) && !(ex is System.Security.SecurityException)) throw;
                 Log("Учётные адреса контроллеров не прочитаны: " + SensitiveDataMasker.Mask(ex.Message) + "\r\n");
+            }
+        }
+
+        private void ApplyControllerInventory(IList<DirectControllerProvisioningItemRequest> controllers)
+        {
+            _appliedLmTargets.Clear();
+            _savedControllerEndpoints.Clear();
+            foreach (DirectControllerProvisioningItemRequest item in controllers)
+            {
+                _appliedLmTargets[item.KktSerial] = new LmGatewayTarget(
+                    LocalModuleTargetAddress.Describe(item.TargetLocalModuleAddress), item.TargetLocalModulePort);
+                _savedControllerEndpoints[item.KktSerial] = LocalModuleTargetAddress.Key(
+                    LocalModuleTargetAddress.Local, DirectControllerIdentity.GrpcPortForOrdinal(item.Ordinal));
             }
         }
 

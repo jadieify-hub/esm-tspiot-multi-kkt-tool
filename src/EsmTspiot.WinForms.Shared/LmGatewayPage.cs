@@ -72,6 +72,104 @@ namespace EsmTspiot.WinForms.Shared
 
         internal event Action<bool> EsmReachabilityChanged;
         internal event Action EsmInventoryLoaded;
+        internal event Action<LmGatewayDiscovery> LiveDiscoveryChanged;
+        private DateTime? _lastInventoryRead;
+        private DateTime? _lastServicesRead;
+        private DateTime? _lastLocalRead;
+        private readonly Label _serviceFreshness = new Label();
+
+        public async Task RefreshLiveStatusAsync(CancellationToken cancellation)
+        {
+            if (LiveReadInterrupted()) return;
+            string url = (_baseUrlProvider() ?? string.Empty).Trim();
+            ValidationResult validation = TspiotInputValidator.ValidateForCheck(new TspiotFormInput { BaseUrl = url });
+            if (!validation.IsValid) return;
+
+            LmGatewayDiscovery discovery = null;
+            try
+            {
+                discovery = await _discoveryWorkflow.DiscoverAsync(url, null, cancellation);
+            }
+            catch (Exception)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                // Transport failures leave the last accepted snapshot visible.
+            }
+            cancellation.ThrowIfCancellationRequested();
+            if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
+
+            bool serviceWindowOpen = _serviceOperationsWindow.Visible;
+            bool readLocal = Visible || serviceWindowOpen;
+            var local = readLocal ? await ReadLiveServicesAsync(serviceWindowOpen, cancellation) : null;
+            cancellation.ThrowIfCancellationRequested();
+            if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
+            if (local != null)
+            {
+                if (serviceWindowOpen) _directControllerStates = local.ControllerStates;
+                if (local.Services != null)
+                {
+                    _serviceInventory.Clear();
+                    _serviceInventory.AddRange(local.Services);
+                    _serviceInventoryWarning = string.Empty;
+                    _helperAvailable = local.HelperAvailable;
+                    _helperUnavailableReason = local.HelperReason;
+                    _lastServicesRead = DateTime.Now;
+                    UpdateOfficialControllerStatus();
+                }
+                if (local.Managed != null) _managedLocalModuleInventory = local.Managed;
+                _localModuleMsiInventory = local.Msi;
+                ApplyControllerInventory(local.Controllers);
+                _moduleServiceStates = local.ModuleStates;
+                _lastLocalRead = DateTime.Now;
+            }
+
+            bool fresh = discovery != null && discovery.IsSuccessful && !discovery.HasReadFailures;
+            if (fresh)
+            {
+                _session.ReplaceDiscovery(discovery);
+                _currentDiscovery = discovery;
+                foreach (var kkt in discovery.Items)
+                {
+                    LmGatewayDraft draft;
+                    if (!_serviceDrafts.TryGetValue(kkt.KktSerial, out draft) || draft.KktInn != kkt.KktInn)
+                    {
+                        MergeServiceDrafts(false);
+                        break;
+                    }
+                }
+                _hasLoaded = true;
+                _lastInventoryRead = DateTime.Now;
+            }
+            if (readLocal) _serviceInventoryStale = local == null;
+            if (serviceWindowOpen) _legacyInventoryStale = local == null || local.Services == null;
+            SetEsmDataStale(!fresh);
+            if (fresh || local != null) RenderRows(null, local == null ? _lastRemoteEndpoints : local.Remote);
+            else UpdateActionState();
+            UpdateServiceCapabilityStatus();
+            if (serviceWindowOpen) _serviceFreshness.Text = FreshnessText("Кассы ЕСМ", fresh, _lastInventoryRead) + "   " +
+                FreshnessText("Службы", !_legacyInventoryStale, _lastServicesRead);
+            if (EsmReachabilityChanged != null) EsmReachabilityChanged(discovery != null && discovery.EsmReachable);
+            if (fresh)
+            {
+                if (LiveDiscoveryChanged != null) LiveDiscoveryChanged(discovery);
+                if (EsmInventoryLoaded != null) EsmInventoryLoaded();
+            }
+            else if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
+        }
+
+        private bool LiveReadInterrupted()
+        {
+            if (_running || _hostBusy || IsDisposed || Disposing) return true;
+            Form owner = FindForm();
+            return (owner != null && !owner.Enabled) ||
+                (_serviceOperationsWindow.Visible && !_serviceOperationsWindow.Enabled);
+        }
+
+        private static string FreshnessText(string source, bool fresh, DateTime? lastRead)
+        {
+            return source + (fresh ? " · " : " · данные устарели · ") +
+                (lastRead.HasValue ? lastRead.Value.ToString("HH:mm:ss") : "ещё не получены");
+        }
         internal event Action EsmInventoryUnavailable;
         private bool _esmDataStale;
 
@@ -126,7 +224,7 @@ namespace EsmTspiot.WinForms.Shared
                 FillRows(null);
                 _statusLabel.Text = value
                     ? FmuControllerNotApplicable + " Установка FMU-API выполняется отдельно."
-                    : "Нажмите «Обновить», чтобы загрузить ККТ и их настройки.";
+                    : "Список ККТ обновляется автоматически.";
             }
         }
 
@@ -300,8 +398,14 @@ namespace EsmTspiot.WinForms.Shared
             // /api/v2/info вызывается отдельной кнопкой диагностики.
             FillRows(null);
             _hasLoaded = true;
-            SetEsmDataStale(false);
-            if (EsmInventoryLoaded != null) EsmInventoryLoaded();
+            SetEsmDataStale(discovery.HasReadFailures);
+            if (!discovery.HasReadFailures)
+            {
+                _lastInventoryRead = DateTime.Now;
+                if (LiveDiscoveryChanged != null) LiveDiscoveryChanged(discovery);
+                if (EsmInventoryLoaded != null) EsmInventoryLoaded();
+            }
+            else if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
             int instanceCount = discovery.Items.Count + discovery.Issues.Count;
             _statusLabel.Text = instanceCount == 0
                 ? "Экземпляры ККТ в ЕСМ не найдены."
@@ -348,7 +452,14 @@ namespace EsmTspiot.WinForms.Shared
             return baseUrl;
         }
 
+        private SortedDictionary<string, string> _lastRemoteEndpoints = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
         private void FillRows(string selectedSerial)
+        {
+            RenderRows(selectedSerial, null);
+        }
+
+        private void RenderRows(string selectedSerial, SortedDictionary<string, string> liveRemote)
         {
             if (_loadingGrid || IsDisposed || Disposing)
             {
@@ -366,10 +477,15 @@ namespace EsmTspiot.WinForms.Shared
                 if (issue != null) selectedSerial = issue.InstanceId;
             }
 
+            string selectedColumn = _grid.CurrentCell == null ? "KktSerial" : _grid.CurrentCell.OwningColumn.Name;
+            if (_grid.CurrentRow != null && string.IsNullOrEmpty(selectedSerial))
+                selectedSerial = Convert.ToString(_grid.CurrentRow.Cells["KktSerial"].Value);
+            int top = _grid.FirstDisplayedScrollingRowIndex;
+            int left = _grid.HorizontalScrollingOffset;
+            int nextRow = 0;
             _loadingGrid = true;
             try
             {
-                _grid.Rows.Clear();
                 ManagedLocalModulePlan displayPlan = BuildCurrentManagedPlan();
                 IList<LmServiceInventoryItem> removalInventory =
                     GetRemovableManagedItems(
@@ -378,7 +494,8 @@ namespace EsmTspiot.WinForms.Shared
                 HashSet<string> registeredSerials = new HashSet<string>(
                     StringComparer.Ordinal);
                 SortedDictionary<string, string> remoteLms =
-                    ReadRemoteLocalModules();
+                    liveRemote ?? ReadRemoteLocalModules();
+                _lastRemoteEndpoints = remoteLms;
                 int rowToSelect = -1;
                 for (int index = 0; index < _session.Rows.Count; index++)
                 {
@@ -403,8 +520,9 @@ namespace EsmTspiot.WinForms.Shared
                         displayPlan,
                         item.Kkt,
                         index + 1);
-                    int rowIndex = _grid.Rows.Add();
-                    DataGridViewRow targetRow = _grid.Rows[rowIndex];
+                    DataGridViewRow targetRow = GetDisplayRow(nextRow++, item.Kkt.KktSerial, true, false);
+                    int rowIndex = targetRow.Index;
+                    targetRow.Cells["EsmLinkState"].Style.ForeColor = Color.Empty;
                     targetRow.Cells["KktOrdinal"].Value = ordinal.ToString();
                     targetRow.Cells["KktSerial"].Value = item.Kkt.KktSerial;
                     targetRow.Cells["KktInn"].Value = item.Kkt.KktInn;
@@ -480,7 +598,7 @@ namespace EsmTspiot.WinForms.Shared
                         if (instance == null) continue;
                         registeredSerials.Add(issue.InstanceId);
                         string failure = "Регистрация не подтверждена. " + issue.Message;
-                        DataGridViewRow row = _grid.Rows[_grid.Rows.Add()];
+                        DataGridViewRow row = GetDisplayRow(nextRow++, issue.InstanceId, false, true);
                         row.Cells["KktOrdinal"].Value = "—";
                         row.Cells["KktSerial"].Value = issue.InstanceId;
                         row.Cells["KktSoftwarePort"].Value = instance.SoftPort;
@@ -520,8 +638,8 @@ namespace EsmTspiot.WinForms.Shared
                             ? managedLm.SoftwarePort.ToString(
                                 CultureInfo.InvariantCulture)
                             : string.Empty;
-                    int orphanRowIndex = _grid.Rows.Add();
-                    var orphan = _grid.Rows[orphanRowIndex];
+                    var orphan = GetDisplayRow(nextRow++, inventory.KktSerial, false, false);
+                    int orphanRowIndex = orphan.Index;
                     orphan.Cells["KktOrdinal"].Value = ordinal;
                     orphan.Cells["KktSerial"].Value = inventory.KktSerial;
                     orphan.Cells["KktInn"].Value = inn;
@@ -547,16 +665,20 @@ namespace EsmTspiot.WinForms.Shared
                     }
                 }
 
+                while (_grid.Rows.Count > nextRow) _grid.Rows.RemoveAt(_grid.Rows.Count - 1);
                 if (rowToSelect >= 0)
                 {
                     _grid.Rows[rowToSelect].Selected = true;
-                    _grid.CurrentCell = _grid.Rows[rowToSelect].Cells["KktSerial"];
+                    _grid.CurrentCell = _grid.Rows[rowToSelect].Cells[selectedColumn];
                 }
                 else if (_grid.Rows.Count > 0)
                 {
                     _grid.Rows[0].Selected = true;
                     _grid.CurrentCell = _grid.Rows[0].Cells["KktSerial"];
                 }
+                if (top >= 0 && _grid.Rows.Count > 0 && _grid.Visible)
+                    _grid.FirstDisplayedScrollingRowIndex = Math.Min(top, _grid.Rows.Count - 1);
+                if (left > 0 && _grid.Visible) _grid.HorizontalScrollingOffset = left;
             }
             finally
             {
@@ -564,6 +686,22 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             UpdateActionState();
+        }
+
+        private DataGridViewRow GetDisplayRow(int index, string serial, bool registered, bool issue)
+        {
+            if (index < _grid.Rows.Count)
+            {
+                DataGridViewRow previous = _grid.Rows[index];
+                var context = previous.Tag as LmGatewayGridRow;
+                if (Convert.ToString(previous.Cells["KktSerial"].Value) == serial &&
+                    registered == (context != null && context.SessionRow != null) &&
+                    issue == (previous.Tag is LmGatewayDiscoveryIssue))
+                    return previous;
+                // The rest of the table can move when a KKT is added, removed or changes kind.
+                while (_grid.Rows.Count > index) _grid.Rows.RemoveAt(_grid.Rows.Count - 1);
+            }
+            return _grid.Rows[_grid.Rows.Add()];
         }
 
         private LmGatewayBindingSessionRow GetSelectedSessionRow()
@@ -644,6 +782,8 @@ namespace EsmTspiot.WinForms.Shared
             UpdateSelectionSummary();
             _showOverviewResult.Enabled = idle && _selectionReport.HasResult;
             UpdateOverviewLmEditor();
+            if (idle && _serviceInventoryStale)
+                _selectionActionHintLabel.Text = FreshnessText("Локальные службы", false, _lastLocalRead);
             _cancelButton.Visible = _running;
             _cancelButton.Enabled = _running && _cancellation != null && !_cancellation.IsCancellationRequested;
             _serviceCancelButton.Visible = _running;

@@ -118,6 +118,7 @@ namespace EsmTspiot.Shared.Services
             cancellation.ThrowIfCancellationRequested();
             result.LocalModuleEnsureSucceeded =
                 await ensureLocalModules(cancellation);
+            if (!result.LocalModuleEnsureSucceeded) return result;
 
             if (fmuApiMode)
             {

@@ -53,10 +53,23 @@ namespace EsmTspiot.Shared.Services
         /// </summary>
         public static IList<LmGatewayKkt> CreatePlanInput(int count)
         {
+            return CreatePlanInput(count, new string[0]);
+        }
+
+        public static IList<LmGatewayKkt> CreatePlanInput(int count, IEnumerable<string> existingKeys)
+        {
             if (count < 0 || count > MaximumCount)
                 throw new ArgumentOutOfRangeException("count");
             List<LmGatewayKkt> result = new List<LmGatewayKkt>();
-            for (int number = 1; number <= count; number++)
+            var numbers = new SortedSet<int>();
+            foreach (string key in existingKeys)
+            {
+                int existing;
+                if (TryGetNumber(key, out existing)) numbers.Add(existing);
+            }
+            while (numbers.Count > count) numbers.Remove(numbers.Max);
+            for (int candidate = 1; numbers.Count < count; candidate++) numbers.Add(candidate);
+            foreach (int number in numbers)
                 result.Add(new LmGatewayKkt
                 {
                     KktInn = Format(number),

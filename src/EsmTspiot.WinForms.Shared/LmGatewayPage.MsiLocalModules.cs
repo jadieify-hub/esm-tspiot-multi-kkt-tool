@@ -54,7 +54,13 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayBindingStatus binding;
                 if (modules.TryGetValue(kkt.KktInn, out module) && module.Status != LmServiceProvisioningStatus.Succeeded)
                 {
-                    state = module.Status == LmServiceProvisioningStatus.Cancelled ? "Установка ЛМ отложена" : "ЛМ не установлен";
+                    if (module.Status == LmServiceProvisioningStatus.Cancelled)
+                        state = "Установка ЛМ отложена";
+                    else if (module.RebootRequired)
+                        state = "Установлен, требуется перезагрузка";
+                    else
+                        state = string.IsNullOrWhiteSpace(module.Message)
+                            ? "Установка ЛМ не подтверждена" : SensitiveDataMasker.Mask(module.Message);
                     failed = module.Status != LmServiceProvisioningStatus.Cancelled;
                 }
                 else if (FmuApiMode)
@@ -124,7 +130,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             return (_localModuleMsiInventory != null &&
                     _localModuleMsiInventory.Items.Count > 0) ||
-                HasDirectControllersForRemoval();
+                _appliedLmTargets.Count > 0;
         }
 
         private async Task ConfirmAndRemoveEverythingAsync()
@@ -719,7 +725,6 @@ namespace EsmTspiot.WinForms.Shared
                 : configureControllers
                     ? "При настройке контроллеров перечисленные экземпляры ЕСМ могут кратковременно перезапуститься."
                     : "Область шага: локальные ЛМ ЧЗ по перечисленным ИНН.");
-            lines.Append("Подтвердите право использовать пакет ЛМ ЧЗ и запустить настройку.");
             return lines.ToString();
         }
 
@@ -753,6 +758,7 @@ namespace EsmTspiot.WinForms.Shared
                     LmServiceProvisioningStatus.Succeeded;
                 if (ready) succeeded++; else failed++;
             }
+            cancellation.ThrowIfCancellationRequested();
             return failed == 0 && succeeded == plan.Assignments.Count;
         }
 

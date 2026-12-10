@@ -18,6 +18,7 @@ namespace EsmTspiot.WinForms.Shared
         private readonly TextBox _connectionUrlDraft = new TextBox { Name = "connection-url" };
         private readonly TextBox _connectionPortDraft = new TextBox { Name = "connection-dkkt-port" };
         private readonly Label _connectionResult = new Label { Name = "connection-result" };
+        private readonly Label _connectionLiveStatus = new Label { AutoSize = true, Dock = DockStyle.Top, Text = "ЕСМ: не проверено" };
         private bool _esmDataStale;
 
         private Control BuildWorkspaceNavigation()
@@ -93,8 +94,11 @@ namespace EsmTspiot.WinForms.Shared
             _connectionResult.Dock = DockStyle.Fill;
             _connectionResult.Height = Font.Height * 2 + 5;
             _connectionResult.ForeColor = OperatorTheme.Muted;
-            root.Controls.Add(_connectionResult, 0, 3);
-            root.SetColumnSpan(_connectionResult, 2);
+            var statusPanel = new Panel { Dock = DockStyle.Fill };
+            statusPanel.Controls.Add(_connectionResult);
+            statusPanel.Controls.Add(_connectionLiveStatus);
+            root.Controls.Add(statusPanel, 0, 3);
+            root.SetColumnSpan(statusPanel, 2);
             var close = new AntdUI.Button { Text = "Закрыть" };
             OperatorTheme.Button(close, false);
             close.Click += delegate { dialog.Close(); };
@@ -119,8 +123,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 _connectionUrlDraft.Text = _baseUrlTextBox.Text;
                 _connectionPortDraft.Text = _dkktPortTextBox.Text;
-                _connectionResult.Text = _esmDataStale
-                    ? "Последний список ККТ требует обновления." : _connectionStatusLabel.Text;
+                _connectionResult.Text = string.Empty;
                 _connectionDialog.Show(this);
             }
         }
@@ -175,20 +178,11 @@ namespace EsmTspiot.WinForms.Shared
 
         private void SetEsmDataStale(bool stale)
         {
-            bool restored = _esmDataStale && !stale;
+            bool changed = _esmDataStale != stale;
             _esmDataStale = stale;
             _lmGatewayPage.SetEsmDataStale(stale);
-            if (stale)
-            {
-                _connectionStatusLabel.Text = "ЕСМ: нужно обновить";
-                _connectionStatusLabel.ForeColor = OperatorTheme.Warning;
-            }
-            else if (restored)
-            {
-                _wizardMessage.Text = "Данные ЕСМ обновлены.";
-                _wizardMessage.ForeColor = OperatorTheme.Ink;
-                _automaticToolTip.SetToolTip(_wizardMessage, _wizardMessage.Text);
-            }
+            if (stale) UpdateConnectionStatus(_lastEsmReachable);
+            if (!changed) return;
             UpdateWizardActions();
             UpdateDeleteButtonState();
         }

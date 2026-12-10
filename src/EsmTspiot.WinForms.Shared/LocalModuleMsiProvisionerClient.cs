@@ -42,7 +42,7 @@ namespace EsmTspiot.WinForms.Shared
                 try
                 {
                     await LmServiceProvisionerClient.WaitForConnectionAsync(
-                        pipe, cancellation);
+                        pipe, helper, cancellation);
                     _launcher.AuthenticateConnectedHelper(
                         pipe.SafePipeHandle, helper.Id);
                     object gate = new object();
@@ -73,15 +73,16 @@ namespace EsmTspiot.WinForms.Shared
                             index);
                     }
 
+                    bool stopped = cancellation.IsCancellationRequested;
                     LmServiceProvisionerClient.WriteMessage(
                         pipe,
                         CreateMessage(request, ++sequence,
-                            cancellation.IsCancellationRequested
+                            stopped
                                 ? ManagedProvisioningSessionKind
                                     .CancelAfterCurrentItem
                                 : ManagedProvisioningSessionKind.Finish,
                             -1,
-                            cancellation.IsCancellationRequested
+                            stopped
                                 ? LmServiceProvisioningStatus.Cancelled
                                 : LmServiceProvisioningStatus.Pending),
                         gate);
@@ -92,8 +93,6 @@ namespace EsmTspiot.WinForms.Shared
                                 LmServiceProvisioningBatchResult>(pipe);
                         });
                     ValidateResult(request, result);
-                    if (cancellation.IsCancellationRequested)
-                        throw new OperationCanceledException(cancellation);
                     return result;
                 }
                 catch (IOException exception)

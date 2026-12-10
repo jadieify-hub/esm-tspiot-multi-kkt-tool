@@ -138,6 +138,7 @@ public static class WizardFlowCheck
             tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
             if (!Find<Button>(form, "wizard-apply").Visible || !Find<Button>(form, "wizard-apply").Enabled)
                 throw new Exception("Returning from another tab must preserve the pending editor and its Apply action.");
+            CheckLiveWizardRefresh(form, grid, host);
             transport.MismatchedIdentity = true;
             int attempts = transport.MutationAttempts;
             bool rejected = false;
@@ -186,7 +187,40 @@ public static class WizardFlowCheck
         CheckAutomaticRegistration();
     }
 
-    private static void CheckRegistrationSupport(Form form, bool lmFailed = false)
+    private static void CheckLiveWizardRefresh(Form form, DataGridView grid, TextBox host)
+    {
+        var snapshot = new LmGatewayDiscovery();
+        foreach (var kkt in ((IDictionary<string, LmGatewayKkt>)Field(form, "_wizardKnownKkts")).Values)
+            snapshot.Items.Add(kkt);
+        DataGridViewRow row = grid.CurrentRow;
+        int first = grid.FirstDisplayedScrollingRowIndex;
+        var result = (TextBox)Field(form, "_wizardResult");
+        result.Text = "Результат предыдущей операции";
+        var apply = Find<Button>(form, "wizard-apply");
+        var message = (Label)Field(form, "_wizardMessage");
+        var notice = (Label)Field(form, "_wizardLiveNotice");
+        string instruction = message.Text;
+        var lastRead = new DateTime(2026, 12, 10, 11, 22, 33);
+        typeof(MainForm).GetField("_lastEsmInventoryTime", Private).SetValue(form, lastRead);
+        Invoke(form, "SetEsmDataStale", true);
+        if (apply.Enabled || !notice.Visible || !notice.Text.Contains("11:22:33"))
+            throw new Exception("Stale data must block Apply and show the last successful read time.");
+        Invoke(form, "SetEsmDataStale", false);
+        if (!apply.Enabled || notice.Visible || message.Text != instruction)
+            throw new Exception("Recovery must restore Apply and the original wizard instructions.");
+        Invoke(form, "ApplyWizardLiveDiscovery", new LmGatewayDiscovery());
+        if (apply.Enabled || (string)row.Cells["Состояние"].Value != "Не зарегистрирована")
+            throw new Exception("Losing registration must update the wizard row and disable the pending write.");
+        Invoke(form, "ApplyWizardLiveDiscovery", snapshot);
+        if (!apply.Enabled || (string)row.Cells["Состояние"].Value != "Зарегистрирована" ||
+            grid.CurrentRow != row || grid.FirstDisplayedScrollingRowIndex != first ||
+            host != Find<TextBox>(form, "lm-host-1234567894") || host.Text != "lm-server" ||
+            result.Text != "Результат предыдущей операции")
+            throw new Exception("A recovered registration must restore Apply and preserve the selection, draft, scroll and result.");
+        result.Clear();
+    }
+
+    private static void CheckRegistrationSupport(Form form)
     {
         int shown = 0;
         using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
@@ -197,19 +231,8 @@ public static class WizardFlowCheck
                     { shown++; window.Close(); }
             };
             timer.Start();
-            if (lmFailed)
-            {
-                Func<Task> failedSetup = delegate {
-                    Invoke(form, "FinishRegistrationProcess");
-                    if (shown != 0) throw new Exception("Support must wait until the operation releases the UI.");
-                    throw new InvalidOperationException("Test LM setup failure");
-                };
-                Await((Task)Invoke(form, "RunButtonActionAsync", failedSetup));
-            }
-            else Invoke(form, "DeferWizardLm");
-            if (shown != 1) throw new Exception("Successful registration must offer support when LM is deferred.");
             Invoke(form, "DeferWizardLm");
-            if (shown != 1) throw new Exception("The same registration must not offer support twice.");
+            if (shown != 0) throw new Exception("Deferring LM setup must leave the wizard available without a support dialog.");
         }
     }
 
@@ -319,7 +342,7 @@ public static class WizardFlowCheck
                 Capture(form, "layout-" + size.Width + "x" + size.Height + ".png");
             }
             var registered = new List<LmGatewayKkt>(pending);
-            CheckRegistrationSupport(form, true);
+            CheckRegistrationSupport(form);
             foreach (var kkt in registered)
             {
                 Invoke(form, "ShowWizardForRegisteredKkt", kkt);

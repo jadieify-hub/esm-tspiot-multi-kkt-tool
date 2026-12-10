@@ -162,9 +162,16 @@ namespace EsmTspiot.WinForms.Shared
                 if (stream.Length <= 0 || stream.Length > 65536)
                     throw new InvalidDataException(
                         "Запись инвентаря MSI ЛМ имеет неверный размер.");
-                item = (LocalModuleMsiInventoryItem)
-                    new DataContractJsonSerializer(
+                try
+                {
+                    item = (LocalModuleMsiInventoryItem)new DataContractJsonSerializer(
                         typeof(LocalModuleMsiInventoryItem)).ReadObject(stream);
+                }
+                catch (System.Runtime.Serialization.SerializationException ex)
+                {
+                    throw new InvalidDataException("Повреждена запись учёта ЛМ: " +
+                        Path.GetFileName(path), ex);
+                }
             }
             Validate(item);
             return item;

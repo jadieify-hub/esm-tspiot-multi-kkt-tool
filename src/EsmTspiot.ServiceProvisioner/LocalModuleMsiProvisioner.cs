@@ -102,7 +102,8 @@ namespace EsmTspiot.ServiceProvisioner
             {
                 LocalModuleMsiObservedState observed =
                     RequireUnconflicted(request, manifest, context);
-                bool installProduct = manifest == null && !observed.ProductPresent;
+                if (manifest != null) RequireManifestMatches(request, manifest);
+                bool installProduct = !observed.ProductPresent;
                 if (installProduct && (!context.InstallationApproved || request.InstallIfMissing == false))
                     throw new InvalidDataException(
                         "ЛМ ЧЗ не установлен. Повторите настройку и подтвердите установку MSI.");
@@ -128,44 +129,35 @@ namespace EsmTspiot.ServiceProvisioner
                         null, true);
                     context.Manifests.Write(manifest);
                     manifest = context.Manifests.Read(request.Inn);
-                    if (installProduct)
-                    {
-                        context.WriteStage(request, ownershipNonce,
-                            LocalModuleMsiLifecycleStage.Installing,
-                            null, true);
-                        if (context.Platform.Install(request, manifest))
-                        {
-                            // Установщик поставил продукт и попросил
-                            // перезагрузку: часть файлов появится только
-                            // после неё, поэтому запускать и проверять
-                            // службы сейчас бессмысленно. Снимать при этом
-                            // установленный ЛМ нельзя — до перезагрузки шаг
-                            // просто не завершён.
-                            //
-                            // Стадия Installing записана с командой на откат:
-                            // следующий вызов исполнил бы её и снёс только
-                            // что поставленный продукт. Состояние продолжения
-                            // пишется без этой команды.
-                            context.WriteStage(request, ownershipNonce,
-                                LocalModuleMsiLifecycleStage.RebootPending,
-                                null, false);
-                            return Result(request,
-                                LmServiceProvisioningStatus.RequiresAttention,
-                                "Локальный модуль установлен, но установщик " +
-                                "Windows требует перезагрузки: часть файлов " +
-                                "заменится при следующей загрузке. " +
-                                "Перезагрузите кассу и повторите шаг — " +
-                                "установка сохранена.",
-                                manifest.ManifestSha256);
-                        }
-                    }
-                    observed = RequireUnconflicted(
-                        request, manifest, context);
                 }
-                else
+                if (installProduct)
                 {
-                    RequireManifestMatches(request, manifest);
+                    // При восстановлении сохраняем прежний манифест и данные:
+                    // откат новой операции не должен удалять старую установку.
+                    context.WriteStage(request, ownershipNonce,
+                        LocalModuleMsiLifecycleStage.Installing,
+                        null, createdThisOperation);
+                    if (context.Platform.Install(request, manifest))
+                    {
+                        // После запроса перезагрузки сохраняем установленный
+                        // продукт; следующая попытка не должна его откатывать.
+                        context.WriteStage(request, ownershipNonce,
+                            LocalModuleMsiLifecycleStage.RebootPending,
+                            null, false);
+                        var result = Result(request,
+                            LmServiceProvisioningStatus.RequiresAttention,
+                            "Локальный модуль установлен, но установщик " +
+                            "Windows требует перезагрузки: часть файлов " +
+                            "заменится при следующей загрузке. " +
+                            "Перезагрузите кассу и повторите шаг — " +
+                            "установка сохранена.",
+                            manifest.ManifestSha256);
+                        result.RebootRequired = true;
+                        return result;
+                    }
                 }
+                if (createdThisOperation || installProduct)
+                    observed = RequireUnconflicted(request, manifest, context);
 
                 if (observed.IsExactReady)
                 {
@@ -387,13 +379,11 @@ namespace EsmTspiot.ServiceProvisioner
                     StringComparison.Ordinal) ||
                 manifest.CloneOrdinal != request.CloneOrdinal ||
                 manifest.ApiPort != request.ApiPort ||
-                manifest.DatabasePort != request.DatabasePort ||
-                !string.Equals(
-                    manifest.InstallRoot,
-                    ExpectedInstallRoot(request),
-                    StringComparison.OrdinalIgnoreCase))
+                manifest.DatabasePort != request.DatabasePort)
                 throw new InvalidDataException(
                     "Сохранённое назначение локального модуля не совпадает с планом.");
+            LocalModuleInstallRootPolicy.ResolveInstallDirectory(
+                request.InstallVolumeRoot, request.CloneOrdinal, manifest.InstallRoot);
             if (!string.IsNullOrEmpty(manifest.FirewallRuleName))
             {
                 LocalModuleFirewallRule expected =
@@ -504,15 +494,5 @@ namespace EsmTspiot.ServiceProvisioner
             return string.Join(" -> ", details.ToArray());
         }
 
-        private static string ExpectedInstallRoot(
-            LocalModuleMsiProvisioningItemRequest request)
-        {
-            return request.CloneOrdinal == 0
-                ? LocalModuleInstallRootPolicy.BuildBaseInstallDirectory(
-                    request.InstallVolumeRoot)
-                : LocalModuleInstallRootPolicy.BuildCloneInstallDirectory(
-                    request.InstallVolumeRoot,
-                    request.CloneOrdinal);
-        }
     }
 }

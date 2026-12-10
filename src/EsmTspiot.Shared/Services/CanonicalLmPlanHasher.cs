@@ -10,8 +10,6 @@ namespace EsmTspiot.Shared.Services
     {
         public const string RemovalWarning =
             "ESM binding can continue to reference the removed local controller.";
-        public const string LocalModuleLicenseNotice =
-            "The operator confirms use of the selected official local-module package for the listed INN groups.";
 
         public static string Compute(LmServiceProvisioningBatchRequest request)
         {
@@ -85,8 +83,6 @@ namespace EsmTspiot.Shared.Services
                     AppendLocalModuleInstaller(
                         canonical,
                         request.LocalModuleInstallerSelection);
-                    Append(canonical, "license-notice",
-                        LocalModuleLicenseNotice);
                 }
                 int count = request.LocalModuleMsiItems == null
                     ? 0
@@ -200,8 +196,8 @@ namespace EsmTspiot.Shared.Services
             Append(canonical, "lm-upgrade-code", selection == null ? null : selection.UpgradeCode);
             Append(canonical, "lm-signer-subject", selection == null ? null : selection.SignerSubject);
             Append(canonical, "lm-signer-thumbprint", selection == null ? null : selection.SignerThumbprint);
-            Append(canonical, "lm-license-accepted",
-                selection != null && selection.LicenseNoticeAccepted ? "1" : "0");
+            Append(canonical, "lm-installation-confirmed",
+                selection != null && selection.InstallationConfirmed ? "1" : "0");
         }
 
         private static void AppendRemoval(StringBuilder canonical, LmRemovalConfirmation confirmation)

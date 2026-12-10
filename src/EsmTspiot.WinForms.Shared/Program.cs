@@ -51,6 +51,7 @@ namespace EsmTspiot.WinForms.Shared
             using (var updates = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {
                 Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 1024 * 1024 })
             {
+                form.Shown += delegate { form.StartStatusMonitoring(); };
                 form.Shown += async delegate { await form.CheckForUpdatesAsync(updates); };
                 form.Shown += delegate {
                     form.ShowQuickStartIfNew(Path.Combine(Environment.GetFolderPath(

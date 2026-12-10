@@ -164,6 +164,10 @@ try {
     $criticalField = $formType.GetField("_frontolWriteInProgress", $flags)
     $criticalField.SetValue($form, $true)
     try {
+        $setBusy.Invoke($form, @($true)) | Out-Null
+        $stop = Get-PrivateFieldValue -Instance $form -Name "_automaticStopButton"
+        if ($stop.Enabled) { throw "Frontol restore cannot be stopped while it writes and verifies the database." }
+        $setBusy.Invoke($form, @($false)) | Out-Null
         $closingArgs = New-Object System.Windows.Forms.FormClosingEventArgs(
             [System.Windows.Forms.CloseReason]::UserClosing, $false)
         $formType.GetMethod("OnFormClosing", $flags).Invoke($form, @($closingArgs.PSObject.BaseObject)) | Out-Null
@@ -369,22 +373,6 @@ try {
         throw "The support dialog must be fixed and close by Enter or Escape."
     }
 
-    $completionMessageMethod = $formType.GetMethod(
-        "BuildAutomaticSetupCompletionMessage", $allStaticFlags)
-    if ($null -eq $completionMessageMethod) {
-        throw "Automatic setup needs one testable completion-message formatter."
-    }
-    $outcomeType = $completionMessageMethod.GetParameters()[0].ParameterType
-    $emptyOutcome = [Activator]::CreateInstance($outcomeType)
-    $donationLine = Get-Utf8Text(
-        "0J/RgNC+0LPRgNCw0LzQvNCwINC/0L7QvNC+0LPQu9CwPyDQn9C+0LTQtNC10YDQttCw0YLRjCDRgNCw0LfRgNCw0LHQvtGC0LrRgzog0LzQtdC90Y4g0KHQv9GA0LDQstC60LAu")
-    $completionMessage = $completionMessageMethod.Invoke(
-        $null, @($emptyOutcome, "stack"))
-    # Строку про поддержку заменило само окно: в итоговом тексте её быть не
-    # должно, иначе оператор увидит и подсказку, и окно.
-    if ($completionMessage.Contains($donationLine)) {
-        throw "The completion message must not repeat the support hint."
-    }
     # Test the responsive layout directly without displaying a window or starting discovery.
     $page.Dock = [System.Windows.Forms.DockStyle]::None
     $page.Size = [System.Drawing.Size]::new(1450, 512)
@@ -905,25 +893,25 @@ try {
         $true)
     $unconfirmedSelection = [Activator]::CreateInstance(
         $localModuleSelectionType)
-    $unconfirmedSelection.LicenseNoticeAccepted = $false
+    $unconfirmedSelection.InstallationConfirmed = $false
     $selectionCopy = $page.GetType().GetMethod(
         "CopyLocalModuleInstallerForAutomaticSetup",
         $staticFlags)
     if ($null -eq $selectionCopy -or
         $selectionCopy.GetParameters().Count -ne 2) {
-        throw "The complete-setup selection copy must receive explicit license confirmation."
+        throw "The complete-setup selection copy must receive explicit installation confirmation."
     }
     $copyArguments = New-Object object[] 2
     $copyArguments[0] = $unconfirmedSelection
     $copyArguments[1] = $false
     $notAccepted = $selectionCopy.Invoke($null, $copyArguments)
-    if ($notAccepted.LicenseNoticeAccepted) {
-        throw "The complete-setup selection copy silently elevated license confirmation."
+    if ($notAccepted.InstallationConfirmed) {
+        throw "The complete-setup selection copy silently elevated installation confirmation."
     }
     $copyArguments[1] = $true
     $accepted = $selectionCopy.Invoke($null, $copyArguments)
-    if (-not $accepted.LicenseNoticeAccepted) {
-        throw "The explicit license confirmation was not carried into the helper request."
+    if (-not $accepted.InstallationConfirmed) {
+        throw "The explicit installation confirmation was not carried into the helper request."
     }
 
     # When an old controller manifest and a managed LM cleanup journal describe

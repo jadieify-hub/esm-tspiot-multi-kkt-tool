@@ -173,7 +173,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 try
                 {
-                    await WaitForConnectionAsync(pipe, cancellation).ConfigureAwait(false);
+                    await WaitForConnectionAsync(pipe, helper, cancellation).ConfigureAwait(false);
                     _launcher.AuthenticateConnectedHelper(pipe.SafePipeHandle, helper.Id);
 
                     object writeGate = new object();
@@ -327,55 +327,46 @@ namespace EsmTspiot.WinForms.Shared
                 AccessControlType.Allow));
         }
 
-        internal static Task WaitForConnectionAsync(
-            NamedPipeServerStream pipe,
-            CancellationToken cancellation)
+        internal static async Task WaitForConnectionAsync(
+            NamedPipeServerStream pipe, Process helper, CancellationToken cancellation,
+            int startupTimeoutMilliseconds = 30000)
         {
-            TaskCompletionSource<object> completion =
-                new TaskCompletionSource<object>();
-            CancellationTokenRegistration registration = cancellation.Register(
-                delegate
-                {
-                    completion.TrySetCanceled();
-                    try
-                    {
-                        pipe.Dispose();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
-                });
+            var completion = new TaskCompletionSource<object>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            EventHandler exited = delegate
+            {
+                completion.TrySetException(new IOException("Служебный процесс завершился до подключения."));
+            };
+            helper.Exited += exited;
             try
             {
-                pipe.BeginWaitForConnection(
-                    delegate(IAsyncResult result)
+                helper.EnableRaisingEvents = true;
+                if (helper.HasExited) exited(helper, EventArgs.Empty);
+                using (cancellation.Register(() => completion.TrySetCanceled()))
+                using (var timeout = new Timer(
+                    _ => completion.TrySetException(new TimeoutException(
+                        "Истекло время ожидания подключения служебного процесса.")),
+                    null, startupTimeoutMilliseconds, Timeout.Infinite))
+                {
+                    pipe.BeginWaitForConnection(result =>
                     {
                         try
                         {
                             pipe.EndWaitForConnection(result);
                             completion.TrySetResult(null);
                         }
-                        catch (ObjectDisposedException)
-                        {
-                            completion.TrySetCanceled();
-                        }
                         catch (Exception ex)
                         {
                             completion.TrySetException(ex);
                         }
-                        finally
-                        {
-                            registration.Dispose();
-                        }
-                    },
-                    null);
+                    }, null);
+                    await completion.Task.ConfigureAwait(false);
+                }
             }
-            catch
+            finally
             {
-                registration.Dispose();
-                throw;
+                helper.Exited -= exited;
             }
-            return completion.Task;
         }
 
         internal static void WriteMessage<T>(Stream stream, T message, object writeGate)

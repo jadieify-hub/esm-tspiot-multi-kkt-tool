@@ -106,6 +106,9 @@ public static class SetupFlowCheck
             if (transport.Writes.Count != 2 || transport.Writes[1] != "00105700000001" ||
                 pending.Count != 1 || pending[0].KktSerial != "00105700000001")
                 throw new Exception("Automatic registration must complete the healthy KKT and exclude the conflicting one from LM setup.");
+            if (((Label)Field(form, "_wizardHeading")).Text != "Зарегистрирована 1 из 2 касс" ||
+                !((Label)Field(form, "_wizardMessage")).Text.Contains("Настройте ЛМ"))
+                throw new Exception("Partial registration must identify the confirmed count and the next available step.");
         }
         CheckPortAssignments();
     }

@@ -36,7 +36,7 @@ namespace EsmTspiot.WinForms.Shared
             _statusLabel.Dock = DockStyle.Fill;
             _statusLabel.AutoEllipsis = true;
             _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _statusLabel.Text = "Нажмите «Обновить данные», чтобы получить фактические состояния.";
+            _statusLabel.Text = "Список ККТ обновляется автоматически.";
             _statusLabel.Margin = new Padding(OperatorTheme.ControlGap, 0, OperatorTheme.SectionGap, 0);
             _statusLabel.TextChanged += delegate
             {
@@ -56,6 +56,8 @@ namespace EsmTspiot.WinForms.Shared
             _grid.CurrentCellChanged += delegate
             {
                 if (_loadingGrid) return;
+                if (_overviewEditTarget != null && !SameRegisteredKkt(_overviewEditTarget, SelectedKkt))
+                    DisposeOverviewLmEditor();
                 _selectionActionHintLabel.Text = string.Empty;
                 UpdateActionState();
                 if (KktSelectionChanged != null) KktSelectionChanged();

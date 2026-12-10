@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -143,6 +143,9 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             Run("Local module firewall manager owns only an exact API rule", LocalModuleFirewallManagerOwnsOnlyExactApiRule);
             Run("Local module layout discovers the erts runtime", LocalModuleLayoutDiscoversErtsRuntime);
             Run("MSI local module ensure is idempotent and recovers cleanup", MsiLocalModuleEnsureIsIdempotentAndRecoversCleanup);
+            Run("MSI local module restores an approved missing product with its saved manifest", MsiLocalModuleRestoresMissingProduct);
+            Run("MSI local module failed restoration preserves the existing manifest", MsiLocalModuleFailedRestorationPreservesManifest);
+            Run("Windows MSI platform restores an adopted base only with its original product and version", WindowsMsiPlatformRestoresAdoptedBase);
             Run("MSI local module removal preserves base and compensates EPMD", MsiLocalModuleRemovalPreservesBaseAndCompensatesEpmd);
             Run("Clone removal defers a locked directory to reboot", CloneRemovalDefersLockedDirectoryToReboot);
             Run("MSI local module ensure enables automatic start for an adopted base", MsiLocalModuleEnsureEnablesAutomaticStartForAdoptedBase);
@@ -2853,6 +2856,10 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 LocalModuleInstallRootPolicy.ChooseBaseInstallDirectory(
                     @"C:\", delegate(string path) { return path == x86 || path == native; }),
                 "Program Files wins when both exist.");
+            foreach (string wrongRoot in new[] { @"D:\Program Files (x86)\Regime", @"C:\other\Regime" })
+                AssertThrows<InvalidDataException>(delegate {
+                    LocalModuleInstallRootPolicy.ResolveInstallDirectory(@"C:\", 0, wrongRoot);
+                }, "A saved base must belong to an approved directory on the selected volume.");
         }
 
         private static void WindowsInstallerReceivesTerminatedAbsoluteLmDirectory()
@@ -3424,6 +3431,142 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             {
                 Directory.Delete(directory, true);
             }
+        }
+
+        private static void WindowsMsiPlatformRestoresAdoptedBase()
+        {
+            string directory = CreateTemporaryDirectory();
+            try
+            {
+                string path = Path.Combine(directory, "regime-test.msi");
+                File.WriteAllText(path, "synthetic-package");
+                var metadata = CreateLocalModulePackageMetadata();
+                var profile = LoadLocalModuleMsiCapabilityFixture();
+                using (var source = new VerifiedLocalModulePackage(path, null, metadata,
+                    profile, CreateLocalModuleMsiSnapshot(profile)))
+                {
+                    var request = MsiRequest("1234567890", 0, 5995, 5984, null);
+                    string installRoot = Path.Combine(request.InstallVolumeRoot, "Program Files (x86)", "Regime");
+                    var registry = new FakeInstalledLocalModuleRegistry();
+                    var services = new FakeWindowsServiceCollectionApi();
+                    var listeners = new FakeDirectTcpListenerOwnerReader();
+                    var readiness = new LocalModuleMsiReadinessProbe(services, listeners,
+                        new FakeProcessTreeReader(), 1, delegate { });
+                    var firewall = new FakeWindowsFirewallApi();
+                    var native = new FakeWindowsInstallerNative();
+                    var platform = new WindowsLocalModuleMsiProvisioningPlatform(source, metadata,
+                        directory, new FakePathSafety(true), new LocalModuleMsiTransformer(),
+                        new WindowsInstallerApi(native, delegate { }, delegate { return DateTime.UtcNow; }),
+                        new InstalledLocalModuleProductReader(registry), services,
+                        new LocalModuleServicePairController(services, readiness), readiness,
+                        new LocalModuleConfigurationInspector(), firewall,
+                        new LocalModuleFirewallManager(firewall), listeners, Guid.NewGuid, delegate { });
+                    var manifest = LocalModuleMsiManifest.Create(request.Inn, 0,
+                        request.ApiPort, request.DatabasePort, metadata.ProductCode,
+                        Guid.Empty.ToString("B"), metadata.ProductVersion, installRoot,
+                        false, true, new string('e', 32));
+                    var repository = new FakeLocalModuleMsiRepository();
+                    repository.Write(manifest);
+                    request.ExpectedManifestSha256 = manifest.ManifestSha256;
+                    LocalModuleMsiProvisioner.RequireCurrentManifest(request,
+                        CreateMsiContext(new FakeLocalModuleMsiLifecyclePlatform(),
+                            repository, new FakeLocalModuleMsiJournalStore()));
+                    AssertFalse(platform.Observe(request, manifest).ProductPresent,
+                        "A saved x86 base can be inventoried after the MSI disappears.");
+                    // Model the registry entry expected during the post-install check.
+                    registry.Registry64.Add(new InstalledLocalModuleProduct {
+                        ProductCode = metadata.ProductCode, DisplayName = metadata.ProductName,
+                        DisplayVersion = metadata.ProductVersion, InstallLocation = installRoot });
+
+                    AssertFalse(platform.Install(request, manifest), "Matching base recovery must reach the installer.");
+                    AssertEqual(1, native.InstallAttempts, "The adopted base must be installed once.");
+                    AssertContains(native.CommandLine, installRoot);
+                    manifest.ProductVersion = "0.0.0";
+                    AssertThrows<InvalidDataException>(delegate { platform.Install(request, manifest); },
+                        "Recovery must not silently upgrade an adopted base.");
+                    manifest.ProductVersion = metadata.ProductVersion;
+                    manifest.PreExisting = false;
+                    manifest.InstalledByApplication = true;
+                    AssertThrows<InvalidDataException>(delegate { platform.Install(request, manifest); },
+                        "Application-owned products must still match the exact PackageCode.");
+                    AssertEqual(1, native.InstallAttempts, "Rejected identities must never reach Windows Installer.");
+                }
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+
+        private static void MsiLocalModuleRestoresMissingProduct()
+        {
+            foreach (int ordinal in new[] { 0, 1 })
+            {
+                var platform = new FakeLocalModuleMsiLifecyclePlatform();
+                var repository = new FakeLocalModuleMsiRepository();
+                var journals = new FakeLocalModuleMsiJournalStore();
+                var context = CreateMsiContext(platform, repository, journals);
+                var provisioner = new LocalModuleMsiProvisioner();
+                var request = MsiRequest("1234567890", ordinal,
+                    ordinal == 0 ? 5995 : 6995, ordinal == 0 ? 5984 : 7984, null);
+                AssertEqual(LmServiceProvisioningStatus.Succeeded,
+                    provisioner.Ensure(request, context).Status, "Initial installation must succeed.");
+                var saved = repository.Read(request.Inn);
+                request.ExpectedManifestSha256 = saved.ManifestSha256;
+                var state = platform.State(request.Inn);
+                state.ProductPresent = state.ServicesPresent = state.Running = state.Ready = false;
+                platform.Events.Clear();
+
+                var denied = provisioner.Ensure(request,
+                    CreateMsiContext(platform, repository, journals, false));
+                AssertContains(denied.Message, "подтвердите установку MSI");
+                request.InstallIfMissing = false;
+                denied = provisioner.Ensure(request, context);
+                AssertContains(denied.Message, "подтвердите установку MSI");
+                AssertEqual(0, platform.Events.Count, "Recovery requires both package and row approval.");
+                AssertEqual(saved.ManifestSha256, repository.Read(request.Inn).ManifestSha256,
+                    "Denied recovery must preserve the previous manifest.");
+
+                request.InstallIfMissing = true;
+                var restored = provisioner.Ensure(request, context);
+                AssertEqual(LmServiceProvisioningStatus.Succeeded, restored.Status,
+                    "An absent product must be reinstalled even with a saved manifest.");
+                AssertContains(restored.Message, "ЛМ установлен");
+                AssertSequence(new[] { "install:" + request.Inn, "start:" + request.Inn },
+                    platform.Events, "Recovery must reuse the saved firewall and never uninstall old data.");
+                AssertEqual(saved.OwnershipNonce, repository.Read(request.Inn).OwnershipNonce,
+                    "Recovery must preserve the existing ownership identity.");
+                AssertEqual(saved.ProductCode, repository.Read(request.Inn).ProductCode,
+                    "Recovery must preserve the product identity.");
+            }
+        }
+
+        private static void MsiLocalModuleFailedRestorationPreservesManifest()
+        {
+            var platform = new FakeLocalModuleMsiLifecyclePlatform();
+            var repository = new FakeLocalModuleMsiRepository();
+            var journals = new FakeLocalModuleMsiJournalStore();
+            var context = CreateMsiContext(platform, repository, journals);
+            var provisioner = new LocalModuleMsiProvisioner();
+            var request = MsiRequest("1234567890", 1, 6995, 7984, null);
+            AssertEqual(LmServiceProvisioningStatus.Succeeded,
+                provisioner.Ensure(request, context).Status, "Initial installation must succeed.");
+            var saved = repository.Read(request.Inn);
+            request.ExpectedManifestSha256 = saved.ManifestSha256;
+            var state = platform.State(request.Inn);
+            state.ProductPresent = state.ServicesPresent = state.Running = state.Ready = false;
+            platform.Events.Clear();
+            platform.FailInstallWithPartialServicesForInn = request.Inn;
+
+            var failed = provisioner.Ensure(request, context);
+            AssertContains(failed.Message, "Simulated cancelled install");
+            AssertSequence(new[] { "install:" + request.Inn }, platform.Events,
+                "Failed recovery must not roll back an earlier installation or its data.");
+            AssertEqual(saved.ManifestSha256, repository.Read(request.Inn).ManifestSha256,
+                "Failed recovery must retain the existing manifest for retry.");
+            AssertFalse(journals.Read(request.Inn).RollbackOwnedChanges,
+                "A later retry must not uninstall the earlier product or data.");
+
+            platform.FailInstallWithPartialServicesForInn = null;
+            AssertEqual(LmServiceProvisioningStatus.Succeeded,
+                provisioner.Ensure(request, context).Status, "Approved recovery must be retryable.");
         }
 
         private static void MsiLocalModuleEnsureIsIdempotentAndRecoversCleanup()
@@ -4258,12 +4401,12 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 delegate { item.InstallIfMissing = false; },
                 delegate { item.InstallIfMissing = null; }, "per-INN install approval");
             item.InstallIfMissing = true;
-            request.LocalModuleInstallerSelection.LicenseNoticeAccepted = false;
+            request.LocalModuleInstallerSelection.InstallationConfirmed = false;
             request.PlanHash = CanonicalLmPlanHasher.Compute(request);
             AssertFalse(ProvisioningRequestValidator.Validate(request).IsValid,
                 "A row must not grant installation without confirmed package rights.");
             item.InstallIfMissing = null;
-            request.LocalModuleInstallerSelection.LicenseNoticeAccepted = true;
+            request.LocalModuleInstallerSelection.InstallationConfirmed = true;
 
             string[] exactFields =
             {
@@ -5776,6 +5919,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             AssertEqual(LmServiceProvisioningStatus.RequiresAttention,
                 result.Status,
                 "Установка с требованием перезагрузки — не отказ и не успех.");
+            AssertTrue(result.RebootRequired, "Итог MSI передаёт мастеру требование перезагрузки.");
             AssertContains(result.Message, "перезагруз");
             AssertTrue(platform.State(clone.Inn).ProductPresent,
                 "Установленный продукт обязан остаться на месте.");
@@ -9189,7 +9333,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 UpgradeCode = "{9449123B-61C4-40DE-AA6C-1BB9AA02EB67}",
                 SignerSubject = "CN=ООО ЦЕНТР РАЗВИТИЯ ПЕРСПЕКТИВНЫХ ТЕХНОЛОГИЙ",
                 SignerThumbprint = "6BA5F6BBE4BE27658253C78889334D0E24858C19",
-                LicenseNoticeAccepted = true
+                InstallationConfirmed = true
             };
             for (int index = 0; index < count; index++)
             {
@@ -9229,7 +9373,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 SignerSubject =
                     SupportedLocalModulePackageIdentity.SignerSubject,
                 SignerThumbprint = "6BA5F6BBE4BE27658253C78889334D0E24858C19",
-                LicenseNoticeAccepted = true
+                InstallationConfirmed = true
             };
         }
 
@@ -9248,7 +9392,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 UpgradeCode = source.UpgradeCode,
                 SignerSubject = source.SignerSubject,
                 SignerThumbprint = source.SignerThumbprint,
-                LicenseNoticeAccepted = source.LicenseNoticeAccepted
+                InstallationConfirmed = source.InstallationConfirmed
             };
         }
 
