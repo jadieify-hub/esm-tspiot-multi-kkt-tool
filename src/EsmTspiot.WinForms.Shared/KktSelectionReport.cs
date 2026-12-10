@@ -26,7 +26,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 Check check = SelectedCheck();
                 return check == null ? null : check.Details + Environment.NewLine + Environment.NewLine +
-                    "Время операции: " + check.Time.ToString("HH:mm:ss") + Environment.NewLine + _endpoints;
+                    "Время операции: " + check.Time.ToString("HH:mm:ss") + check.Endpoints;
             }
         }
 
@@ -40,7 +40,8 @@ namespace EsmTspiot.WinForms.Shared
         public void Record(string serial, string operation, string result, string report)
         {
             _checks[serial] = new Check {
-                Operation = operation, Result = result, Details = report, Time = DateTime.Now
+                Operation = operation, Result = result, Details = report, Time = DateTime.Now,
+                Endpoints = serial == _serial ? Environment.NewLine + _endpoints : string.Empty
             };
             if (_serial == serial) UpdateSummary();
         }
@@ -68,6 +69,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private sealed class Check
         {
+            internal string Endpoints;
             internal string Operation;
             internal string Result;
             internal string Details;
