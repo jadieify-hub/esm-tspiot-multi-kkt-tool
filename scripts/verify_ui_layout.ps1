@@ -399,7 +399,6 @@ try {
     $automaticTab = Get-PrivateFieldValue -Instance $form -Name "_automationTab"
     $baseUrlBox = Get-PrivateFieldValue -Instance $form -Name "_baseUrlTextBox"
     $dkktPortBox = Get-PrivateFieldValue -Instance $form -Name "_dkktPortTextBox"
-    $logTextBox = Get-PrivateFieldValue -Instance $form -Name "_logTextBox"
     $automaticStatus = Get-PrivateFieldValue -Instance $form -Name "_automationStatusLabel"
     $officialControllerStatus = Get-PrivateFieldValue -Instance $page -Name "_officialControllerStatusLabel"
     $manualInstancesGrid = Get-PrivateFieldValue -Instance $form -Name "_manualInstancesGrid"
@@ -448,9 +447,6 @@ try {
     if ($manualDisplay.Width -gt $manualClient.Width -or
         $registerButton.Right -gt $manualClient.Width) {
         throw "The manual workflow requires horizontal scrolling at the normal window width."
-    }
-    if (-not $logTextBox.ReadOnly) {
-        throw "The visible execution log must be read-only."
     }
     $expectedControllerVendor = Get-Utf8Text("0JvQnCDQp9CX")
     if (-not $officialControllerStatus.Text.Contains($expectedControllerVendor)) {

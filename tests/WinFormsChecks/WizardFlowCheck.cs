@@ -65,8 +65,10 @@ public static class WizardFlowCheck
                 throw new Exception("Returning to a register must restore its own draft and current step.");
             Invoke(form, "ShowJournal");
             var journal = (Form)Field(form, "_journalWindow");
-            if (!journal.Visible || journal.Owner != form || tabs.SelectedTab != manual ||
-                !((TextBox)Field(form, "_logTextBox")).Text.Contains(failure))
+            var log = (TextBox)Field(form, "_logTextBox");
+            if (!log.Visible || !log.ReadOnly)
+                throw new Exception("The visible execution log must be read-only.");
+            if (!journal.Visible || journal.Owner != form || tabs.SelectedTab != manual || !log.Text.Contains(failure))
                 throw new Exception("Journal must open separately and leave the setup context intact.");
             journal.Close();
             if (tabs.SelectedTab != manual || port.Text != "50409")
