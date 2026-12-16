@@ -30,9 +30,11 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $assembly = [System.Reflection.Assembly]::LoadFrom($appPath)
-$refreshCheckPath = Join-Path ([IO.Path]::GetTempPath()) (
-    "LmRefreshCheck-" + [Guid]::NewGuid().ToString("N") + ".dll")
+$checksDirectory = Join-Path ([IO.Path]::GetTempPath()) (
+    "MultiKKT-UI-" + [Guid]::NewGuid().ToString("N"))
+$refreshCheckPath = Join-Path $checksDirectory "MultiKKT.WinFormsChecks.dll"
 try {
+    [IO.Directory]::CreateDirectory($checksDirectory) | Out-Null
     $sharedPath = Join-Path (Split-Path -Parent $appPath) "EsmTspiot.Shared.dll"
     $antdPath = Join-Path (Split-Path -Parent $appPath) "AntdUI.dll"
     [System.Reflection.Assembly]::LoadFrom($antdPath) | Out-Null
@@ -47,6 +49,7 @@ try {
         (Join-Path $repoRoot "tests\WinFormsChecks\LmSetupDialogCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\LmEditorCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\WizardFlowCheck.cs") `
+        (Join-Path $repoRoot "tests\WinFormsChecks\LmCatalogCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\AntdWorkingCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\CompactLayoutCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\SmallWindowCheck.cs") `
@@ -61,6 +64,9 @@ try {
 finally {
     if (Test-Path -LiteralPath $refreshCheckPath) {
         Remove-Item -LiteralPath $refreshCheckPath -Force
+    }
+    if (Test-Path -LiteralPath $checksDirectory) {
+        Remove-Item -LiteralPath $checksDirectory
     }
 }
 $formType = $assembly.GetType("EsmTspiot.WinForms.Shared.MainForm", $true)
@@ -194,12 +200,11 @@ try {
     $manualKktTab = Get-PrivateFieldValue -Instance $form -Name "_manualKktTab"
     $instancesTab = Get-PrivateFieldValue -Instance $form -Name "_instancesTab"
     $lmGatewayTab = Get-PrivateFieldValue -Instance $form -Name "_lmGatewayTab"
-    $logTab = Get-PrivateFieldValue -Instance $form -Name "_logTab"
 
     $expectedTabOrder = @(
         $automationTab,
-        $instancesTab,
-        $logTab)
+        $manualKktTab,
+        $instancesTab)
     if ($workspaceTabs.TabPages.Count -ne $expectedTabOrder.Count) {
         throw "The workspace must expose exactly three task tabs."
     }
@@ -207,7 +212,7 @@ try {
         if (-not [object]::ReferenceEquals(
             $workspaceTabs.TabPages[$tabIndex],
             $expectedTabOrder[$tabIndex])) {
-            throw "Automatic setup must be first, followed by the uninterrupted manual workflow and the log."
+            throw "Automatic setup must be first, followed by guided setup and overview."
         }
     }
     if (-not [object]::ReferenceEquals(
@@ -216,7 +221,7 @@ try {
         throw "Automatic setup must be the default landing tab."
     }
     $expectedAutomationTitle = Get-Utf8Text(
-        "0J3QsNGB0YLRgNC+0LnQutCwINCa0JrQog==")
+        "0JDQstGC0L7QvNCw0YLQuNGH0LXRgdC60Lg=")
     if ($automationTab.Text -ne $expectedAutomationTitle) {
         throw "The primary tab needs an action-oriented automatic-setup title."
     }
@@ -405,19 +410,11 @@ try {
     if ($dkktPortBox.Text -ne "4042") {
         throw "The main form must default dkktPort to the ESM orchestrator port 4042; actual: '$($dkktPortBox.Text)'."
     }
-    $manualNextStepField = $formType.GetField(
-        "_manualNextStepLabel",
-        $flags)
-    if ($null -eq $manualNextStepField) {
-        throw "The manual three-step flow needs a visible bridge to LM setup."
-    }
-    $manualNextStep = $manualNextStepField.GetValue($form)
-    $expectedManualNextStep = Get-Utf8Text(
-        "0J/QvtGB0LvQtSDRiNCw0LPQsCAzINC/0LXRgNC10LnQtNC40YLQtSDQvdCwINCy0LrQu9Cw0LTQutGDIMKr0JvQnCDQp9CXwrsg4oCUINGC0LDQvCDRgdC+0LfQtNCw0Y7RgtGB0Y8g0L3QtdC30LDQstC40YHQuNC80YvQtSDQutC+0L3RgtGA0L7Qu9C70LXRgNGLLiDQm9CcINCn0Jcg0YPRgdGC0LDQvdCw0LLQu9C40LLQsNC10YLRgdGPINC/0L7Qt9C20LUu")
-    if ($manualNextStep.Text -notmatch (Get-Utf8Text '0JvQnCDQp9CX') -or
+    $guidedSteps = Get-PrivateFieldValue -Instance $form -Name '_guidedSteps'
+    if ($guidedSteps.Controls.Count -ne 6 -or
         (Get-PrivateFieldValue -Instance $form -Name '_findKktsButton').Tag -ne 'ScanPhysicalKkts' -or
         (Get-PrivateFieldValue -Instance $form -Name '_setupSelectedButton').Tag -ne 'SetupSelectedKkt') {
-        throw "The manual flow does not explain the next LM setup step."
+        throw "The manual flow must expose six selectable steps with separate search and registration."
     }
     $expectedUncheckedPortText = Get-Utf8Text(
         "0J/QvtGA0YLRiyDQsiDRhNC+0YDQvNC1IOKAlCDQv9C+INGD0LzQvtC70YfQsNC90LjRjjsg0L7QsdC90L7QstC40YLQtSDRgdC/0LjRgdC+0Log0LTQu9GPINC/0YDQvtCy0LXRgNC60Lgg0LfQsNC90Y/RgtC+0YHRgtC4Lg==")

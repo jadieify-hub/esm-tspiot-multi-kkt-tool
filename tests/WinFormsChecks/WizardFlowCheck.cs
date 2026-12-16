@@ -21,170 +21,117 @@ public static class WizardFlowCheck
         using (var form = new MainForm(new EsmTspiot.Shared.Services.TspiotApiClient(new HttpClient(transport)), ports))
         {
             form.Show();
-            form.Size = new System.Drawing.Size(1000, 740);
-            Application.DoEvents();
-            Capture(form, "wizard-01-auto-start.png");
-            var automatic = (Button)Field(form, "_bulkRegisterButton");
-            var heading = (Label)Field(form, "_wizardHeading");
-            var guide = (Label)Field(form, "_wizardEmptyState");
-            foreach (var size in new[] { new System.Drawing.Size(1536, 1024), new System.Drawing.Size(920, 680) })
+            var esmPage = (LmGatewayPage)Field(form, "_lmGatewayPage");
+            typeof(LmGatewayPage).GetProperty("SuppressGuidedDiscovery", Private).SetValue(esmPage, true, null);
+            var tabs = (TabControl)Field(form, "_workspaceTabs");
+            var auto = (TabPage)Field(form, "_automationTab");
+            var manual = (TabPage)Field(form, "_manualKktTab");
+            var inventory = (TabPage)Field(form, "_instancesTab");
+            if (tabs.TabCount != 3 || tabs.TabPages[0] != auto || tabs.TabPages[1] != manual || tabs.TabPages[2] != inventory)
+                throw new Exception("The workspace must offer automatic setup, six guided steps and overview.");
+            foreach (var size in new[] { new System.Drawing.Size(800, 600), new System.Drawing.Size(920, 640),
+                new System.Drawing.Size(1180, 740) })
             {
                 form.Size = size;
+                tabs.SelectedTab = auto;
                 Application.DoEvents();
-                var headingOrigin = form.PointToClient(heading.PointToScreen(System.Drawing.Point.Empty));
-                var actionOrigin = form.PointToClient(automatic.PointToScreen(System.Drawing.Point.Empty));
-                var modeOrigin = form.PointToClient(Find<AntdUI.Segmented>(form, "wizard-mode").PointToScreen(System.Drawing.Point.Empty));
-                var guideOrigin = form.PointToClient(guide.PointToScreen(System.Drawing.Point.Empty));
-                if (!guide.Visible || actionOrigin.X != headingOrigin.X || modeOrigin.X != headingOrigin.X ||
-                    guideOrigin.X != headingOrigin.X || actionOrigin.Y - guideOrigin.Y > guide.Height + 16)
-                    throw new Exception("The wizard heading, mode, guide and start action must share an edge and form one compact block.");
-                CheckAccessible(form, automatic);
-                Capture(form, "wizard-start-" + size.Width + "x" + size.Height + ".png");
+                CheckAccessible(form, (Button)Field(form, "_bulkRegisterButton"));
+                tabs.SelectedTab = manual;
+                Application.DoEvents();
+                CheckAccessible(form, (ComboBox)Field(form, "_guidedCash"));
+                CheckAccessible(form, (Button)Field(form, "_findKktsButton"));
+                CheckAccessible(form, Find<System.Windows.Forms.Button>(form, "guided-step-6"));
+                Capture(form, "guided-start-" + size.Width + "x" + size.Height + ".png");
             }
-            form.Size = new System.Drawing.Size(1000, 740);
-            Application.DoEvents();
-            var navigation = Find<AntdUI.Segmented>(form, "workspace-navigation");
-            if (navigation.BackActive != Find<AntdUI.Segmented>(form, "wizard-mode").BackActive ||
-                navigation.BackActive == navigation.BackHover || navigation.ForeActive != System.Drawing.Color.White)
-                throw new Exception("Active navigation must use the primary surface and remain distinct from hover.");
-            if (((Button)Field(form, "_bulkRegisterButton")).Text != "Найти и зарегистрировать кассы")
-                throw new Exception("The automatic action must describe search and registration.");
-            CheckAccessible(form, (Button)Field(form, "_bulkRegisterButton"));
-            var tabs = (TabControl)Field(form, "_workspaceTabs");
-            if (tabs.TabPages.Count != 3)
-                throw new Exception("The setup, working inventory and log must use three clear tabs.");
-            var grid = (DataGridView)Field(form, "_discoveredKktsGrid");
-            if (grid.Rows.Count != 0) throw new Exception("Before search there must be no invented KKT rows.");
-            Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex = 1;
-            Capture(form, "wizard-02-manual-empty.png");
-            var result = (TextBox)Field(form, "_wizardResult");
+            const string first = "00105700000001", second = "00105700000002";
+            var cash = (ComboBox)Field(form, "_guidedCash");
+            var serial = (TextBox)Field(form, "_kktSerialTextBox");
+            var port = (TextBox)Field(form, "_portTextBox");
             const string failure = "Не удалось получить список экземпляров ЕСМ/ТС ПИоТ.";
             Invoke(form, "ShowWizardFailure", new InvalidOperationException(failure));
-            if (result.Visible)
-                throw new Exception("An error must not shrink the wizard table before details are requested.");
-            var findKkts = (Button)Field(form, "_findKktsButton");
-            int compactActionTop = findKkts.PointToScreen(System.Drawing.Point.Empty).Y;
-            ((Button)Field(form, "_showWizardDetails")).PerformClick();
-            Application.DoEvents();
-            if (!result.Visible) throw new Exception("The error details must be available before discovery.");
-            Find<Button>(form, "hide-wizard-details").PerformClick();
-            Application.DoEvents();
-            if (result.Visible || findKkts.PointToScreen(System.Drawing.Point.Empty).Y != compactActionTop ||
-                !((TextBox)Field(form, "_logTextBox")).Text.Contains(failure))
-                throw new Exception("Closing error details must restore the compact discovery layout and preserve the log.");
-            Invoke(form, "ShowWizardFailure", new InvalidOperationException(failure));
+            if (!((Label)Field(form, "_guidedNotice")).Text.Contains(failure))
+                throw new Exception("The current guided step must show its operation error.");
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
-            if (result.Visible) throw new Exception("A successful retry must clear obsolete discovery error details.");
-            Invoke(form, "SetWizardResult", "Регистрация завершена не полностью.", false);
-            Find<Button>(form, "hide-wizard-details").PerformClick();
-            if (result.Visible || result.Text != "Регистрация завершена не полностью.")
-                throw new Exception("A registration summary must remain available after hiding its panel.");
-            grid.CurrentCell = grid.Rows[1].Cells[0];
-            Capture(form, "wizard-03-manual-selected.png");
-            CheckAccessible(form, (Button)Field(form, "_setupSelectedButton"));
-            var serialBox = (TextBox)Field(form, "_kktSerialTextBox");
-            if (form.InvokeRequired || serialBox.InvokeRequired)
-                throw new Exception("The UI fixture must run its async continuations on the real WinForms message loop.");
-            if (((TextBox)Field(form, "_kktSerialTextBox")).Text != "00105700000002" ||
-                ((TextBox)Field(form, "_fnSerialTextBox")).Text != "7300000000000001" ||
-                ((TextBox)Field(form, "_kktInnTextBox")).Text != "1234567894")
-                throw new Exception("Selected KKT fields are not loaded: " +
-                    ((TextBox)Field(form, "_kktSerialTextBox")).Text + " / " +
-                    ((TextBox)Field(form, "_fnSerialTextBox")).Text + " / " +
-                    ((TextBox)Field(form, "_kktInnTextBox")).Text + " selected=" +
-                    Field(form, "_manualSelectedSerial") + " tag=" + grid.Rows[1].Tag +
-                    " current=" + (grid.CurrentRow == null ? "null" : grid.CurrentRow.Index.ToString()) +
-                    " filling=" + Field(form, "_fillingManualGrid") + " busy=" + Field(form, "_busy") +
-                    " mode=" + Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex);
-            Await((Task)Invoke(form, "SetupManualSelectionAsync"));
-            if (transport.Writes.Count != 1 || transport.Writes[0] != "00105700000002")
-                throw new Exception("The manual wizard must register only the selected KKT before opening its LM step.");
+            if (cash.Items.Count != 3 || transport.MutationAttempts != 0)
+                throw new Exception("The task chooser must contain both discovered KKTs without writing.");
+            Invoke(form, "LoadGuidedCash", second, 2);
+            if (serial.Text != second) throw new Exception("The registration action must target the chosen cash register.");
+            port.Text = "50409";
+            Invoke(form, "LoadGuidedCash", first, 2);
+            if (serial.Text != first || port.Text == "50409")
+                throw new Exception("Switching cash registers must load independent port drafts.");
+            Invoke(form, "LoadGuidedCash", second, 0);
+            if (port.Text != "50409" || (int)Field(form, "_guidedStep") != 2)
+                throw new Exception("Returning to a register must restore its own draft and current step.");
+            Invoke(form, "ShowJournal");
+            var journal = (Form)Field(form, "_journalWindow");
+            if (!journal.Visible || journal.Owner != form || tabs.SelectedTab != manual ||
+                !((TextBox)Field(form, "_logTextBox")).Text.Contains(failure))
+                throw new Exception("Journal must open separately and leave the setup context intact.");
+            journal.Close();
+            if (tabs.SelectedTab != manual || port.Text != "50409")
+                throw new Exception("Closing journal must preserve guided edits.");
+            Await((Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None));
+            if (transport.Writes.Count != 1 || transport.Writes[0] != second)
+                throw new Exception("Manual setup must register only the chosen cash register.");
+            Await(esmPage.RefreshAsync());
+            if (!cash.Items[2].ToString().Contains(second))
+                throw new Exception("Full serial must be accessible even when registers share an INN.");
+
+            var registered = (LmGatewayKkt)Invoke(form, "GetGuidedConfirmedKkt");
+            int writes = transport.MutationAttempts;
+            form.Size = new System.Drawing.Size(800, 600);
+            for (int step = 3; step <= 6; step++)
+            {
+                Find<System.Windows.Forms.Button>(form, "guided-step-" + step).PerformClick();
+                if ((int)Field(form, "_guidedStep") != step || transport.MutationAttempts != writes)
+                    throw new Exception("Steps must open directly and navigation must issue no writes.");
+                SmallWindowCheck.AssertActions(form);
+            }
+            ((CheckBox)Field(form, "_guidedFmuMode")).Checked = true;
+            if (!Find<System.Windows.Forms.Button>(form, "guided-step-4").Text.Contains("FMU-API") ||
+                !Find<System.Windows.Forms.Button>(form, "guided-step-5").Text.Contains("FMU-API"))
+                throw new Exception("FMU-API must show both skipped steps in the navigation.");
+            ((CheckBox)Field(form, "_guidedFmuMode")).Checked = false;
+            tabs.SelectedTab = auto;
+            Invoke(form, "ShowWizardLmStep", new[] { registered }, true);
+            var selectedGrid = (DataGridView)Field(form, "_discoveredKktsGrid");
+            selectedGrid.CurrentCell = selectedGrid.Rows[1].Cells[0];
             var host = Find<TextBox>(form, "lm-host-1234567894");
-            Capture(form, "wizard-04-lm-local.png");
             Find<AntdUI.Segmented>(form, "lm-placement-1234567894").SelectIndex = 1;
-            host.Clear();
-            if (!Find<Label>(form, "lm-host-error-1234567894").Visible)
-                throw new Exception("The remote host requires a visible field error when empty.");
             host.Text = "lm-server";
-            Find<TextBox>(form, "lm-port-1234567894").Text = "x";
-            if (Find<Label>(form, "lm-host-error-1234567894").Visible ||
-                !Find<Label>(form, "lm-port-error-1234567894").Visible)
-                throw new Exception("An invalid port must show only the port field error.");
-            form.Size = new System.Drawing.Size(920, 680);
-            Application.DoEvents();
-            int rowsHeight = grid.ColumnHeadersHeight + 6 * grid.RowTemplate.Height;
-            if (grid.ClientSize.Height < rowsHeight)
-                throw new Exception("The compact manual wizard needs room for at least six KKT rows: " +
-                    grid.ClientSize.Height + " px available, " + rowsHeight + " required.");
-            Application.DoEvents();
-            CheckAccessible(form, Find<Button>(form, "lm-parameters-1234567894"));
-            Capture(form, "remote-small-invalid.png");
-            form.Size = new System.Drawing.Size(1000, 740);
-            Capture(form, "wizard-05-lm-invalid.png");
-            grid.CurrentCell = grid.Rows[0].Cells[0];
-            grid.CurrentCell = grid.Rows[1].Cells[0];
-            if (Find<TextBox>(form, "lm-port-1234567894").Text != "x")
-                throw new Exception("Selecting another row must preserve even an invalid raw LM draft.");
-            if (Find<Button>(form, "wizard-apply").Enabled)
-                throw new Exception("An invalid LM draft must not offer application.");
-            Find<TextBox>(form, "lm-port-1234567894").Text = "5995";
-            if (Find<Label>(form, "lm-port-error-1234567894").Visible)
-                throw new Exception("Correcting the remote port must clear its field error.");
-            Capture(form, "wizard-06-lm-remote.png");
-            CheckAccessible(form, Find<Button>(form, "wizard-apply"));
-            CheckAccessible(form, Find<Button>(form, "lm-parameters-1234567894"));
-            tabs.SelectedTab = (TabPage)Field(form, "_logTab");
-            Invoke(form, "UpdateWizardActions");
-            tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
-            if (!Find<Button>(form, "wizard-apply").Visible || !Find<Button>(form, "wizard-apply").Enabled)
-                throw new Exception("Returning from another tab must preserve the pending editor and its Apply action.");
-            CheckLiveWizardRefresh(form, grid, host);
-            transport.MismatchedIdentity = true;
+            var portField = Find<TextBox>(form, "lm-port-1234567894");
+            portField.Text = "x";
+            if (!Find<Label>(form, "lm-port-error-1234567894").Visible || Find<Button>(form, "wizard-apply").Enabled)
+                throw new Exception("Automatic LM must reject an invalid drafted port.");
+            portField.Text = "5995";
+            CheckLiveWizardRefresh(form, (DataGridView)Field(form, "_discoveredKktsGrid"), host);
             int attempts = transport.MutationAttempts;
-            bool rejected = false;
-            try { Await((Task)Invoke(form, "ValidatePendingWizardTargetsAsync", CancellationToken.None)); }
-            catch (InvalidOperationException) { rejected = true; }
-            if (!rejected || transport.MutationAttempts != attempts)
-                throw new Exception("A changed registered identity must be rejected before saving or mutating anything.");
+            transport.MismatchedIdentity = true;
+            CheckPendingValidationRejected(form, transport, attempts);
             transport.MismatchedIdentity = false;
             transport.ChangedDkktPort = true;
-            rejected = false;
-            try { Await((Task)Invoke(form, "ValidatePendingWizardTargetsAsync", CancellationToken.None)); }
-            catch (InvalidOperationException) { rejected = true; }
-            if (!rejected || transport.MutationAttempts != attempts)
-                throw new Exception("A changed ESM driver port must invalidate the pending plan before any writes.");
+            CheckPendingValidationRejected(form, transport, attempts);
             transport.ChangedDkktPort = false;
             CheckRegistrationSupport(form);
-            ((Button)Field(form, "_wizardDiagnose")).PerformClick();
-            DateTime diagnosisDeadline = DateTime.UtcNow.AddSeconds(10);
-            while ((bool)Field(form, "_busy") && DateTime.UtcNow < diagnosisDeadline)
-            { Application.DoEvents(); Thread.Sleep(5); }
-            if (transport.InfoCalls != 1 || (bool)Field(form, "_busy"))
-                throw new Exception("The first diagnosis click from the wizard must run before the working tab's lazy refresh.");
-            Application.DoEvents();
-            if (tabs.SelectedTab != (TabPage)Field(form, "_automationTab") ||
-                !((TextBox)Field(form, "_wizardResult")).Text.Contains("00105700000002"))
-                throw new Exception("Diagnostics must report the selected KKT in the current wizard tab.");
-            Capture(form, "wizard-07-selected-diagnostics.png");
-            tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
-            Invoke(form, "ShowWizardLmStep", new[] { new LmGatewayKkt { InstanceId = "00105700000002",
-                KktSerial = "00105700000002", FnSerial = "7300000000000001", KktInn = "1234567894",
-                Port = "50402", SoftPort = "51402", DkktPort = "4042", RegistrationConfirmed = true } }, false);
+            Invoke(form, "ShowWizardLmStep", new[] { registered }, true);
             ((TextBox)Field(form, "_baseUrlTextBox")).Text = "http://127.0.0.1:51078";
-            rejected = false;
-            try { Await((Task)Invoke(form, "ValidatePendingWizardTargetsAsync", CancellationToken.None)); }
-            catch (InvalidOperationException) { rejected = true; }
-            if (!rejected || transport.MutationAttempts != attempts)
-                throw new Exception("Changing the ESM destination must invalidate a pending wizard operation.");
+            CheckPendingValidationRejected(form, transport, attempts);
             CheckMissingFinalRegistration(form);
             CheckServiceDeletionSelection(form);
-            foreach (Control control in Descendants(form))
-                if (control is Button && (control.Text == "Выбрать другую кассу" || control.Text == "Выбрать следующую ККТ"))
-                    throw new Exception("Clicking a table row must not be duplicated by another-cash buttons.");
         }
         CheckCloseWaitsForOperation();
         CheckRefreshWaitsForClose();
         CheckAutomaticRegistration();
+    }
+
+    private static void CheckPendingValidationRejected(MainForm form, SetupFlowCheck.Transport transport, int attempts)
+    {
+        bool rejected = false;
+        try { Await((Task)Invoke(form, "ValidatePendingWizardTargetsAsync", CancellationToken.None)); }
+        catch (InvalidOperationException) { rejected = true; }
+        if (!rejected || transport.MutationAttempts != attempts)
+            throw new Exception("An invalidated pending plan must be rejected before writes.");
     }
 
     private static void CheckLiveWizardRefresh(Form form, DataGridView grid, TextBox host)
@@ -247,11 +194,17 @@ public static class WizardFlowCheck
         {
             form.Show();
             form.Size = new System.Drawing.Size(1000, 740);
-            Await((Task)Invoke(form, "ConfigureAllKktsAutomaticallyAsync"));
+            int continued = 0;
+            Await((Task)Invoke(form, "RegisterForAutomaticSetupAsync", new Func<Task>(delegate
+            {
+                if (ports.Active != -1) throw new Exception("Release the driver before provisioning.");
+                continued++;
+                return Task.FromResult(0);
+            })));
             var pending = (IList<LmGatewayKkt>)Field(form, "_wizardPending");
-            if (transport.Writes.Count != 2 || pending.Count != 2 || !Find<Button>(form, "wizard-apply").Visible ||
+            if (continued != 1 || transport.Writes.Count != 2 || pending.Count != 2 || !Find<Button>(form, "wizard-apply").Visible ||
                 !string.IsNullOrEmpty((string)Field(form, "_wizardRegistrationWarning")))
-                throw new Exception("The automatic mode must register the original two KKTs and then stop at the inline LM choice. " +
+                throw new Exception("The automatic mode must register the original two KKTs and continue straight to LM setup once. " +
                     "writes=" + transport.Writes.Count + "; pending=" + pending.Count + "; warning=" + Field(form, "_wizardRegistrationWarning"));
             if (form.Controls.Find("lm-group-1234567894", true).Length != 1 || ports.Active != -1)
                 throw new Exception("The automatic LM step must group the INN and release the physical connection first.");
@@ -309,7 +262,7 @@ public static class WizardFlowCheck
             ((Button)Field(inventory, "_installControllerButton")).PerformClick();
             var overviewHost = (Control)Field(inventory, "_overviewEditorHost");
             if (!overviewHost.Visible || tabs.SelectedTab != (TabPage)Field(form, "_instancesTab") ||
-                ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex != 0 || pending.Count != 2)
+                pending.Count != 2)
                 throw new Exception("Editing from inventory must open inside inventory and keep the automatic wizard scope.");
             Capture(form, "wizard-09-overview-edit.png");
             Find<Button>(inventory, "overview-lm-close").PerformClick();
@@ -324,8 +277,10 @@ public static class WizardFlowCheck
                     throw new Exception("KKT details must show the selected registration as read-only text.");
                 Capture(details, "compact-05-kkt-details.png");
             }
-            tabs.SelectedTab = (TabPage)Field(form, "_logTab");
-            Capture(form, "wizard-10-log.png");
+            Invoke(form, "ShowJournal");
+            var journal = (Form)Field(form, "_journalWindow");
+            Capture(journal, "wizard-10-log.png");
+            journal.Close();
             if (!((TextBox)Field(form, "_logTextBox")).WordWrap)
                 throw new Exception("The visible operation log must wrap long diagnostic lines.");
             tabs.SelectedTab = (TabPage)Field(form, "_automationTab");
@@ -343,15 +298,7 @@ public static class WizardFlowCheck
             }
             var registered = new List<LmGatewayKkt>(pending);
             CheckRegistrationSupport(form);
-            foreach (var kkt in registered)
-            {
-                Invoke(form, "ShowWizardForRegisteredKkt", kkt);
-                if (Find<Label>(form, "lm-kkts-1234567894").Text != "ККТ: " + kkt.KktSerial)
-                    throw new Exception("The manual LM card must identify only the selected KKT of a shared INN.");
-            }
-
             registered[1].KktInn = "7701234560";
-            ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex = 0;
             Invoke(form, "ShowWizardLmStep", registered, true);
             form.Size = new System.Drawing.Size(920, 680);
             Application.DoEvents();
@@ -392,14 +339,14 @@ public static class WizardFlowCheck
                     new EsmTspiot.Shared.Services.KktOrganizationStore(path));
                 form.Show();
                 form.Size = new System.Drawing.Size(1000, 740);
-                Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex = 1;
+                Find<AntdUI.Segmented>(form, "workspace-navigation").SelectIndex = 1;
                 Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
                 var grid = (DataGridView)Field(form, "_discoveredKktsGrid");
                 if ((string)grid.Rows[0].Cells["Organization"].Value != "ООО «Пример»")
                     throw new Exception("The wizard must display organization metadata read through the existing scan lease.");
                 Capture(form, "organization-manual.png");
-                grid.CurrentCell = grid.Rows[0].Cells[0];
-                Await((Task)Invoke(form, "SetupManualSelectionAsync"));
+                Invoke(form, "LoadGuidedCash", (string)grid.Rows[0].Tag, 2);
+                Await((Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None));
                 var inventory = (LmGatewayPage)Field(form, "_lmGatewayPage");
                 Await(inventory.RefreshAsync());
                 var overview = (DataGridView)Field(inventory, "_grid");
@@ -407,14 +354,13 @@ public static class WizardFlowCheck
                     throw new Exception("The overview must reuse matched organization metadata without opening a COM lease.");
                 if (!overview.Columns["Organization"].ReadOnly)
                     throw new Exception("Organization metadata must not be editable in the inventory.");
-                ((TabControl)Field(form, "_workspaceTabs")).SelectedIndex = 1;
+                ((TabControl)Field(form, "_workspaceTabs")).SelectedIndex = 2;
                 Capture(form, "organization-inventory.png");
                 grid.Rows.Clear();
-                Invoke(form, "ShowWizardForRegisteredKkt", new LmGatewayKkt { KktSerial = "00105700000001",
-                    KktInn = "1234567894", FnSerial = "7300000000000001", RegistrationConfirmed = true,
-                    Port = "50401", SoftPort = "51401" });
-                if ((string)grid.Rows[0].Cells["Organization"].Value != "ООО «Пример»")
-                    throw new Exception("Opening a registered KKT from inventory must retain cached organization metadata.");
+                Invoke(form, "OpenGuidedCash", "00105700000001", 2);
+                var cash = (ComboBox)Field(form, "_guidedCash");
+                if (!cash.SelectedItem.ToString().Contains("Пример"))
+                    throw new Exception("Opening a registered KKT must retain cached organization metadata.");
             }
         }
         finally { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
@@ -433,7 +379,9 @@ public static class WizardFlowCheck
 
     private static void CheckServiceDeletionSelection(MainForm form)
     {
-        ((CheckBox)Field(form, "_manualFallbackToggle")).Checked = true;
+        Find<AntdUI.Segmented>(form, "workspace-navigation").SelectIndex = 1;
+        Invoke(form, "ShowGuidedStep", 2);
+        Find<CheckBox>(form, "guided-show-ports").Checked = true;
         Invoke(form, "UpdateInstancesGrid", new ApiResponse { IsSuccess = true, StatusCode = 200,
             ResponseBody = "{\"instances\":[{\"id\":\"00105700000001\",\"port\":50401,\"softPort\":51401},{\"id\":\"00105700000002\",\"port\":50402,\"softPort\":51402}]}" });
         var raw = (DataGridView)Field(form, "_manualInstancesGrid");
@@ -441,10 +389,10 @@ public static class WizardFlowCheck
         raw.Rows[1].Selected = true;
         if (Invoke(form, "GetSelectedDeletionCandidate") == null)
             throw new Exception("A raw ESM instance without regData must remain selectable for guarded service deletion.");
-        Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex = 0;
+        Find<AntdUI.Segmented>(form, "workspace-navigation").SelectIndex = 0;
         if (Invoke(form, "GetSelectedDeletionCandidate") != null)
             throw new Exception("A hidden manual service selection must not drive automatic-mode deletion.");
-        Find<AntdUI.Segmented>(form, "wizard-mode").SelectIndex = 1;
+        Find<AntdUI.Segmented>(form, "workspace-navigation").SelectIndex = 1;
         ((TextBox)Field(form, "_baseUrlTextBox")).Text = "http://127.0.0.1:51079";
         if (raw.Rows.Count != 0 || Invoke(form, "GetSelectedDeletionCandidate") != null)
             throw new Exception("A destination change must clear stale deletion candidates.");
@@ -546,5 +494,6 @@ public static class WizardFlowCheck
         { Application.DoEvents(); Thread.Sleep(5); }
         if (!task.IsCompleted) throw new Exception("Wizard UI check timed out.");
         task.GetAwaiter().GetResult();
+        Application.DoEvents();
     }
 }

@@ -62,7 +62,8 @@ namespace EsmTspiot.Shared.Services
         public async Task<SequentialKktDiscovery> DiscoverAsync(
             string baseUrl,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Func<DkktDeviceInfo, Task> whileConnected = null)
         {
             SequentialKktDiscovery discovery = new SequentialKktDiscovery();
             IList<DkktDeviceInfo> lastBlocking = new List<DkktDeviceInfo>();
@@ -156,6 +157,7 @@ namespace EsmTspiot.Shared.Services
                             serial + ".";
                         return discovery;
                     }
+                    if (whileConnected != null) await whileConnected(device);
                     discovery.Targets.Add(new SequentialKktRegistrationTarget
                     {
                         Port = CopyPort(port),
@@ -249,7 +251,8 @@ namespace EsmTspiot.Shared.Services
             string baseUrl,
             SequentialKktDiscovery discovery,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Func<Task> whileConnected = null)
         {
             if (discovery == null)
             {
@@ -297,6 +300,7 @@ namespace EsmTspiot.Shared.Services
                     }
                     if (ContainsExactlyTargets(snapshot.Devices, discovery.Targets))
                     {
+                        if (whileConnected != null) await whileConnected();
                         return true;
                     }
                     if (attempt < _targetPollAttempts)

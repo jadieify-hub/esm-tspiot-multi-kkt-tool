@@ -20,7 +20,12 @@ namespace EsmTspiot.WinForms.Shared
 
         public bool HasRemoteLocalModules
         {
-            get { return ReadRemoteLocalModules().Count > 0; }
+            get
+            {
+                foreach (string endpoint in ReadRemoteLocalModules().Values)
+                    if (!string.IsNullOrEmpty(endpoint)) return true;
+                return false;
+            }
         }
 
         public bool PromptLmSetup(IWin32Window owner, IList<LmGatewayKkt> kkts)
@@ -40,8 +45,51 @@ namespace EsmTspiot.WinForms.Shared
 
         internal LmSetupEditor CreateLmSetupEditor(IList<LmGatewayKkt> kkts, int ordinal, bool restorePlacement = false)
         {
-            return new LmSetupEditor(kkts, ReadRemoteLocalModulesStrict(),
-                GetLmCredentialsForEndpoint, FmuApiMode, restorePlacement, ordinal);
+            var kkt = kkts[0];
+            var newModules = new HashSet<string>();
+            var choices = ReadKktTargets(kkts, newModules: newModules);
+            LmGatewayTarget applied;
+            if (!choices.ContainsKey(KktLmStore.Key(kkt)) && _appliedLmTargets.TryGetValue(kkt.KktSerial, out applied))
+                choices[KktLmStore.Key(kkt)] = LocalModuleTargetAddress.Key(applied.Address, applied.Port);
+            string endpoint;
+            var initial = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (choices.TryGetValue(KktLmStore.Key(kkt), out endpoint))
+                initial.Add(kkt.KktInn, endpoint);
+            var editor = new LmSetupEditor(kkts, initial,
+                GetLmCredentialsForEndpoint, FmuApiMode, true, ordinal);
+            if (newModules.Count > 0) editor.RestoreChoice("", true);
+            return editor;
+        }
+
+        private SortedDictionary<string, string> ReadKktTargets(IList<LmGatewayKkt> kkts,
+            IDictionary<string, string> proposed = null, ISet<string> newModules = null)
+        {
+            if (kkts.Count == 0) return new SortedDictionary<string, string>(StringComparer.Ordinal);
+            return KktLmStore.CreateDefault(_baseUrlProvider()).Resolve(kkts,
+                ReadRemoteLocalModulesStrict(), proposed, newModules: newModules);
+        }
+
+        internal event Action<LmGatewayKkt, string, bool> KktTargetSaved;
+
+        internal void SaveKktTargets(IList<LmGatewayKkt> kkts, IDictionary<string, string> choices,
+            IDictionary<string, LmGatewayCredentials> credentials, IDictionary<string, string> moduleIds = null,
+            ISet<string> newModules = null)
+        {
+            KktLmStore.CreateDefault(_baseUrlProvider()).Save(kkts, choices, moduleIds, newModules);
+            foreach (var kkt in kkts)
+            {
+                string key = KktLmStore.Key(kkt);
+                LmGatewayCredentials value;
+                if (credentials != null && credentials.TryGetValue(key, out value))
+                    _lmSetupCredentials[LmCredentialKey(kkt.KktInn, choices[key])] =
+                        new LmGatewayCredentials { Login = value.Login, Password = value.Password };
+                _guidedChecks.Remove(kkt.KktSerial);
+                bool create = newModules != null && newModules.Contains(key);
+                if (KktTargetSaved != null) KktTargetSaved(kkt, choices[key], create);
+                Log("Сохранён выбор ЛМ для ККТ " + kkt.KktSerial + ": " +
+                    (create ? "новый ЛМ на этом ПК" : choices[key].Length == 0 ? "автоматически" : choices[key]) + ".\r\n");
+            }
+            FillRows(null);
         }
 
         internal void SaveLmSetup(IDictionary<string, string> choices,
@@ -121,11 +169,11 @@ namespace EsmTspiot.WinForms.Shared
             return merged;
         }
 
-        private LmGatewayCredentials GetLmCredentials(string inn)
+        private LmGatewayCredentials GetLmCredentials(LmGatewayKkt kkt)
         {
             string endpoint;
-            ReadRemoteLocalModulesStrict().TryGetValue((inn ?? string.Empty).Trim(), out endpoint);
-            return GetLmCredentialsForEndpoint(inn, endpoint);
+            ReadKktTargets(new[] { kkt }).TryGetValue(KktLmStore.Key(kkt), out endpoint);
+            return GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
         }
 
         private LmGatewayCredentials GetLmCredentialsForEndpoint(string inn, string endpoint)
@@ -152,11 +200,16 @@ namespace EsmTspiot.WinForms.Shared
                 new Dictionary<string, string>(StringComparer.Ordinal));
         }
 
-        private SortedDictionary<string, string> ReadRemoteLocalModules()
+        private SortedDictionary<string, string> ReadRemoteLocalModules(ISet<string> newModules = null)
         {
             try
             {
-                return ReadRemoteLocalModulesStrict();
+                var scope = CopyRegisteredSessionKkts();
+                Uri destination;
+                if (scope.Count == 0 || !Uri.TryCreate(_baseUrlProvider(), UriKind.Absolute, out destination))
+                    return new SortedDictionary<string, string>(StringComparer.Ordinal);
+                return KktLmStore.CreateDefault(destination.AbsoluteUri).Resolve(scope,
+                    ReadRemoteLocalModulesStrict(), displayOnly: true, newModules: newModules);
             }
             catch (Exception ex)
             {
@@ -171,14 +224,14 @@ namespace EsmTspiot.WinForms.Shared
         private IList<LmGatewayKkt> SelectLocalLmKkts(IList<LmGatewayKkt> kkts,
             IDictionary<string, string> remote = null)
         {
-            remote = remote ?? ReadRemoteLocalModulesStrict();
+            remote = remote ?? ReadKktTargets(kkts);
             List<LmGatewayKkt> result = new List<LmGatewayKkt>();
             if (kkts == null) return result;
             for (int index = 0; index < kkts.Count; index++)
             {
                 LmGatewayKkt kkt = kkts[index];
-                string inn = kkt == null ? string.Empty : (kkt.KktInn ?? string.Empty).Trim();
-                if (!remote.ContainsKey(inn)) result.Add(kkt);
+                string endpoint;
+                if (!remote.TryGetValue(KktLmStore.Key(kkt), out endpoint) || string.IsNullOrEmpty(endpoint)) result.Add(kkt);
             }
             return result;
         }
@@ -187,7 +240,7 @@ namespace EsmTspiot.WinForms.Shared
             IDictionary<string, string> endpoints = null)
         {
             IDictionary<string, int> result = plan.CreateTargetApiPortMap();
-            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadRemoteLocalModulesStrict())
+            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadKktTargets(CopyRegisteredSessionKkts()))
             {
                 string host;
                 int port;
@@ -199,8 +252,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private IList<int> ReservedExistingLocalApiPorts(IDictionary<string, string> endpoints = null)
         {
-            endpoints = endpoints ?? ReadRemoteLocalModulesStrict();
-            if (endpoints.Count == 0) return new List<int>();
+            endpoints = endpoints ?? ReadKktTargets(CopyRegisteredSessionKkts());
             var localHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
                 LocalModuleTargetAddress.Local, Environment.MachineName
             };
@@ -216,7 +268,10 @@ namespace EsmTspiot.WinForms.Shared
             {
                 throw new InvalidOperationException("Не удалось определить адреса этого ПК для защиты портов готовых ЛМ.", ex);
             }
-            return CollectReservedExistingApiPorts(endpoints.Values, localHosts);
+            var known = new List<string>(endpoints.Values);
+            foreach (var other in _lastRemoteEndpoints)
+                if (!endpoints.ContainsKey(other.Key)) known.Add(other.Value);
+            return CollectReservedExistingApiPorts(known, localHosts);
         }
 
         private static IList<int> CollectReservedExistingApiPorts(IEnumerable<string> endpoints, ICollection<string> localHosts)
@@ -235,7 +290,7 @@ namespace EsmTspiot.WinForms.Shared
         private IDictionary<string, string> CreateControllerTargetAddresses(IDictionary<string, string> endpoints = null)
         {
             Dictionary<string, string> result = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadRemoteLocalModulesStrict())
+            foreach (KeyValuePair<string, string> pair in endpoints ?? ReadKktTargets(CopyRegisteredSessionKkts()))
             {
                 string host;
                 int port;

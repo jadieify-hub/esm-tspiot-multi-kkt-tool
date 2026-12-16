@@ -162,8 +162,6 @@ namespace EsmTspiot.ServiceProvisioner
 
             HashSet<string> serials = new HashSet<string>(StringComparer.Ordinal);
             HashSet<int> ordinals = new HashSet<int>();
-            Dictionary<string, string> targetsByInn =
-                new Dictionary<string, string>(StringComparer.Ordinal);
             Dictionary<string, string> targetInnsByEndpoint =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             int previousOrdinal = 0;
@@ -207,15 +205,8 @@ namespace EsmTspiot.ServiceProvisioner
                     string endpoint = LocalModuleTargetAddress.Key(
                         item.TargetLocalModuleAddress,
                         item.TargetLocalModulePort);
-                    string existingEndpoint;
                     string existingInn;
-                    if (targetsByInn.TryGetValue(item.Inn, out existingEndpoint) &&
-                        !string.Equals(existingEndpoint, endpoint,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        result.Add("Контроллеры одного ИНН направлены на разные ЛМ.");
-                    }
-                    else if (targetInnsByEndpoint.TryGetValue(
+                    if (targetInnsByEndpoint.TryGetValue(
                             endpoint,
                             out existingInn) &&
                         !string.Equals(existingInn, item.Inn, StringComparison.Ordinal))
@@ -224,7 +215,6 @@ namespace EsmTspiot.ServiceProvisioner
                     }
                     else
                     {
-                        targetsByInn[item.Inn] = endpoint;
                         targetInnsByEndpoint[endpoint] = item.Inn;
                     }
                 }

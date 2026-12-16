@@ -17,7 +17,7 @@ namespace EsmTspiot.WinForms.Shared
         private readonly ToolTip _summaryTip = new ToolTip();
 
         internal LmSetupEditor(IList<LmGatewayKkt> kkts, IDictionary<string, string> remote,
-            Func<string, string, LmGatewayCredentials> credentials, bool fmuApiMode, bool restorePlacement, int firstOrdinal = 0)
+            Func<string, string, LmGatewayCredentials> credentials, bool fmuApiMode, bool restorePlacement, int firstOrdinal = 0, bool allowNewModule = true)
         {
             _credentials = credentials;
             Dock = DockStyle.Top;
@@ -55,7 +55,7 @@ namespace EsmTspiot.WinForms.Shared
                 _groups.Add(fields);
                 groups.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 int row = groups.RowCount++;
-                groups.Controls.Add(BuildGroup(fields, pair.Value, endpoint, restorePlacement, firstOrdinal + row), 0, row);
+                groups.Controls.Add(BuildGroup(fields, pair.Value, endpoint, restorePlacement, firstOrdinal + row, allowNewModule), 0, row);
             }
 
 
@@ -130,7 +130,7 @@ namespace EsmTspiot.WinForms.Shared
             base.Dispose(disposing);
         }
 
-        private Control BuildGroup(InnFields fields, IList<string> serials, string endpoint, bool restorePlacement, int ordinal)
+        private Control BuildGroup(InnFields fields, IList<string> serials, string endpoint, bool restorePlacement, int ordinal, bool allowNewModule)
         {
             var group = new TableLayoutPanel {
                 Name = "lm-group-" + fields.Inn, Dock = DockStyle.Top, AutoSize = true,
@@ -152,7 +152,8 @@ namespace EsmTspiot.WinForms.Shared
             identity.Controls.Add(fields.Kkts, 0, 1);
             header.Controls.Add(identity, 0, 0);
             SetSummary(fields, serials, null);
-            OperatorTheme.Segments(fields.Placement, "На этом ПК", "Готовый ЛМ");
+            if (allowNewModule) OperatorTheme.Segments(fields.Placement, "Авто", "Готовый ЛМ", "Новый ЛМ");
+            else OperatorTheme.Segments(fields.Placement, "На этом ПК", "Готовый ЛМ");
             fields.Placement.AccessibleName = "Размещение ЛМ для ИНН " + fields.Inn;
             fields.Placement.Name = "lm-placement-" + fields.Inn;
             fields.Placement.Height = 29;
@@ -248,13 +249,40 @@ namespace EsmTspiot.WinForms.Shared
             table.Controls.Add(OperatorTheme.Input(input), column + 1, row);
         }
 
+        internal bool NewModule { get { return _groups[0].Placement.SelectIndex == 2; } }
+
+        internal void RestoreChoice(string endpoint, bool newModule = false)
+        {
+            var fields = _groups[0];
+            string host;
+            int port;
+            bool existing = LocalModuleTargetAddress.TryParseEndpoint(endpoint, out host, out port);
+            _creating = true;
+            try
+            {
+                fields.SavedEndpoint = endpoint;
+                if (existing)
+                {
+                    fields.Host.Text = host;
+                    fields.Port.Text = port.ToString(CultureInfo.InvariantCulture);
+                }
+                fields.Placement.SelectIndex = newModule ? 2 : existing ? 1 : 0;
+                fields.Endpoint = null;
+                UpdateEndpoint(fields);
+            }
+            finally { _creating = false; }
+            OnInputsChanged();
+        }
+
         private void UpdateEndpoint(InnFields fields)
         {
             bool existing = fields.Placement.SelectIndex == 1;
             fields.EndpointFields.Visible = existing;
             fields.LocalHint.Visible = !existing;
-            fields.LocalHint.Text = string.IsNullOrEmpty(fields.SavedEndpoint)
-                ? "Адрес и порт назначаются автоматически."
+            fields.LocalHint.Text = fields.Placement.SelectIndex == 2
+                ? "При запуске настройки будет установлен отдельный ЛМ на этом ПК. Текущий ЛМ останется на месте."
+                : string.IsNullOrEmpty(fields.SavedEndpoint)
+                ? "Использовать подходящий ЛМ или установить его на этом ПК."
                 : "Адрес и порт назначаются автоматически. Ранее указан ЛМ " + fields.SavedEndpoint + ".";
             _summaryTip.SetToolTip(fields.LocalHint, fields.LocalHint.Text);
             string endpoint = string.Empty;

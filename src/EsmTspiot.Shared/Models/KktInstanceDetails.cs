@@ -2,6 +2,7 @@ namespace EsmTspiot.Shared.Models
 {
     public sealed class KktInstanceDetails
     {
+        public string Version { get; set; }
         public string State { get; set; }
         public string ClientPort { get; set; }
         public KktRegistrationData RegistrationData { get; set; }

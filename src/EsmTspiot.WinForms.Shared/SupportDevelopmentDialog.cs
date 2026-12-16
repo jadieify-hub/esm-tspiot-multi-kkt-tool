@@ -20,7 +20,16 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Button _closeButton = new Button();
         private readonly Image _qrImage;
 
-        public SupportDevelopmentDialog()
+        public SupportDevelopmentDialog() : this(null) { }
+
+        internal static void ShowResult(Form owner, string summary)
+        {
+            if (owner == null || owner.IsDisposed || owner.Disposing) return;
+            using (var dialog = new SupportDevelopmentDialog(summary))
+                dialog.ShowDialog(owner);
+        }
+
+        private SupportDevelopmentDialog(string summary)
         {
             Text = "Поддержать разработку";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -49,7 +58,7 @@ namespace EsmTspiot.WinForms.Shared
             _urlTextBox.Dock = DockStyle.Fill;
             _urlTextBox.Margin = new Padding(0, 3, 8, 3);
 
-            _copyButton.Text = "Скопировать ссылку";
+            _copyButton.Text = summary == null ? "Скопировать ссылку" : "Копировать";
             _copyButton.AutoSize = true;
             _copyButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _copyButton.Click += delegate { CopySupportUrl(); };
@@ -104,7 +113,31 @@ namespace EsmTspiot.WinForms.Shared
             root.Controls.Add(_copyStatusLabel, 0, 2);
             root.Controls.Add(offlineNotice, 0, 3);
             root.Controls.Add(OperatorTheme.DialogActions(_closeButton), 0, 4);
-            Controls.Add(root);
+            if (summary == null) Controls.Add(root);
+            else
+            {
+                Text = "Результат настройки";
+                ClientSize = new Size(740, 498);
+                offlineNotice.Text = "Поддержать разработку";
+                var result = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+                result.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                result.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 404));
+                var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                    Padding = new Padding(12, 14, 0, 12) };
+                left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                left.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                left.Controls.Add(new Label { Text = "Итоги настройки", ForeColor = OperatorTheme.Ink,
+                    AutoSize = true, Font = new Font(Font.FontFamily, 14F, FontStyle.Bold) }, 0, 0);
+                var report = new TextBox { Name = "setup-summary", ReadOnly = true, Multiline = true,
+                    Text = summary, AccessibleName = "Итоги по кассам", Dock = DockStyle.Fill,
+                    BorderStyle = BorderStyle.None, BackColor = OperatorTheme.Surface, ForeColor = OperatorTheme.Ink,
+                    ScrollBars = ScrollBars.Vertical, Margin = new Padding(4, 16, 0, 0) };
+                left.Controls.Add(report, 0, 1);
+                result.Controls.Add(left, 0, 0);
+                result.Controls.Add(root, 1, 0);
+                Controls.Add(result);
+                ActiveControl = _closeButton;
+            }
 
             AcceptButton = _closeButton;
             CancelButton = _closeButton;

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
@@ -155,6 +155,24 @@ function Test-AllowedSecretHit {
     $relative = Get-RelativeRepositoryPath $Hit.Path
     $text = $Hit.Text
 
+    if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmCatalogControl.cs") {
+        return $text.Trim() -cin @(
+            'return value == null ? null : new LmGatewayCredentials { Login = value.Login, Password = value.Password };',
+            'LmCatalogResult fresh = await _discovery.DiscoverAsync(_references, GetCredentials, cancellation.Token, progress);',
+            'dialog.ValidateValues = (login, password) =>',
+            'string.IsNullOrWhiteSpace(login) || login.Contains(":") || string.IsNullOrEmpty(password) ?',
+            'Password = dialog.SecondValue',
+            'internal LmCatalogInputDialog(string caption, string firstLabel, string secondLabel, bool password)',
+            '_second.UseSystemPasswordChar = password;',
+            'var confirm = new Button { Text = password ? "Проверить" : "Сохранить" };'
+        )
+    }
+    if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmCatalogDiscovery.cs") {
+        return $text.Trim() -cin @(
+            'credentials.Login + ":" + credentials.Password));',
+            'request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);'
+        )
+    }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayPage.Server.cs") {
         return $text.Trim() -ceq 'CancellationToken windowCancellation = lifetime.Token;'
     }
@@ -307,7 +325,7 @@ if ($bindingDialog -notmatch 'UseSystemPasswordChar\s*=\s*true') {
 }
 $overviewSetupSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot "src/EsmTspiot.WinForms.Shared/LmGatewayPage.Wizard.cs"))
 if ($gatewayPageServices -notmatch '(?s)Task StartAutomaticSetupAsync\(\).*?OpenOverviewLmEditor\(' -or
-    $overviewSetupSource -notmatch '(?s)Task ApplyOverviewLmAsync\(\).*?SameRegisteredKkt.*?RunFullAutomaticLocalSetupFromHostAsync') {
+    $overviewSetupSource -notmatch '(?s)Task ApplyOverviewLmAsync\(bool apply\).*?SameRegisteredKkt.*?SaveKktTargets.*?if \(!apply\) return;.*?ReadDiagnosticKktAsync.*?SameRegisteredKkt.*?RunFullAutomaticLocalSetupFromHostAsync') {
     throw "The inventory editor must verify a single registered KKT and use the shared controller/MSI workflow."
 }
 $automaticRequestCount = ([regex]::Matches(

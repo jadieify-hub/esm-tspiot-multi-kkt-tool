@@ -39,20 +39,24 @@ namespace EsmTspiot.WinForms.Shared
         internal IDictionary<string, string> KktStates { get; private set; }
         internal IList<string> FailedSerials { get; private set; }
         internal ISet<string> RemoteModuleInns { get; private set; }
+        internal readonly Dictionary<string, int> RecoverySteps = new Dictionary<string, int>();
+        internal readonly HashSet<string> RemoteSerials = new HashSet<string>(StringComparer.Ordinal);
 
         internal void RecordKktStates(IList<LmGatewayKkt> kkts,
             IDictionary<string, LocalModuleMsiProvisioningItemResult> modules,
             IDictionary<string, LmGatewayBindingStatus> bindings)
         {
             KktStates.Clear();
+            RecoverySteps.Clear();
             FailedSerials.Clear();
             foreach (LmGatewayKkt kkt in kkts)
             {
                 string state;
                 bool failed = false;
-                LocalModuleMsiProvisioningItemResult module;
+                LocalModuleMsiProvisioningItemResult module = null;
+                bool existing = RemoteSerials.Contains(kkt.KktSerial) || RemoteModuleInns.Contains(kkt.KktInn);
                 LmGatewayBindingStatus binding;
-                if (modules.TryGetValue(kkt.KktInn, out module) && module.Status != LmServiceProvisioningStatus.Succeeded)
+                if (!existing && modules.TryGetValue(kkt.KktInn, out module) && module.Status != LmServiceProvisioningStatus.Succeeded)
                 {
                     if (module.Status == LmServiceProvisioningStatus.Cancelled)
                         state = "Установка ЛМ отложена";
@@ -64,7 +68,7 @@ namespace EsmTspiot.WinForms.Shared
                     failed = module.Status != LmServiceProvisioningStatus.Cancelled;
                 }
                 else if (FmuApiMode)
-                    state = RemoteModuleInns.Contains(kkt.KktInn) ? "Адрес готового ЛМ учтён; контроллеры пропущены"
+                    state = existing ? "Адрес готового ЛМ учтён; контроллеры пропущены"
                         : module != null && module.Status == LmServiceProvisioningStatus.Succeeded
                             ? "ЛМ подготовлен; контроллеры пропущены" : Cancelled ? "Состояние ЛМ не подтверждено" : "Подготовка ЛМ не запускалась";
                 else if (bindings.TryGetValue(kkt.KktSerial, out binding))
@@ -86,6 +90,12 @@ namespace EsmTspiot.WinForms.Shared
                     state = "Контроллер не настроен";
                     failed = Controllers.FailedSerials.Contains(kkt.KktSerial);
                 }
+                int step = 3;
+                if (bindings.TryGetValue(kkt.KktSerial, out binding))
+                    step = binding == LmGatewayBindingStatus.BindingAccepted || binding == LmGatewayBindingStatus.BindingObserved ||
+                        binding == LmGatewayBindingStatus.BindingVerified ? 6 : 5;
+                else if (Controllers != null) step = Controllers.ReadyAssignments.ContainsKey(kkt.KktSerial) ? 5 : 4;
+                RecoverySteps[kkt.KktSerial] = step;
                 KktStates[kkt.KktSerial] = state;
                 if (failed) FailedSerials.Add(kkt.KktSerial);
             }
@@ -107,8 +117,7 @@ namespace EsmTspiot.WinForms.Shared
                 text.Append((Controllers == null
                         ? "контроллеры не запускались."
                         : Controllers.FormatSummary()) +
-                    " Готовность ЛМ по ЕСМ не проверялась; " +
-                    "диагностика доступна отдельной кнопкой.");
+                    (EsmLines.Count > 0 ? "" : " Готовность ЛМ по ЕСМ не проверялась; диагностика доступна отдельной кнопкой."));
             }
             if (!Complete && !string.IsNullOrEmpty(IncompleteReason))
                 text.Append((FmuApiMode
@@ -471,18 +480,26 @@ namespace EsmTspiot.WinForms.Shared
                 IList<LmGatewayKkt> registeredKkts,
                 CancellationToken cancellation,
                 IDictionary<string, string> choices = null,
-                Func<CancellationToken, Task> confirmTargetsAndSave = null,
-                IDictionary<string, LmGatewayCredentials> confirmedCredentials = null)
+                Func<CancellationToken, IDictionary<string, string>, Task> confirmTargetsAndSave = null,
+                IDictionary<string, LmGatewayCredentials> confirmedCredentials = null,
+                ISet<string> newModules = null, bool automatic = false)
         {
             bool fmuApiMode = FmuApiMode;
             if (registeredKkts == null || registeredKkts.Count == 0)
                 throw new InvalidOperationException(
                     "В ЕСМ нет зарегистрированных ККТ для настройки.");
 
-            SortedDictionary<string, string> targets = ReadRemoteLocalModulesStrict();
-            if (choices != null) targets = MergeLmEndpoints(targets, choices);
+            SortedDictionary<string, string> targets = ReadKktTargets(registeredKkts, choices);
+            var externalPorts = new HashSet<int>();
+            var moduleIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var verified = await CheckAutomaticTargetsAsync(registeredKkts, targets, choices, confirmedCredentials,
+                moduleIds, externalPorts, cancellation, newModules, automatic);
+            var pending = new List<LmGatewayKkt>();
+            foreach (var kkt in registeredKkts)
+                if (!verified.Contains(kkt.KktSerial)) pending.Add(kkt);
             IList<LmGatewayKkt> localLmKkts = SelectLocalLmKkts(registeredKkts, targets);
             IList<int> reservedPorts = localLmKkts.Count == 0 ? new List<int>() : ReservedExistingLocalApiPorts(targets);
+            foreach (int port in externalPorts) reservedPorts.Add(port);
             if (localLmKkts.Count > 0 && !RequireDotNetForLocalModule(this))
                 throw new InvalidOperationException(
                     "Не установлен .NET Framework 4.8 — он нужен для ЛМ ЧЗ. " +
@@ -493,7 +510,10 @@ namespace EsmTspiot.WinForms.Shared
             var localInns = new HashSet<string>(StringComparer.Ordinal);
             foreach (LmGatewayKkt kkt in localLmKkts) localInns.Add(kkt.KktInn);
             foreach (LmGatewayKkt kkt in registeredKkts)
+            {
                 if (!localInns.Contains(kkt.KktInn)) outcome.RemoteModuleInns.Add(kkt.KktInn);
+                if (!localLmKkts.Contains(kkt)) outcome.RemoteSerials.Add(kkt.KktSerial);
+            }
             _lastAutomaticLocalModuleLines.Clear();
             _lastMsiItemResults.Clear();
             LocalModuleMsiOperatorInventorySnapshot inventory = localLmKkts.Count == 0
@@ -526,7 +546,7 @@ namespace EsmTspiot.WinForms.Shared
             bool installationApproved = RequiresLocalModuleInstallation(plan, inventory);
             if (plan.Assignments.Count > 0)
             {
-                bool installerReady = installationApproved
+                bool installerReady = installationApproved && !automatic
                     ? ConfirmLocalModuleInstallerForInstallation(FindForm(),
                         DescribeAutomaticLmPlan(plan, inventory, registeredKkts, targets, fmuApiMode))
                     : RequireLocalModuleInstaller(FindForm());
@@ -541,7 +561,7 @@ namespace EsmTspiot.WinForms.Shared
 
             cancellation.ThrowIfCancellationRequested();
             if (confirmTargetsAndSave != null)
-                await confirmTargetsAndSave(cancellation).ConfigureAwait(true);
+                await confirmTargetsAndSave(cancellation, moduleIds).ConfigureAwait(true);
             foreach (LmGatewayKkt kkt in registeredKkts)
                 _lastLmStates.Remove(kkt.KktSerial);
             DirectControllerSetupOutcome controllers = null;
@@ -562,12 +582,19 @@ namespace EsmTspiot.WinForms.Shared
                     },
                     async delegate(CancellationToken operationCancellation)
                     {
-                        controllers =
+                        controllers = pending.Count == 0 ? new DirectControllerSetupOutcome() :
                             await EnsureDirectControllersFromHostAsync(
-                                registeredKkts,
+                                pending,
                                 CreateControllerTargetPorts(plan, targets),
                                 operationCancellation,
                                 targetLmEndpoints: targets).ConfigureAwait(true);
+                        controllers.ExpectedKktCount = registeredKkts.Count;
+                        foreach (var serial in verified)
+                        {
+                            controllers.ReadyCount++;
+                            controllers.BindingStates[serial] = LmGatewayBindingStatus.BindingVerified;
+                            Log("ККТ " + serial + " · маршрут подтверждён, повторная настройка пропущена.\r\n");
+                        }
                         outcome.Controllers = controllers;
                         return DirectControllerSetupPolicy.IsComplete(
                             registeredKkts.Count,
@@ -579,17 +606,17 @@ namespace EsmTspiot.WinForms.Shared
                     {
                         if (controllers == null) return false;
                         await BindReadyDirectControllersAsync(
-                            registeredKkts,
+                            pending,
                             controllers,
                             operationCancellation,
                             credentialsForTarget: delegate(LmGatewayKkt kkt)
                             {
                                 LmGatewayCredentials approved;
                                 if (confirmedCredentials != null &&
-                                    confirmedCredentials.TryGetValue(kkt.KktInn, out approved))
+                                    confirmedCredentials.TryGetValue(KktLmStore.Key(kkt), out approved))
                                     return new LmGatewayCredentials { Login = approved.Login, Password = approved.Password };
                                 string endpoint;
-                                targets.TryGetValue(kkt.KktInn, out endpoint);
+                                targets.TryGetValue(KktLmStore.Key(kkt), out endpoint);
                                 return GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
                             }).ConfigureAwait(true);
                         FinalizeDirectControllerOutcome(controllers);
@@ -612,6 +639,8 @@ namespace EsmTspiot.WinForms.Shared
                 : coordinated.IncompleteReason;
             outcome.RecordKktStates(registeredKkts, _lastMsiItemResults,
                 controllers == null ? new Dictionary<string, LmGatewayBindingStatus>() : controllers.BindingStates);
+            foreach (var kkt in registeredKkts)
+                _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, RecoveryStep = outcome.RecoverySteps[kkt.KktSerial] };
             for (int index = 0;
                 index < _lastAutomaticLocalModuleLines.Count;
                 index++)
@@ -621,12 +650,14 @@ namespace EsmTspiot.WinForms.Shared
             foreach (var assignment in plan.Assignments)
                 if (!_lastMsiItemResults.ContainsKey(assignment.Inn))
                     outcome.LocalModuleLines.Add("ИНН " + assignment.Inn + ": результат установки ЛМ не получен.");
+            if (automatic && outcome.Complete && !fmuApiMode)
+                await FinishAutomaticModulesAsync(registeredKkts, targets, plan, outcome, cancellation);
             string completionStatus = outcome.Cancelled ? "Настройка остановлена. Подтверждённые действия сохранены." : outcome.Complete
                 ? fmuApiMode
                     ? "Подготовка FMU-API завершена: ККТ зарегистрированы, размещение ЛМ ЧЗ учтено. " +
                         "FMU-API и инициализация ЛМ настраиваются отдельно."
                     : "Настройка завершена: размещение ЛМ ЧЗ учтено, контроллеры настроены, " +
-                        "параметры привязки применены. Готовность ЛМ проверяется отдельно."
+                        "параметры привязки применены. Состояние ЛМ указано в результате."
                 : (fmuApiMode ? "Подготовка FMU-API не завершена: "
                     : "Настройка завершена частично: ") +
                     outcome.IncompleteReason + ". Проверьте журнал.";
@@ -655,6 +686,77 @@ namespace EsmTspiot.WinForms.Shared
             _statusLabel.Text = completionStatus;
 
             return outcome;
+        }
+
+        private async Task FinishAutomaticModulesAsync(IList<LmGatewayKkt> kkts, IDictionary<string, string> targets,
+            LocalModuleMsiPlan plan, FullAutomaticLocalSetupOutcome outcome, CancellationToken cancellation)
+        {
+            var localPorts = plan.CreateTargetApiPortMap();
+            var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kkt in kkts)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string target;
+                if (!targets.TryGetValue(KktLmStore.Key(kkt), out target) || string.IsNullOrEmpty(target))
+                    target = LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, localPorts[kkt.KktInn]);
+                string result;
+                try
+                {
+                    _statusLabel.Text = "ККТ " + kkt.KktSerial + " · проверяем привязку и состояние ЛМ " + target + "…";
+                    result = await FinishAutomaticModuleAsync(kkt, target, attempted, cancellation);
+                    if (result == "Идёт инициализация") outcome.EsmLocalModulePendingCount++;
+                }
+                catch (Exception ex)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    result = "Проверьте ЛМ. " + SensitiveDataMasker.Mask(ex.Message);
+                    outcome.Complete = false;
+                    outcome.IncompleteReason = "проверьте результат по кассам";
+                    outcome.FailedSerials.Add(kkt.KktSerial);
+                }
+                outcome.KktStates[kkt.KktSerial] = result;
+                outcome.EsmLines.Add("ККТ " + kkt.KktSerial + " · ЛМ " + target + " · " + result);
+            }
+        }
+
+        private async Task<string> FinishAutomaticModuleAsync(LmGatewayKkt kkt, string target,
+            ISet<string> attempted, CancellationToken cancellation)
+        {
+            string url = _baseUrlProvider();
+            var observed = await _readbackWorkflow.ReadAsync(url, kkt, null, null, cancellation);
+            RecordLmState(kkt, observed);
+            if (!MatchesLm(observed, target))
+                throw new InvalidOperationException("ЕСМ не подтвердил адрес выбранного ЛМ. " + observed.Details);
+            if (MatchesReadyLm(observed, target)) return "ЛМ готов";
+            if (string.Equals(observed.LmStatus, "initialization", StringComparison.OrdinalIgnoreCase))
+                return "Идёт инициализация";
+            if (!string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(LmContourReadbackPolicy.DescribeStatus(observed.LmStatus));
+
+            var fresh = await ReadDiagnosticKktAsync(url, kkt.KktSerial, cancellation);
+            if (!SameRegisteredKkt(kkt, fresh))
+                throw new InvalidOperationException("Перед инициализацией изменились данные кассы.");
+            Version version;
+            if (!Version.TryParse(fresh.EsmVersion, out version) || version < new Version(1, 6, 4, 3))
+                throw new InvalidOperationException("Для запуска инициализации нужен ЕСМ 1.6.4.3 или новее. Проверьте версию ЕСМ.");
+            var module = await CheckGuidedTargetAsync(kkt, target, KktLmStore.CreateDefault(url).ModuleId(kkt, target),
+                GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
+            if (!module.IsUnconfigured)
+                throw new InvalidOperationException("Состояние ЛМ изменилось. Повторите проверку.");
+            if (!attempted.Add(target))
+                throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
+            cancellation.ThrowIfCancellationRequested();
+            _statusLabel.Text = "ККТ " + kkt.KktSerial + " · запускаем инициализацию ЛМ " + target + "…";
+            var response = await _apiClient.InitializeLmAsync(url, kkt.InstanceId, cancellation);
+            LmGatewayReadbackObservation after = null;
+            string message = await _readbackWorkflow.ReadInitializationResultAsync(url, kkt, response, cancellation,
+                value => after = value);
+            if (after != null) RecordLmState(kkt, after);
+            if (MatchesReadyLm(after, target)) return "ЛМ готов";
+            if (MatchesLm(after, target) && string.Equals(after.LmStatus, "initialization", StringComparison.OrdinalIgnoreCase) ||
+                response != null && response.StatusCode == 409 && TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2073))
+                return "Идёт инициализация";
+            throw new InvalidOperationException(message);
         }
 
         private string ResolveInstallVolume(
@@ -711,14 +813,19 @@ namespace EsmTspiot.WinForms.Shared
             {
                 lines.Append(kkt.KktSerial).Append(" · ИНН ").Append(kkt.KktInn).Append(" · ");
                 LocalModuleMsiAssignment item;
-                if (assignments.TryGetValue(kkt.KktInn, out item))
+                string endpoint;
+                if (remote.TryGetValue(KktLmStore.Key(kkt), out endpoint) && !string.IsNullOrEmpty(endpoint))
+                    lines.Append(endpoint).Append(" · готовый ЛМ");
+                else if (assignments.TryGetValue(kkt.KktInn, out item))
                 {
                     lines.Append("127.0.0.1:").Append(item.ApiPort).Append(" · ");
                     if (!describedInns.Add(item.Inn)) lines.Append("общий ЛМ");
                     else if (IsModuleAlreadyInstalled(item, inventory)) lines.Append("использовать установленный ЛМ");
                     else lines.Append("установить ЛМ");
                 }
-                else lines.Append(remote[kkt.KktInn]).Append(" · готовый ЛМ");
+                else if (remote.TryGetValue(kkt.KktInn, out endpoint))
+                    lines.Append(endpoint).Append(" · готовый ЛМ");
+                else throw new InvalidOperationException("Не выбрано размещение ЛМ для ККТ " + kkt.KktSerial);
                 lines.AppendLine();
             }
             lines.AppendLine().AppendLine(fmuApiMode ? "Контроллеры и привязка к ЕСМ пропускаются."
@@ -834,7 +941,7 @@ namespace EsmTspiot.WinForms.Shared
                 _statusLabel.Text = "Установка независимых ЛМ ЧЗ...";
             else if (stage == LmAutomaticSetupStage.EsmBinding)
                 _statusLabel.Text = "Привязка контроллеров к ЕСМ...";
-            else if (stage == LmAutomaticSetupStage.InitializationDeferred)
+            else if (stage == LmAutomaticSetupStage.InitializationDeferred && FmuApiMode)
                 _statusLabel.Text = "Инициализация ЛМ выполняется отдельно.";
         }
 

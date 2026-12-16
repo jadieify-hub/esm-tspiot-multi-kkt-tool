@@ -235,17 +235,17 @@ namespace EsmTspiot.WinForms.Shared
         public async Task<IList<LmGatewayKkt>>
             DiscoverRegisteredKktsForAutomaticPlanAsync(
             string baseUrl,
-            CancellationToken cancellation)
+            CancellationToken cancellation,
+            IDictionary<string, ApiResponse> connectedReads = null, bool checkDriver = false)
         {
             LmGatewayDiscovery discovery = await DiscoverKktsAsync(
-                baseUrl,
-                null,
-                cancellation);
+                baseUrl, null, cancellation, connectedReads: connectedReads);
             if (!discovery.IsSuccessful)
             {
                 throw new InvalidOperationException(discovery.ErrorMessage);
             }
 
+            if (checkDriver) await ReadUnavailableCardsAsync(baseUrl, discovery, cancellation);
             List<LmGatewayKkt> result = new List<LmGatewayKkt>();
             for (int index = 0; index < discovery.Items.Count; index++)
             {
@@ -340,12 +340,14 @@ namespace EsmTspiot.WinForms.Shared
             public IList<DirectControllerProvisioningItemRequest> Controllers;
             public readonly Dictionary<string, string> ControllerStates = new Dictionary<string, string>(StringComparer.Ordinal);
             public SortedDictionary<string, string> Remote;
+            public readonly HashSet<string> NewModules = new HashSet<string>();
             public bool HelperAvailable;
             public string HelperReason;
         }
 
-        private async Task<LiveServices> ReadLiveServicesAsync(bool includeServices, CancellationToken cancellation)
+        private async Task<LiveServices> ReadLiveServicesAsync(bool includeServices, IList<LmGatewayKkt> kkts, CancellationToken cancellation)
         {
+            string destination = _baseUrlProvider();
             try
             {
                 return await Task.Run(async delegate
@@ -390,7 +392,7 @@ namespace EsmTspiot.WinForms.Shared
                                 service.State == 1 ? "остановлена" : "состояние SCM " + service.State.ToString();
                         }
                     }
-                    snapshot.Remote = ReadRemoteLocalModulesStrict();
+                    snapshot.Remote = KktLmStore.CreateDefault(destination).Resolve(kkts, ReadRemoteLocalModulesStrict(), displayOnly: true, newModules: snapshot.NewModules);
                     return snapshot;
                 }, cancellation);
             }
@@ -1038,8 +1040,11 @@ namespace EsmTspiot.WinForms.Shared
             _selectLocalModuleInstallerButton.Enabled = idle;
             _installControllerButton.Enabled = idle && selectedSession != null && selectedSession.Kkt.RegistrationConfirmed;
             UpdateManualStageActionState(idle, hasKkts);
-            _readbackEsmButton.Enabled = idle && selectedSession != null && !FmuApiMode;
-            _initializeLmButton.Enabled = _readbackEsmButton.Enabled && selectedSession.Kkt.RegistrationConfirmed;
+            var selectedIssue = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayDiscoveryIssue;
+            bool directCheck = DirectCheckAddress(selectedIssue) != null;
+            _readbackEsmButton.Text = directCheck ? "Проверить ЛМ напрямую" : "Диагностика ЛМ";
+            _readbackEsmButton.Enabled = idle && (directCheck || (selectedSession != null && !FmuApiMode));
+            _initializeLmButton.Enabled = idle && !FmuApiMode && selectedSession != null && selectedSession.Kkt.RegistrationConfirmed;
             string scope = selectedSession != null ? "ККТ " + selectedSession.Kkt.KktSerial
                 : selected != null ? "ККТ " + selected.KktSerial : "ККТ не выбрана";
             string controllerState = null;
@@ -1051,7 +1056,9 @@ namespace EsmTspiot.WinForms.Shared
             _serviceToolTip.SetToolTip(_initializeLmButton, scope + ". Запросить инициализацию ЛМ через ЕСМ.");
             _checkGismtButton.Enabled = idle && selectedSession != null && selectedSession.Kkt.RegistrationConfirmed;
             _serviceToolTip.SetToolTip(_checkGismtButton, scope + ". Проверить код маркировки через ЕСМ без сканирования и чека.");
-            _serviceToolTip.SetToolTip(_readbackEsmButton, scope + ". Прочитать состояние через ЕСМ без изменения настроек.");
+            _serviceToolTip.SetToolTip(_readbackEsmButton, directCheck
+                ? "Проверить API ЛМ по учтённому адресу без обращения к ККТ."
+                : scope + ". Прочитать состояние через ЕСМ без изменения настроек.");
             bool serviceActions = idle && !_serviceInventoryStale && !_legacyInventoryStale;
             _bindButton.Enabled = serviceActions && !FmuApiMode && selectedSession != null && managed &&
                 selected.IsRunning && selected.IsReady;
@@ -1065,7 +1072,6 @@ namespace EsmTspiot.WinForms.Shared
             string setupReason = scope + (FmuApiMode
                 ? ". Открыть настройку ЛМ ЧЗ для FMU-API."
                 : ". Открыть настройку подключения к ЛМ ЧЗ.");
-            var selectedIssue = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayDiscoveryIssue;
             string detailsScope = selectedIssue == null ? scope : "Экземпляр ЕСМ " + selectedIssue.InstanceId;
             _serviceToolTip.SetToolTip(_showDetailsButton, detailsScope + ". Открыть сведения о выбранной строке.");
             _setupActionHintLabel.Text = FmuApiMode

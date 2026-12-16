@@ -35,7 +35,7 @@ public static class CompactLayoutCheck
                 throw new Exception("Navigation must fit its compact row without clipping.");
             var page = (LmGatewayPage)Field(form, "_lmGatewayPage");
             Await(page.RefreshAsync());
-            ((TabControl)Field(form, "_workspaceTabs")).SelectedIndex = 1;
+            ((TabControl)Field(form, "_workspaceTabs")).SelectedIndex = 2;
             form.Size = new Size(920, 640);
             Application.DoEvents();
             var grid = (DataGridView)Field(page, "_grid");

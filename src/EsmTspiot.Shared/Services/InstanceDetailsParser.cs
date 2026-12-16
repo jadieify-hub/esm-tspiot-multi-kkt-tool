@@ -53,6 +53,7 @@ namespace EsmTspiot.Shared.Services
 
                 details = new KktInstanceDetails
                 {
+                    Version = ToText(GetValue(root, "version")).Trim(),
                     State = ToText(state).Trim(),
                     ClientPort = ToText(clientPort),
                     RegistrationData = ParseRegistrationData(regData)
@@ -88,6 +89,7 @@ namespace EsmTspiot.Shared.Services
 
                     details = new KktInstanceDetails
                     {
+                        Version = ToText(GetProperty(root, "version")).Trim(),
                         State = ToText(state).Trim(),
                         ClientPort = ToText(clientPort),
                         RegistrationData = hasRegData && regData.ValueKind == JsonValueKind.Object

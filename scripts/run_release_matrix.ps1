@@ -47,6 +47,7 @@ try {
             "tests\EsmTspiot.Shared.Tests\Program.cs").Path
         $sharedSources += (Resolve-Path `
             "tests\EsmTspiot.Shared.Tests\ReleaseUpdateTests.cs").Path
+        $sharedSources += (Resolve-Path "tests\EsmTspiot.Shared.Tests\DirectRouteTests.cs").Path
         $sharedNet48Exe = Join-Path $temporaryRoot "SharedTests-net48.exe"
         $cscArguments = @(
             "/nologo",

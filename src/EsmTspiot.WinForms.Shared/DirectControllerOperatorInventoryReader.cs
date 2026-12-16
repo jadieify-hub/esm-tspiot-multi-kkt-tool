@@ -86,19 +86,9 @@ namespace EsmTspiot.WinForms.Shared
             IList<TcpListenerSnapshotItem> listeners = ReadForeignListeners(
                 saved,
                 serviceInventory);
-            DirectControllerPlan plan = targetLmPortsByInn == null
-                ? DirectControllerPlanner.Build(
-                    kkts,
-                    saved,
-                    serviceInventory,
-                    listeners)
-                : DirectControllerPlanner.Build(
-                    kkts,
-                    saved,
-                    serviceInventory,
-                    listeners,
-                    targetLmPortsByInn,
-                    targetLmAddressesByInn);
+            DirectControllerPlan plan = DirectControllerPlanner.Build(
+                kkts, saved, serviceInventory, listeners,
+                targetLmPortsByInn, targetLmAddressesByInn);
             int rejected = plan.ValidationMessages.IndexOf(
                 DirectControllerPlanner.OfficialServiceNotVerifiedMessage);
             if (rejected >= 0)
@@ -273,6 +263,7 @@ namespace EsmTspiot.WinForms.Shared
                 source.GrpcPort != DirectControllerIdentity.GrpcPortForOrdinal(source.Ordinal) ||
                 source.RestPort != DirectControllerIdentity.RestPortForOrdinal(source.Ordinal) ||
                 targetPort < 1024 || targetPort > 65535 ||
+                DirectControllerIdentity.IsControllerPort(targetPort) ||
                 (!string.IsNullOrEmpty(source.TargetLocalModuleAddress) &&
                  !LocalModuleTargetAddress.IsValidRemoteHost(
                     source.TargetLocalModuleAddress)))

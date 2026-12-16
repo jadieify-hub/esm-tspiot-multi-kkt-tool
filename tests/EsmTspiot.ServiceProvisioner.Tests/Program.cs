@@ -8352,6 +8352,13 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 AssertTrue(System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(vendorConfig), originalBytes),
                     "The vendor config must stay byte-identical for a local LM.");
 
+                official.TargetLocalModulePort = 6995;
+                AssertTrue(store.RetargetOfficial(official),
+                    "A local LM on another port must retarget the official controller.");
+                AssertContains(File.ReadAllText(vendorConfig, Encoding.UTF8), "    port: 6995\r\n");
+                AssertFalse(store.RetargetOfficial(official),
+                    "Repeating the local assignment must leave the profile unchanged.");
+
                 official.TargetLocalModuleAddress = "192.168.1.10";
                 official.TargetLocalModulePort = 6995;
                 AssertTrue(store.RetargetOfficial(official),
@@ -8512,6 +8519,13 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             AssertTrue(ProvisioningRequestValidator.Validate(request).IsValid,
                 "A remote and a local LM may use the same port number.");
 
+            string differentInn = request.DirectControllers[1].Inn;
+            request.DirectControllers[1].Inn = request.DirectControllers[0].Inn;
+            request.PlanHash = CanonicalLmPlanHasher.Compute(request);
+            AssertTrue(ProvisioningRequestValidator.Validate(request).IsValid,
+                "Two controllers of one INN may use different local modules.");
+
+            request.DirectControllers[1].Inn = differentInn;
             request.DirectControllers[1].TargetLocalModuleAddress = "192.168.1.10";
             request.PlanHash = CanonicalLmPlanHasher.Compute(request);
             AssertFalse(ProvisioningRequestValidator.Validate(request).IsValid,
@@ -8620,6 +8634,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     paths,
                     null,
                     Path.Combine(root, "ProgramData"));
+                string officialConfig = Path.Combine(officialRoot, "config.yml");
+                File.WriteAllText(officialConfig, "settings:\n  lmConfig:\n    url: http://localhost\n    port: 5995\n");
                 ControllerCapabilityProfile profile =
                     ControllerCapabilityProfile.Supported();
                 DirectControllerProfileStore profiles = new DirectControllerProfileStore(
@@ -8631,7 +8647,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                         paths,
                         officialRoot),
                     new AtomicFileWriter(),
-                    paths);
+                    paths,
+                    officialConfig);
                 FakeWindowsServiceApi services = new FakeWindowsServiceApi();
                 services.SetRecord(new WindowsServiceRecord
                 {

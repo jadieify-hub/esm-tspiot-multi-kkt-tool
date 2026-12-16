@@ -18,15 +18,11 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Button _findKktsButton = new Button();
         private readonly Button _setupSelectedButton = new Button();
         private readonly Button _manualStopButton = new Button();
-        private readonly Label _manualDiscoveryHint = new Label();
-        private readonly FlowLayoutPanel _manualDiscoveryToolbar = new FlowLayoutPanel();
-        private readonly CheckBox _manualFallbackToggle = new CheckBox();
         private readonly Dictionary<string, TspiotFormInput> _manualInputs =
             new Dictionary<string, TspiotFormInput>(StringComparer.Ordinal);
         private readonly HashSet<string> _manualRegistered = new HashSet<string>(StringComparer.Ordinal);
         private KktCandidateScan _manualScan;
         private string _manualSelectedSerial;
-        private bool _fillingManualGrid;
 
         private sealed class KktCandidateScan
         {
@@ -38,25 +34,6 @@ namespace EsmTspiot.WinForms.Shared
 
         private Control BuildDiscoveredKktsPanel()
         {
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
-                RowCount = 3, MinimumSize = new Size(0, 70), Margin = Padding.Empty };
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var toolbar = _manualDiscoveryToolbar;
-            toolbar.AutoSize = true;
-            toolbar.Dock = DockStyle.Fill;
-            ConfigureButton(_findKktsButton, "Найти ККТ", ScanKktsAsync);
-            _findKktsButton.Tag = "ScanPhysicalKkts";
-            toolbar.Controls.Add(_findKktsButton);
-            _manualStopButton.Text = "Остановить";
-            _manualStopButton.AutoSize = true;
-            _manualStopButton.Enabled = false;
-            _manualStopButton.Click += delegate { if (_automaticCancellation != null) _automaticCancellation.Cancel(); };
-            toolbar.Controls.Add(_manualStopButton);
-            toolbar.Controls.Add(new Label { Text = "Поиск получает данные касс; регистрация выполняется отдельно.",
-                AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
-            panel.Controls.Add(toolbar, 0, 0);
             _discoveredKktsGrid.Dock = DockStyle.Fill;
             _discoveredKktsGrid.ReadOnly = true;
             _discoveredKktsGrid.AllowUserToAddRows = false;
@@ -112,70 +89,35 @@ namespace EsmTspiot.WinForms.Shared
             _discoveredKktsGrid.Columns["Порт ПО"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
             _discoveredKktsGrid.Columns["COM"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
             _discoveredKktsGrid.Columns["COM"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            _discoveredKktsGrid.CurrentCellChanged += delegate { SelectManualDiscoveredKkt(); };
+            _discoveredKktsGrid.CurrentCellChanged += delegate { UpdateWizardActions(); };
             _discoveredKktsGrid.Margin = Padding.Empty;
-            panel.Controls.Add(_discoveredKktsGrid, 0, 1);
-            _manualDiscoveryHint.AutoSize = true;
-            _manualDiscoveryHint.Text = "Список пуст. Нажмите «Найти ККТ» или раскройте ручные операции ниже.";
-            panel.Controls.Add(_manualDiscoveryHint, 0, 2);
-            return panel;
-        }
-
-        private Control BuildManualSelectionActions()
-        {
-            var panel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-            ConfigureButton(_setupSelectedButton, "Настроить выбранную ККТ", SetupManualSelectionAsync);
-            _setupSelectedButton.Tag = "SetupSelectedKkt";
-            _setupSelectedButton.BackColor = OperatorTheme.Blue;
-            _setupSelectedButton.ForeColor = Color.White;
-            panel.Controls.Add(_setupSelectedButton);
-            panel.Controls.Add(new Label { Text = "Регистрация выбранной ККТ → выбор ЛМ ЧЗ → настройка подключения",
-                AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
-            return panel;
-        }
-
-        private Control BuildManualFallbackPanel()
-        {
-            var panel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                Margin = new Padding(0, OperatorTheme.SectionGap, 0, 0) };
-            var toggle = _manualFallbackToggle;
-            toggle.Margin = Padding.Empty;
-            toggle.Text = "Отдельные операции и ручной ввод";
-            toggle.AutoSize = true;
-            var details = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top,
-                ColumnCount = 1, Visible = false, MinimumSize = new Size(700, 0) };
-            _atolConfirmedCheckBox.Text = "Я проверил связь в драйвере АТОЛ именно с подключаемой физической ККТ";
-            _atolConfirmedCheckBox.AutoSize = true;
-            details.Controls.Add(_atolConfirmedCheckBox, 0, 0);
-            details.Controls.Add(BuildManualKktActionsGroup(), 0, 1);
-            details.Controls.Add(BuildManualInstancesGroup(), 0, 2);
-            details.Controls.Add(_restoreFrontolButton, 0, 3);
-            toggle.CheckedChanged += delegate
-            {
-                details.Visible = toggle.Checked;
-                _atolConfirmedCheckBox.Visible = true;
-                _kktSerialTextBox.ReadOnly = _fnSerialTextBox.ReadOnly = _kktInnTextBox.ReadOnly = !toggle.Checked && _manualSelectedSerial != null;
-                UpdateWizardActions();
-            };
-            panel.Controls.Add(toggle);
-            panel.Controls.Add(details);
-            return panel;
+            return _discoveredKktsGrid;
         }
 
         private async Task<KktCandidateScan> DiscoverKktCandidatesAsync(
             string baseUrl, string dkktPort, CancellationToken cancellation, bool requirePhysicalScan = false)
         {
             var scan = new KktCandidateScan();
+            var connectedReads = new Dictionary<string, ApiResponse>(StringComparer.Ordinal);
             scan.Discovery = await _bulkWorkflow.DiscoverAsync(baseUrl, dkktPort, HandleBulkProgress, cancellation);
             if (!scan.Discovery.IsValid) throw new InvalidOperationException(scan.Discovery.ErrorMessage);
             if (requirePhysicalScan || AutomaticRegistrationModeSelector.Select(scan.Discovery) == AutomaticRegistrationMode.SequentialVcom)
             {
                 scan.Coordinator = new SequentialKktRegistrationCoordinator(_client, _kktConnections);
-                scan.Sequential = await DiscoverSequentialKktsWithRetryAsync(scan.Coordinator, baseUrl, cancellation);
+                // Only this scan may reuse the card read while its exact VCOM was open.
+                scan.Sequential = await DiscoverSequentialKktsWithRetryAsync(scan.Coordinator, baseUrl, cancellation,
+                    async device => {
+                        foreach (var instance in scan.Discovery.Instances)
+                        {
+                            if (instance.Id != device.KktSerial) continue;
+                            var response = await _client.GetInstanceAsync(baseUrl, device.KktSerial, cancellation);
+                            if (response.IsSuccess) connectedReads[device.KktSerial] = response;
+                            break;
+                        }
+                    });
                 if (scan.Sequential == null) throw new OperationCanceledException();
                 scan.Discovery = await _bulkWorkflow.DiscoverFromDevicesAsync(baseUrl, dkktPort,
-                    CopySequentialDevices(scan.Sequential), HandleBulkProgress, cancellation);
+                    CopySequentialDevices(scan.Sequential), HandleBulkProgress, cancellation, connectedReads);
                 if (!scan.Discovery.IsValid) throw new InvalidOperationException(scan.Discovery.ErrorMessage);
             }
             if (scan.Sequential != null)
@@ -191,7 +133,7 @@ namespace EsmTspiot.WinForms.Shared
                     catch (Exception error) { AppendLog("Название организации не сохранено: " + error.Message + "\r\n"); }
             }
             var registered = new List<LmGatewayKkt>(
-                await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(baseUrl, cancellation));
+                await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(baseUrl, cancellation, connectedReads));
             foreach (LmGatewayKkt kkt in registered)
             {
                 if (scan.Discovery.FindInspectionFailure(kkt.KktSerial) != null) continue;
@@ -224,20 +166,46 @@ namespace EsmTspiot.WinForms.Shared
             ValidationResult validation = TspiotInputValidator.ValidateBulkSettings(
                 _baseUrlTextBox.Text, _dkktPortTextBox.Text);
             if (!validation.IsValid) throw new InvalidOperationException(validation.JoinMessages());
-            SaveSelectedManualInput();
-            _manualDiscoveryHint.Text = "Поочерёдный поиск ККТ. Закройте Frontol и тест драйвера.";
+            SaveGuidedCashDraft();
             KktCandidateScan scan = await DiscoverKktCandidatesAsync(
                 _baseUrlTextBox.Text.Trim(), _dkktPortTextBox.Text.Trim(), cancellation, true);
             AppendBulkDiscovery(scan.Discovery);
             _manualScan = scan;
-            ClearWizardPending();
-            ClearWizardLmDrafts();
             FillDiscoveredKkts(scan);
-            UpdateWizardSelection();
+            string serial = _manualSelectedSerial;
+            if (serial == null || (!_guidedInstances.ContainsKey(serial) && !IsCurrentScanCash(scan, serial)))
+            {
+                serial = null;
+                foreach (BulkRegistrationWorkItem work in scan.Discovery.Items)
+                {
+                    serial = work.Item.Input.KktSerial;
+                    break;
+                }
+                if (serial == null)
+                    foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+                    {
+                        serial = row.Tag as string;
+                        if (serial != null) break;
+                    }
+            }
+            SetGuidedNotice(scan.Discovery.ObservedDevices.Count == 0
+                ? "Физические ККТ не найдены. Можно использовать запись из ЕСМ или ручной ввод."
+                : "Поиск завершён. Выберите ККТ и проверьте её реквизиты.");
+            GuideAfterOperation(serial, 1);
+        }
+
+        private static bool IsCurrentScanCash(KktCandidateScan scan, string serial)
+        {
+            foreach (LmGatewayKkt kkt in scan.Registered)
+                if (kkt.KktSerial == serial) return true;
+            foreach (DkktDeviceInfo device in scan.Discovery.ObservedDevices)
+                if (device.KktSerial == serial) return true;
+            return false;
         }
 
         private void FillDiscoveredKkts(KktCandidateScan scan, bool preserveInputs = true)
         {
+            if (!WizardManual) SaveGuidedCashDraft();
             var found = new SortedDictionary<string, TspiotFormInput>(StringComparer.Ordinal);
             _manualRegistered.Clear();
             foreach (BulkRegistrationWorkItem work in scan.Discovery.Items)
@@ -256,6 +224,7 @@ namespace EsmTspiot.WinForms.Shared
                     DkktPort = _dkktPortTextBox.Text.Trim(), KktSerial = kkt.KktSerial,
                     FnSerial = kkt.FnSerial, KktInn = kkt.KktInn, Port = kkt.Port, SoftPort = kkt.SoftPort };
                 _manualRegistered.Add(kkt.KktSerial);
+                _guidedUnavailable.Remove(kkt.KktSerial);
                 RememberWizardKkt(kkt);
             }
             foreach (DkktDeviceInfo physical in scan.Discovery.ObservedDevices)
@@ -269,85 +238,109 @@ namespace EsmTspiot.WinForms.Shared
             foreach (string serial in new List<string>(_wizardKnownKkts.Keys))
                 if (!_manualRegistered.Contains(serial))
                 { _wizardKnownKkts.Remove(serial); _wizardKktResults.Remove(serial); }
-            string priorSelection = _manualSelectedSerial;
-            _fillingManualGrid = true;
-            try
+            string priorSelection = _discoveredKktsGrid.CurrentRow == null ? null : _discoveredKktsGrid.CurrentRow.Tag as string;
+            _discoveredKktsGrid.Rows.Clear();
+            foreach (var pair in found)
             {
-                _discoveredKktsGrid.Rows.Clear();
-                foreach (var pair in found)
-                {
-                    _manualInputs[pair.Key] = pair.Value;
-                    SequentialKktRegistrationTarget target = scan.Sequential == null ? null : scan.Sequential.FindBySerial(pair.Key);
-                    BulkKktRegistrationResult block = scan.Discovery.FindInspectionFailure(pair.Key);
-                    int row = _discoveredKktsGrid.Rows.Add(pair.Key, pair.Value.FnSerial, pair.Value.KktInn,
-                        target == null ? "—" : target.Port.PortName, pair.Value.Port, pair.Value.SoftPort,
-                        block != null ? block.Details : _manualRegistered.Contains(pair.Key) ? "Зарегистрирована" : ManualPortsAreFixed(pair.Key) ? "Экземпляр создан" : "Не зарегистрирована",
-                        block != null ? "Настройка заблокирована" : _wizardKktResults.ContainsKey(pair.Key) ? _wizardKktResults[pair.Key] : "Не настроен");
-                    _discoveredKktsGrid.Rows[row].Tag = pair.Key;
-                    string organization = _organizations.GetName(pair.Key, pair.Value.KktInn);
-                    OperatorTheme.SetOrganizationCell(_discoveredKktsGrid.Rows[row], organization);
-                }
-                if (_discoveredKktsGrid.Rows.Count > 0)
-                {
-                    _discoveredKktsGrid.CurrentCell = _discoveredKktsGrid.Rows[0].Cells[0];
-                    if (priorSelection != null) SelectWizardRow(priorSelection);
-                }
-                _manualSelectedSerial = null;
+                _manualInputs[pair.Key] = pair.Value;
+                SequentialKktRegistrationTarget target = scan.Sequential == null ? null : scan.Sequential.FindBySerial(pair.Key);
+                BulkKktRegistrationResult block = scan.Discovery.FindInspectionFailure(pair.Key);
+                string lmResult;
+                if (!_wizardKktResults.TryGetValue(pair.Key, out lmResult)) lmResult = "Не проверялся";
+                int index = _discoveredKktsGrid.Rows.Add(pair.Key, pair.Value.FnSerial, pair.Value.KktInn,
+                    target == null ? "—" : target.Port.PortName, pair.Value.Port, pair.Value.SoftPort,
+                    block != null ? block.Details : _manualRegistered.Contains(pair.Key) ? "Зарегистрирована" :
+                    ManualPortsAreFixed(pair.Key) ? "Экземпляр создан" : "Не зарегистрирована",
+                    block != null ? "Настройка заблокирована" : lmResult);
+                DataGridViewRow row = _discoveredKktsGrid.Rows[index];
+                row.Tag = pair.Key;
+                OperatorTheme.SetOrganizationCell(row, _organizations.GetName(pair.Key, pair.Value.KktInn));
             }
-            finally { _fillingManualGrid = false; }
-            SelectManualDiscoveredKkt();
-            _manualDiscoveryHint.Text = found.Count == 0 ? "ККТ не найдены. Доступен ручной ввод ниже."
-                : "Найдено ККТ: " + found.Count + ". Выберите строку и проверьте параметры перед настройкой.";
+            if (priorSelection != null) SelectWizardRow(priorSelection);
+            RefreshGuidedCashChoices();
+            UpdateWizardActions();
         }
 
         private void ApplyWizardLiveDiscovery(LmGatewayDiscovery snapshot)
         {
-            if (!_wizardBuilt || !snapshot.IsSuccessful || snapshot.HasReadFailures) return;
-            bool selectedWasRegistered = _manualRegistered.Contains(_manualSelectedSerial);
-            var items = new Dictionary<string, LmGatewayKkt>(StringComparer.Ordinal);
-            foreach (LmGatewayKkt kkt in snapshot.Items) items[kkt.KktSerial] = kkt;
-            var issues = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (LmGatewayDiscoveryIssue issue in snapshot.Issues) issues[issue.InstanceId] = issue.Message;
+            if (!_wizardBuilt || !snapshot.IsSuccessful) return;
+            LmGatewayKkt previous = GetGuidedConfirmedKkt();
+            bool instanceBefore = GuidedHasInstance;
+            _guidedInstances.Clear();
+            foreach (KktInstanceInfo instance in snapshot.Instances)
+                if (!string.IsNullOrEmpty(instance.Id)) _guidedInstances[instance.Id] = instance;
 
-            foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+            var issues = new Dictionary<string, string>(StringComparer.Ordinal);
+            _guidedUnavailable.Clear();
+            foreach (LmGatewayDiscoveryIssue issue in snapshot.Issues)
             {
-                string serial = row.Tag as string;
-                TspiotFormInput input;
-                if (serial == null || !_manualInputs.TryGetValue(serial, out input)) continue;
-                LmGatewayKkt kkt;
-                items.TryGetValue(serial, out kkt);
-                BulkKktRegistrationResult block = ManualRegistrationBlock(serial);
-                if (block == null && kkt != null)
-                    block = BulkKktRegistrationResult.CheckIdentity(serial, input.FnSerial, input.KktInn,
-                        kkt.KktSerial, kkt.FnSerial, kkt.KktInn);
-                string status;
-                string detail = null;
-                if (block == null && kkt != null && kkt.RegistrationConfirmed)
+                issues[issue.InstanceId] = issue.Message;
+                if (!issue.CanCompleteRegistration) _guidedUnavailable[issue.InstanceId] = issue;
+            }
+            var items = new Dictionary<string, LmGatewayKkt>(StringComparer.Ordinal);
+            foreach (LmGatewayKkt kkt in snapshot.Items)
+            {
+                items[kkt.KktSerial] = kkt;
+                TspiotFormInput physical;
+                bool conflict = _manualScan != null && _manualScan.Sequential != null &&
+                    _manualScan.Sequential.FindBySerial(kkt.KktSerial) != null &&
+                    _manualInputs.TryGetValue(kkt.KktSerial, out physical) &&
+                    BulkKktRegistrationResult.CheckIdentity(kkt.KktSerial, physical.FnSerial, physical.KktInn,
+                        kkt.KktSerial, kkt.FnSerial, kkt.KktInn) != null;
+                if (conflict)
+                    issues[kkt.KktSerial] = "Реквизиты ЕСМ отличаются от данных драйвера. Повторите поиск ККТ.";
+                else if (kkt.RegistrationConfirmed && ManualRegistrationBlock(kkt.KktSerial) == null)
                 {
                     RememberWizardKkt(kkt);
-                    _manualRegistered.Add(serial);
-                    status = "Зарегистрирована";
+                    _manualRegistered.Add(kkt.KktSerial);
                 }
-                else
+            }
+            foreach (string serial in new List<string>(_wizardKnownKkts.Keys))
+                if (!items.ContainsKey(serial) || !items[serial].RegistrationConfirmed ||
+                    issues.ContainsKey(serial) || ManualRegistrationBlock(serial) != null)
                 {
                     _wizardKnownKkts.Remove(serial);
                     _manualRegistered.Remove(serial);
-                    if (block != null) status = block.Details;
-                    else if (issues.TryGetValue(serial, out detail) || kkt != null)
-                        status = "Регистрация не подтверждена";
-                    else status = "Не зарегистрирована";
+                    _wizardKktResults.Remove(serial);
                 }
+            foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+            {
+                string serial = row.Tag as string;
+                if (serial == null) continue;
+                BulkKktRegistrationResult block = ManualRegistrationBlock(serial);
+                string detail;
+                issues.TryGetValue(serial, out detail);
                 var cell = row.Cells["Состояние"];
+                string status = block != null ? block.Details :
+                    _manualRegistered.Contains(serial) ? "Зарегистрирована" :
+                    _guidedInstances.ContainsKey(serial) ? "Регистрация не подтверждена" : "Не зарегистрирована";
                 if (!Equals(cell.Value, status)) cell.Value = status;
                 cell.ToolTipText = detail ?? status;
             }
-            if (WizardManual && !_busy && !_wizardLmEditing && _wizardResult.Text.Length == 0 &&
-                _manualSelectedSerial != null && selectedWasRegistered != _manualRegistered.Contains(_manualSelectedSerial))
+            LmGatewayKkt current = GetGuidedConfirmedKkt();
+            RefreshGuidedCashChoices();
+            if (!_busy && WizardManual && !_guidedCashLoaded && _guidedCash.Items.Count > 1) EnterGuidedPage();
+            else if ((previous == null) != (current == null) ||
+                (previous != null && current != null && (previous.FnSerial != current.FnSerial ||
+                previous.KktInn != current.KktInn || previous.Port != current.Port || previous.SoftPort != current.SoftPort)))
             {
-                if (_manualRegistered.Contains(_manualSelectedSerial))
-                    ShowWizardStage(3, "Регистрация выбранной ККТ подтверждена", "Для продолжения нажмите «Изменить настройки ЛМ».");
-                else ShowWizardStage(2, "Регистрация выбранной ККТ не подтверждена", "Проверьте состояние кассы в таблице.");
+                if (_manualSelectedSerial != null)
+                {
+                    _guidedUnconfirmedDrafts.Remove(_manualSelectedSerial);
+                    for (int step = 1; step <= 6; step++) _guidedMessages.Remove(_manualSelectedSerial + "|" + step);
+                }
+                LoadGuidedFields();
             }
+            else if (!instanceBefore && GuidedHasInstance && _manualSelectedSerial == null)
+            {
+                KktInstanceInfo newlyCreated;
+                if (_guidedInstances.TryGetValue(_kktSerialTextBox.Text.Trim(), out newlyCreated))
+                {
+                    _portTextBox.Text = newlyCreated.Port;
+                    _softPortTextBox.Text = newlyCreated.SoftPort;
+                }
+            }
+            UpdateGuidedState();
             UpdateWizardActions();
         }
 
@@ -386,8 +379,11 @@ namespace EsmTspiot.WinForms.Shared
             SetWizardLmRowStatus(result.KktSerial, "Настройка заблокирована");
         }
 
-        private void RequireUnblockedRegistration(string serial)
+        private void RequireUnblockedRegistration(string serial, bool recheckingDkkt = false)
         {
+            LmGatewayDiscoveryIssue issue;
+            if (_guidedUnavailable.TryGetValue(serial, out issue) && !(recheckingDkkt && issue.DkktUnavailable))
+                throw new InvalidOperationException(issue.DkktUnavailable ? LmGatewayPage.DkktHint(issue) : UnavailableKkt);
             BulkKktRegistrationResult block = ManualRegistrationBlock(serial);
             if (block != null) throw new InvalidOperationException(block.FormatLogLine() + " Повторите поиск после проверки ККТ.");
         }
@@ -399,28 +395,6 @@ namespace EsmTspiot.WinForms.Shared
                 foreach (BulkRegistrationWorkItem work in _manualScan.Discovery.Items)
                     if (work.Item.Input.KktSerial == serial && !work.RequiresAdd) return true;
             return false;
-        }
-
-        private void SelectManualDiscoveredKkt()
-        {
-            if (_fillingManualGrid) return;
-            SaveSelectedManualInput();
-            DataGridViewRow row = _discoveredKktsGrid.CurrentRow;
-            _manualSelectedSerial = row == null ? null : row.Tag as string;
-            TspiotFormInput input;
-            if (_manualSelectedSerial == null || !_manualInputs.TryGetValue(_manualSelectedSerial, out input))
-            { if (!_busy) UpdateWizardSelection(); return; }
-            _kktSerialTextBox.Text = input.KktSerial;
-            _fnSerialTextBox.Text = input.FnSerial;
-            _kktInnTextBox.Text = input.KktInn;
-            _portTextBox.Text = input.Port;
-            _softPortTextBox.Text = input.SoftPort;
-            _atolConfirmedCheckBox.Checked = false;
-            _atolConfirmedCheckBox.Visible = _manualScan == null || _manualScan.Sequential == null ||
-                _manualScan.Sequential.FindBySerial(input.KktSerial) == null;
-            _kktSerialTextBox.ReadOnly = _fnSerialTextBox.ReadOnly = _kktInnTextBox.ReadOnly = true;
-            _portTextBox.ReadOnly = _softPortTextBox.ReadOnly = ManualPortsAreFixed(input.KktSerial);
-            if (!_busy) UpdateWizardSelection();
         }
 
         private async Task<LmGatewayKkt> RegisterManualSelectionCoreAsync(CancellationToken cancellation)
@@ -493,7 +467,7 @@ namespace EsmTspiot.WinForms.Shared
                     throw new InvalidOperationException(result.FormatLogLine());
                 input = work.Item.Input;
             }
-            IList<LmGatewayKkt> registered = await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(input.BaseUrl, cancellation);
+            IList<LmGatewayKkt> registered = await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(input.BaseUrl, cancellation, checkDriver: true);
             foreach (LmGatewayKkt kkt in registered)
                 if (kkt.RegistrationConfirmed && kkt.KktSerial == input.KktSerial)
                 {
@@ -517,12 +491,12 @@ namespace EsmTspiot.WinForms.Shared
         {
             _automaticCancellation = new CancellationTokenSource();
             _manualStopButton.Enabled = true;
-            _automaticStopButton.Enabled = true;
             try
             {
                 ShowWizardStage(2, "Регистрируем выбранную ККТ", "Другие кассы не изменяются.");
                 LmGatewayKkt kkt = await RegisterManualSelectionCoreAsync(_automaticCancellation.Token);
-                ShowWizardLmStep(new[] { kkt }, false);
+                SetGuidedNotice("ЕСМ подтвердил регистрацию ККТ " + kkt.KktSerial + ".");
+                GuideAfterOperation(kkt.KktSerial, 3);
             }
             finally { _manualStopButton.Enabled = false; _automaticCancellation.Dispose(); _automaticCancellation = null; }
         }
@@ -531,6 +505,13 @@ namespace EsmTspiot.WinForms.Shared
         {
             foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
                 if ((string)row.Tag == serial) row.Cells["Состояние"].Value = status;
+        }
+
+        private void SetManualRowDetails(string serial, string detail)
+        {
+            if (string.IsNullOrEmpty(detail)) return;
+            foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+                if ((string)row.Tag == serial) row.Cells["Состояние"].ToolTipText = detail;
         }
 
         private static bool PortPairsOverlap(TspiotFormInput first, TspiotFormInput second)

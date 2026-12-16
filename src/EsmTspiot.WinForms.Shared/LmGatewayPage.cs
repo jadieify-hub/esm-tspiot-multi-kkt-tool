@@ -64,6 +64,15 @@ namespace EsmTspiot.WinForms.Shared
             ForeColor = OperatorTheme.Ink;
             BackColor = OperatorTheme.Surface;
             AutoScroll = false;
+            _grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs e)
+            {
+                LmGatewayKkt selected = SelectedKkt;
+                if (e.RowIndex >= 0 && selected != null && GuidedStepRequested != null && !_running && !_hostBusy)
+                {
+                    int step = GetGuidedRecoveryStep(selected.KktSerial);
+                    GuidedStepRequested(selected.KktSerial, step != 0 ? step : selected.RegistrationConfirmed ? 3 : 2);
+                }
+            };
             BuildLayout();
             RestoreInstallerSelection();
             FillRows(null);
@@ -100,7 +109,8 @@ namespace EsmTspiot.WinForms.Shared
 
             bool serviceWindowOpen = _serviceOperationsWindow.Visible;
             bool readLocal = Visible || serviceWindowOpen;
-            var local = readLocal ? await ReadLiveServicesAsync(serviceWindowOpen, cancellation) : null;
+            var local = readLocal ? await ReadLiveServicesAsync(serviceWindowOpen, discovery == null || !discovery.IsSuccessful
+                ? CopyRegisteredSessionKkts() : discovery.Items, cancellation) : null;
             cancellation.ThrowIfCancellationRequested();
             if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
             if (local != null)
@@ -123,11 +133,10 @@ namespace EsmTspiot.WinForms.Shared
                 _lastLocalRead = DateTime.Now;
             }
 
-            bool fresh = discovery != null && discovery.IsSuccessful && !discovery.HasReadFailures;
+            bool fresh = discovery != null && discovery.IsSuccessful;
             if (fresh)
             {
-                _session.ReplaceDiscovery(discovery);
-                _currentDiscovery = discovery;
+                AcceptInventory(discovery);
                 foreach (var kkt in discovery.Items)
                 {
                     LmGatewayDraft draft;
@@ -143,18 +152,89 @@ namespace EsmTspiot.WinForms.Shared
             if (readLocal) _serviceInventoryStale = local == null;
             if (serviceWindowOpen) _legacyInventoryStale = local == null || local.Services == null;
             SetEsmDataStale(!fresh);
+            if (local != null) _newModules = local.NewModules;
             if (fresh || local != null) RenderRows(null, local == null ? _lastRemoteEndpoints : local.Remote);
             else UpdateActionState();
             UpdateServiceCapabilityStatus();
             if (serviceWindowOpen) _serviceFreshness.Text = FreshnessText("Кассы ЕСМ", fresh, _lastInventoryRead) + "   " +
                 FreshnessText("Службы", !_legacyInventoryStale, _lastServicesRead);
             if (EsmReachabilityChanged != null) EsmReachabilityChanged(discovery != null && discovery.EsmReachable);
-            if (fresh)
-            {
-                if (LiveDiscoveryChanged != null) LiveDiscoveryChanged(discovery);
-                if (EsmInventoryLoaded != null) EsmInventoryLoaded();
-            }
+            if (fresh) NotifyInventoryLoaded(discovery);
             else if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
+        }
+
+        private readonly Dictionary<string, KktDisplayInfo> _lastConfirmed =
+            new Dictionary<string, KktDisplayInfo>(StringComparer.Ordinal);
+        private string _inventorySummary;
+
+        internal void RememberConfirmedKkt(LmGatewayKkt kkt)
+        {
+            if (!kkt.RegistrationConfirmed || kkt.InstanceId != kkt.KktSerial) return;
+            _lastConfirmed[kkt.KktSerial] = new KktDisplayInfo {
+                Inn = kkt.KktInn, Fn = kkt.FnSerial, SoftwarePort = kkt.SoftPort, ConfirmedAt = DateTime.Now
+            };
+        }
+
+        internal static string DkktHint(LmGatewayDiscoveryIssue issue)
+        {
+            var known = issue.LastKnown;
+            string source = known == null ? "" : known.Source + " · ИНН " + known.Inn +
+                (string.IsNullOrEmpty(known.Fn) ? "" : " · ФН " + known.Fn) + ". ";
+            if (known != null && known.ConfirmedAt.HasValue)
+                return "Последнее подтверждение " + source + "ДККТ сейчас недоступен (2003). Обновите данные для повторной проверки.";
+            return source + "ЕСМ не получил данные от ДККТ (2003). Закройте кассовое ПО и тест драйвера, затем обновите список.";
+        }
+
+        private void AcceptInventory(LmGatewayDiscovery discovery)
+        {
+            _session.ReplaceDiscovery(discovery);
+            _currentDiscovery = discovery;
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in discovery.Items)
+                if (item.RegistrationConfirmed)
+                {
+                    present.Add(item.KktSerial);
+                    RememberConfirmedKkt(item);
+                }
+            foreach (var issue in discovery.Issues)
+            {
+                if (!issue.DkktUnavailable) continue;
+                present.Add(issue.InstanceId);
+                KktDisplayInfo last;
+                if (_lastConfirmed.TryGetValue(issue.InstanceId, out last)) issue.LastKnown = last;
+            }
+            foreach (string serial in new List<string>(_lastConfirmed.Keys))
+                if (!present.Contains(serial)) _lastConfirmed.Remove(serial);
+            try { KktLmStore.CreateDefault(_baseUrlProvider()).AddDisplayHints(discovery.Issues); }
+            catch (Exception ex)
+            {
+                if (!LmCatalogDiscovery.IsSourceError(ex)) throw;
+                // A missing or unreadable local assignment must not invalidate the ESM list.
+            }
+            if (_statusLabel.Text == _inventorySummary || _statusLabel.Text.Length == 0)
+                ShowInventorySummary(discovery);
+        }
+
+        private void ShowInventorySummary(LmGatewayDiscovery discovery)
+        {
+            int count = discovery.Items.Count + discovery.Issues.Count;
+            int dkkt = 0;
+            foreach (var issue in discovery.Issues) if (issue.DkktUnavailable) dkkt++;
+            int other = discovery.Issues.Count - dkkt;
+            _inventorySummary = count == 0 ? "Экземпляры ККТ в ЕСМ не найдены." :
+                "Загружено ККТ: " + count + ". " +
+                (dkkt == 0 ? "" : "Нет связи с ДККТ (2003): " + dkkt + ". ") +
+                (other == 0 ? "" : "Регистрация не подтверждена: " + other + ". ") +
+                (FmuApiMode ? FmuControllerNotApplicable : "Готовность ЛМ по ЕСМ проверяется отдельно.");
+            if (_statusLabel.Text != _inventorySummary) _statusLabel.Text = _inventorySummary;
+        }
+
+        private void NotifyInventoryLoaded(LmGatewayDiscovery discovery)
+        {
+            if (LiveDiscoveryChanged != null) LiveDiscoveryChanged(discovery);
+            if (!SuppressGuidedDiscovery && _catalogOverview != null && _catalogOverview.Visible)
+                RefreshGuidedModulesOverview();
+            if (EsmInventoryLoaded != null) EsmInventoryLoaded();
         }
 
         private bool LiveReadInterrupted()
@@ -234,31 +314,24 @@ namespace EsmTspiot.WinForms.Shared
             UpdateActionState();
         }
 
-        public Task RefreshIfNeededAsync()
+        public Task RefreshIfNeededAsync(bool checkDriver = false)
         {
-            return _hasLoaded ? Task.FromResult(0) : RefreshSilentlyAsync();
+            if (_hasLoaded) return Task.FromResult(0);
+            return RunOperationAsync(cancellation => RefreshInventoryAsync(cancellation, checkDriver),
+                "Получение зарегистрированных ККТ из ЕСМ...", false, true, false, CancellationToken.None);
         }
+
+        internal IKktConnectionProvider KktConnections { get; set; }
 
         public Task RefreshAsync()
         {
-            return RunOperationAsync(RefreshCoreAsync, "Получение зарегистрированных ККТ из ЕСМ...");
+            return RunOperationAsync(cancellation => RefreshInventoryAsync(cancellation, true), "Получение зарегистрированных ККТ из ЕСМ...");
         }
 
-        internal Task RefreshFromHostAsync()
+        internal Task RefreshFromHostAsync(bool checkDriver = false)
         {
-            return RunOperationAsync(RefreshCoreAsync, "Обновление списка после удаления...",
+            return RunOperationAsync(cancellation => RefreshInventoryAsync(cancellation, checkDriver), "Обновление списка ККТ...",
                 true, false, false, CancellationToken.None);
-        }
-
-        private Task RefreshSilentlyAsync()
-        {
-            return RunOperationAsync(
-                RefreshCoreAsync,
-                "Получение зарегистрированных ККТ из ЕСМ...",
-                false,
-                true,
-                false,
-                CancellationToken.None);
         }
 
         protected override void Dispose(bool disposing)
@@ -359,9 +432,10 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task<LmGatewayDiscovery> DiscoverKktsAsync(string baseUrl,
-            Action<LmGatewayProgress> progress, CancellationToken cancellation, string serial = null)
+            Action<LmGatewayProgress> progress, CancellationToken cancellation, string serial = null,
+            IDictionary<string, ApiResponse> connectedReads = null)
         {
-            var discovery = await _discoveryWorkflow.DiscoverAsync(baseUrl, progress, cancellation, serial);
+            var discovery = await _discoveryWorkflow.DiscoverAsync(baseUrl, progress, cancellation, serial, connectedReads);
             cancellation.ThrowIfCancellationRequested();
             if (!IsDisposed && !Disposing && EsmReachabilityChanged != null &&
                 string.Equals(baseUrl.TrimEnd('/'), (_baseUrlProvider() ?? string.Empty).Trim().TrimEnd('/'),
@@ -370,7 +444,38 @@ namespace EsmTspiot.WinForms.Shared
             return discovery;
         }
 
-        private async Task RefreshCoreAsync(CancellationToken cancellationToken)
+        private async Task ReadUnavailableCardsAsync(string url, LmGatewayDiscovery discovery, CancellationToken cancellation)
+        {
+            if (KktConnections == null || !new Uri(url).IsLoopback) return;
+            var missing = new Dictionary<string, LmGatewayDiscoveryIssue>(StringComparer.Ordinal);
+            foreach (var issue in discovery.Issues)
+                if (issue.DkktUnavailable) missing[issue.InstanceId] = issue;
+            if (missing.Count == 0) return;
+
+            _statusLabel.Text = "Проверяем ККТ через драйвер АТОЛ…";
+            var coordinator = new SequentialKktRegistrationCoordinator(_apiClient, KktConnections);
+            var scan = await coordinator.DiscoverAsync(url, null, cancellation, async device =>
+            {
+                LmGatewayDiscoveryIssue issue;
+                if (!missing.TryGetValue(device.KktSerial, out issue)) return;
+                var read = await _discoveryWorkflow.DiscoverAsync(url, null, cancellation, device.KktSerial);
+                if (read.Items.Count != 1) return;
+                var item = read.Items[0];
+                if (!item.RegistrationConfirmed || item.KktSerial != device.KktSerial ||
+                    item.KktInn != device.KktInn || item.FnSerial != device.FnSerial || item.Port != issue.Instance.Port) return;
+                discovery.Issues.Remove(issue);
+                discovery.Items.Add(item);
+                Log("ККТ " + device.KktSerial + " · регистрация подтверждена ЕСМ через VCOM.\r\n");
+            });
+            if (!scan.IsValid) Log("Проверка VCOM: " + SensitiveDataMasker.Mask(scan.ErrorMessage) + "\r\n");
+        }
+
+        private Task RefreshCoreAsync(CancellationToken cancellationToken)
+        {
+            return RefreshInventoryAsync(cancellationToken, false);
+        }
+
+        private async Task RefreshInventoryAsync(CancellationToken cancellationToken, bool checkDriver)
         {
             string baseUrl = ValidateAndReadBaseUrl();
             LmGatewayDiscovery discovery = await DiscoverKktsAsync(
@@ -389,8 +494,11 @@ namespace EsmTspiot.WinForms.Shared
                 throw new InvalidOperationException(discovery.ErrorMessage);
             }
 
-            _session.ReplaceDiscovery(discovery);
-            _currentDiscovery = discovery;
+            if (checkDriver)
+                await ReadUnavailableCardsAsync(baseUrl, discovery, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsDisposed || Disposing) return;
+            AcceptInventory(discovery);
             RefreshServiceInventory();
             await ProbeManagedServicesAsync(cancellationToken);
             MergeServiceDrafts();
@@ -398,22 +506,11 @@ namespace EsmTspiot.WinForms.Shared
             // /api/v2/info вызывается отдельной кнопкой диагностики.
             FillRows(null);
             _hasLoaded = true;
-            SetEsmDataStale(discovery.HasReadFailures);
-            if (!discovery.HasReadFailures)
-            {
-                _lastInventoryRead = DateTime.Now;
-                if (LiveDiscoveryChanged != null) LiveDiscoveryChanged(discovery);
-                if (EsmInventoryLoaded != null) EsmInventoryLoaded();
-            }
-            else if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
+            _lastInventoryRead = DateTime.Now;
+            SetEsmDataStale(false);
+            NotifyInventoryLoaded(discovery);
             int instanceCount = discovery.Items.Count + discovery.Issues.Count;
-            _statusLabel.Text = instanceCount == 0
-                ? "Экземпляры ККТ в ЕСМ не найдены."
-                : "Загружено ККТ: " + instanceCount.ToString() + ". " +
-                    (discovery.Issues.Count == 0 ? string.Empty
-                        : "Регистрация не подтверждена: " + discovery.Issues.Count.ToString() + ". ") +
-                    (FmuApiMode ? FmuControllerNotApplicable
-                        : "Готовность ЛМ по ЕСМ проверяется отдельно.");
+            ShowInventorySummary(discovery);
             UpdateServiceCapabilityStatus();
 
             StringBuilder log = new StringBuilder();
@@ -454,6 +551,8 @@ namespace EsmTspiot.WinForms.Shared
 
         private SortedDictionary<string, string> _lastRemoteEndpoints = new SortedDictionary<string, string>(StringComparer.Ordinal);
 
+        private HashSet<string> _newModules = new HashSet<string>();
+
         private void FillRows(string selectedSerial)
         {
             RenderRows(selectedSerial, null);
@@ -493,8 +592,8 @@ namespace EsmTspiot.WinForms.Shared
                         _managedLocalModuleInventory);
                 HashSet<string> registeredSerials = new HashSet<string>(
                     StringComparer.Ordinal);
-                SortedDictionary<string, string> remoteLms =
-                    liveRemote ?? ReadRemoteLocalModules();
+                if (liveRemote == null) _newModules.Clear();
+                SortedDictionary<string, string> remoteLms = liveRemote ?? ReadRemoteLocalModules(_newModules);
                 _lastRemoteEndpoints = remoteLms;
                 int rowToSelect = -1;
                 for (int index = 0; index < _session.Rows.Count; index++)
@@ -510,8 +609,7 @@ namespace EsmTspiot.WinForms.Shared
                     LmGatewayDraft draft = GetOrCreateServiceDraft(item.Kkt.KktSerial);
                     string remoteLm;
                     bool isRemoteLm = remoteLms.TryGetValue(
-                        (item.Kkt.KktInn ?? string.Empty).Trim(),
-                        out remoteLm);
+                        KktLmStore.Key(item.Kkt), out remoteLm) && !string.IsNullOrEmpty(remoteLm);
                     LmGatewayTarget appliedLm;
                     _appliedLmTargets.TryGetValue(item.Kkt.KktSerial, out appliedLm);
                     bool? matchesSaved = LocalModuleTargetAddress.MatchesSavedTarget(
@@ -543,10 +641,12 @@ namespace EsmTspiot.WinForms.Shared
                     OperatorTheme.SetOrganizationCell(targetRow, organization);
                     targetRow.Cells["LmEndpoint"].ToolTipText =
                         "Адрес ЛМ из служебных данных программы. Фактический конфиг контроллера здесь не считывается.";
-                    targetRow.Cells["DesiredLmEndpoint"].Value = isRemoteLm ? remoteLm
+                    bool create = _newModules.Contains(KktLmStore.Key(item.Kkt));
+                    if (create) matchesSaved = null;
+                    targetRow.Cells["DesiredLmEndpoint"].Value = create ? "Новый ЛМ на этом ПК" : isRemoteLm ? remoteLm
                         : msiLm == null ? "Автоматически на этом ПК"
                         : LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, msiLm.ApiPort);
-                    targetRow.Cells["LmTargetState"].Value = !matchesSaved.HasValue ? "Применение не подтверждено"
+                    targetRow.Cells["LmTargetState"].Value = create ? "Установка запланирована" : !matchesSaved.HasValue ? "Применение не подтверждено"
                         : matchesSaved.Value ? "Совпадает по данным программы" : "Параметры отличаются";
                     targetRow.Cells["LmTargetState"].ToolTipText =
                         "Сравниваются выбранный адрес и служебные данные программы. Статус Ready и фактическая готовность ЛМ проверяются отдельно.";
@@ -597,13 +697,12 @@ namespace EsmTspiot.WinForms.Shared
                         KktInstanceInfo instance = issue.Instance;
                         if (instance == null) continue;
                         registeredSerials.Add(issue.InstanceId);
-                        string failure = "Регистрация не подтверждена. " + issue.Message;
+                        string failure = (issue.DkktUnavailable ? "ДККТ 2003. " : "Регистрация не подтверждена. ") + issue.Message;
                         DataGridViewRow row = GetDisplayRow(nextRow++, issue.InstanceId, false, true);
                         row.Cells["KktOrdinal"].Value = "—";
                         row.Cells["KktSerial"].Value = issue.InstanceId;
-                        row.Cells["KktSoftwarePort"].Value = instance.SoftPort;
-                        row.Cells["LmEndpoint"].Value = "Не подтверждён";
-                        row.Cells["LmState"].Value = "Не проверен";
+                        RenderUnavailableCard(row, issue);
+                        row.Cells["EsmLinkState"].Style.WrapMode = DataGridViewTriState.False;
                         row.Cells["EsmLinkState"].Value = failure;
                         row.Tag = issue;
                         row.Cells["KktServicePort"].Value = instance.Port;
@@ -704,6 +803,35 @@ namespace EsmTspiot.WinForms.Shared
             return _grid.Rows[_grid.Rows.Add()];
         }
 
+        private void RenderUnavailableCard(DataGridViewRow row, LmGatewayDiscoveryIssue issue)
+        {
+            var known = issue.LastKnown;
+            string serial = issue.InstanceId;
+            string port = issue.Instance.SoftPort;
+            if (string.IsNullOrEmpty(port) || port == "0")
+                port = known == null || string.IsNullOrEmpty(known.SoftwarePort) ? "—" : known.SoftwarePort + " *";
+            row.Cells["KktSoftwarePort"].Value = port;
+            row.Cells["KktInn"].Value = known == null ? null : known.Inn;
+            row.Cells["KktInn"].ToolTipText = known == null ? "" : known.Source;
+            OperatorTheme.SetOrganizationCell(row, known == null || OrganizationNameProvider == null ? "" :
+                OrganizationNameProvider(serial, known.Inn));
+            row.Cells["LmObservedState"].Value = issue.DkktUnavailable ? "ДККТ 2003" : "Нет данных";
+            row.Cells["LmObservedState"].ToolTipText = known == null ? "" : known.Source;
+            row.Cells["LmObservedState"].Style.ForeColor = OperatorTheme.Warning;
+            row.Cells["LmTargetState"].Value = known == null ? null : known.Source;
+            row.Cells["DesiredLmEndpoint"].Value = issue.SavedEndpoint;
+            string controller;
+            bool local = issue.DkktUnavailable && new Uri(_baseUrlProvider()).IsLoopback;
+            row.Cells["ControllerEndpoint"].Value = local && _savedControllerEndpoints.TryGetValue(serial, out controller)
+                ? controller : null;
+            string address = local ? DescribeAppliedLmTarget(serial) : null;
+            row.Cells["LmEndpoint"].Value = address;
+            var msi = local && known != null ? FindMsiInventoryByInn(known.Inn) : null;
+            row.Cells["LmState"].Value = msi != null && !_serviceInventoryStale &&
+                address == LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, msi.ApiPort)
+                ? GetLmStateText(null, null, msi) : "Не проверен";
+        }
+
         private LmGatewayBindingSessionRow GetSelectedSessionRow()
         {
             if (_grid.CurrentRow == null)
@@ -770,10 +898,10 @@ namespace EsmTspiot.WinForms.Shared
 
             _refreshButton.Enabled = idle;
             UpdateServiceActionState(idle && !_esmDataStale, hasKkts);
-            if (idle && _grid.CurrentRow != null &&
-                _grid.CurrentRow.Tag is LmGatewayDiscoveryIssue)
-                _selectionActionHintLabel.Text =
-                    "Регистрация ККТ не подтверждена. Настройка недоступна; обновите данные после восстановления связи с ЕСМ.";
+            var issue = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayDiscoveryIssue;
+            if (idle && issue != null)
+                _selectionActionHintLabel.Text = issue.DkktUnavailable ? DkktHint(issue) :
+                    "Регистрация ККТ не подтверждена. Подробности — в разделе «Сведения».";
             _grid.Enabled = idle;
             _showServiceOperationsButton.Enabled = idle;
             _showDetailsButton.Enabled = idle && _grid.CurrentRow != null;

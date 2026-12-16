@@ -14,6 +14,8 @@ public static class LmRefreshCheck
     public static void Run()
     {
         CheckSelectionReport();
+        CheckPartialGuidedInventory();
+        CheckClosedVcom();
         var api = new DiscoveryOnlyApi();
         using (var page = new LmGatewayPage(
             delegate { return "http://127.0.0.1:51077"; }, api, null))
@@ -64,6 +66,64 @@ public static class LmRefreshCheck
             }
         }
         CheckUnavailableDraftPreservation();
+    }
+
+    private static void CheckClosedVcom()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var ports = new SetupFlowCheck.Connections();
+        var api = new DiscoveryOnlyApi { Ports = ports };
+        using (var page = new LmGatewayPage(delegate { return "http://127.0.0.1:51077"; }, api, null))
+        {
+            page.Visible = false;
+            page.KktConnections = ports;
+            var grid = (DataGridView)typeof(LmGatewayPage).GetField("_grid", flags).GetValue(page);
+            WaitForRefresh(page.RefreshIfNeededAsync(checkDriver: true));
+            if (ports.Active != -1 || grid.Rows.Count != 2 || page.SelectedKkt == null || api.ConnectedCards != 2)
+                throw new Exception("Startup must read each unavailable ESM card with its VCOM open and release both ports.");
+            WaitForRefresh(page.RefreshLiveStatusAsync(CancellationToken.None));
+            if (api.ConnectedCards != 2 || api.BindingCalls != 0 || page.SelectedKkt != null ||
+                (string)grid.Rows[1].Cells["KktInn"].Value != "1234567894" ||
+                (string)grid.Rows[1].Cells["LmObservedState"].Value != "ДККТ 2003")
+                throw new Exception("Background refresh may only show historical data after VCOM closes.");
+            var issue = (LmGatewayDiscoveryIssue)grid.Rows[1].Tag;
+            if (issue.LastKnown == null || !issue.LastKnown.ConfirmedAt.HasValue ||
+                !Convert.ToString(grid.Rows[1].Cells["LmTargetState"].Value).Contains(issue.LastKnown.ConfirmedAt.Value.ToString("HH:mm:ss")))
+                throw new Exception("The last ESM confirmation time must stay visible after a 2003.");
+            WaitForRefresh(page.RefreshAsync());
+            if (ports.Active != -1 || page.SelectedKkt == null || api.ConnectedCards != 4)
+                throw new Exception("Explicit refresh must still recover both cards after startup.");
+        }
+    }
+
+    private static void CheckPartialGuidedInventory()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var ports = new SetupFlowCheck.Connections();
+        var client = new TspiotApiClient(new System.Net.Http.HttpClient(new SetupFlowCheck.Transport(ports)));
+        using (var form = new MainForm(client, ports))
+        {
+            var api = new DiscoveryOnlyApi();
+            var workflow = new LmGatewayDiscoveryWorkflow(api);
+            var cash = (ComboBox)typeof(MainForm).GetField("_guidedCash", flags).GetValue(form);
+            var register = (Control)typeof(MainForm).GetField("_registerButton", flags).GetValue(form);
+            typeof(MainForm).GetMethod("SetEsmDataStale", flags).Invoke(form, new object[] { true });
+            foreach (int failures in new[] { 1, 0 })
+            {
+                api.DetailFailures = failures;
+                var snapshot = workflow.DiscoverAsync("http://127.0.0.1:51077", null, CancellationToken.None).GetAwaiter().GetResult();
+                var page = (LmGatewayPage)typeof(MainForm).GetField("_lmGatewayPage", flags).GetValue(form);
+                typeof(LmGatewayPage).GetMethod("NotifyInventoryLoaded", flags).Invoke(page, new object[] { snapshot });
+                if ((bool)typeof(MainForm).GetField("_esmDataStale", flags).GetValue(form) ||
+                    cash.Items.Count != 3 || !cash.Items[1].ToString().Contains("00105700000001") ||
+                    !cash.Items[2].ToString().Contains("00105700000002"))
+                    throw new Exception("A partial ESM read must offer both cash registers and manual entry.");
+                cash.SelectedIndex = 2;
+                var confirmed = typeof(MainForm).GetMethod("GetGuidedConfirmedKkt", flags).Invoke(form, null);
+                if (register.Enabled || (confirmed == null) != (failures != 0))
+                    throw new Exception("An unreadable KKT must not allow registration and must recover on refresh.");
+            }
+        }
     }
 
     public static void CheckSelectionReport()
@@ -137,7 +197,8 @@ public static class LmRefreshCheck
         {
             api.DetailFailures = failures;
             WaitForRefresh(page.RefreshAsync());
-            if (grid.Rows.Count != 2 || session.Rows.Count != 2 - failures)
+            if ((bool)typeof(LmGatewayPage).GetField("_esmDataStale", flags).GetValue(page) ||
+                grid.Rows.Count != 2 || session.Rows.Count != 2 - failures)
                 throw new Exception("ESM detail failure must retain inventory rows outside binding candidates.");
             if (!page.AutomaticSetupStatus.Contains("ККТ: 2"))
                 throw new Exception("Refresh must count the real ESM inventory, including failed details.");
@@ -149,9 +210,11 @@ public static class LmRefreshCheck
                 if ((string)row.Cells["KktServicePort"].Value != (id.EndsWith("1") ? "50401" : "50402") ||
                     (string)row.Cells["KktSoftwarePort"].Value != (id.EndsWith("1") ? "51401" : "51402") ||
                     !((string)row.Cells["EsmLinkState"].Value).Contains("2003") ||
-                    !((string)row.Cells["EsmLinkState"].Value).Contains("не подтверждена") ||
-                    !string.IsNullOrEmpty((string)row.Cells["KktInn"].Value))
-                    throw new Exception("Failed detail row must show real ID/ports and error, without stale registration data.");
+                    (failures == 1 && ((string)row.Cells["KktInn"].Value != "1234567894" ||
+                        !row.Cells["KktInn"].ToolTipText.Contains("ЕСМ") ||
+                        (string)row.Cells["LmObservedState"].Value != "ДККТ 2003")) ||
+                    (failures == 2 && !string.IsNullOrEmpty((string)row.Cells["KktInn"].Value)))
+                    throw new Exception("Only a DKKT 2003 response may display labeled previous registration data.");
                 grid.CurrentCell = row.Cells["KktSerial"];
                 typeof(LmGatewayPage).GetMethod("UpdateActionState", flags).Invoke(page, null);
                 object selected = typeof(LmGatewayPage).GetProperty("SelectedKkt", flags).GetValue(page, null);
@@ -310,12 +373,17 @@ public static class LmRefreshCheck
             api.DetailFailures = failures;
             WaitForRefresh(page.RefreshLiveStatusAsync(CancellationToken.None));
             bool stale = (bool)typeof(LmGatewayPage).GetField("_esmDataStale", flags).GetValue(page);
-            if (stale != (failures != 0) || grid.CurrentCell != selectedCell || report.SelectedDetails != details ||
+            if (stale || (string)grid.CurrentRow.Cells["KktSerial"].Value != "00105700000002" ||
+                (grid.CurrentRow.Tag is LmGatewayDiscoveryIssue) != (failures != 0) || report.SelectedDetails != details ||
                 page.AutomaticSetupStatus != operation || api.InfoCalls != infoReads || api.BindingCalls != writes)
-                throw new Exception(string.Format("Live refresh with {0} failed details: stale={1}, same cell={2}, same report={3}, same operation={4}, info reads={5}, writes={6}.",
-                    failures, stale, grid.CurrentCell == selectedCell, report.SelectedDetails == details,
-                    page.AutomaticSetupStatus == operation, api.InfoCalls - infoReads, api.BindingCalls - writes));
+                throw new Exception("Live refresh must isolate failed details, preserve selection and keep diagnostics.");
         }
+        api.ListUnavailable = true;
+        WaitForRefresh(page.RefreshLiveStatusAsync(CancellationToken.None));
+        if (!(bool)typeof(LmGatewayPage).GetField("_esmDataStale", flags).GetValue(page) || grid.Rows.Count != 2)
+            throw new Exception("A failed list request must mark the last inventory stale and retain its rows.");
+        api.ListUnavailable = false;
+        WaitForRefresh(page.RefreshLiveStatusAsync(CancellationToken.None));
         page.Visible = true;
         grid.CurrentCell = grid.Rows[0].Cells["KktSerial"];
         if (report.SelectedDetails != null)
@@ -389,6 +457,9 @@ public static class LmRefreshCheck
         public readonly List<string> DetailIds = new List<string>();
         public bool AcceptBinding;
         public int DetailFailures;
+        public bool ListUnavailable;
+        public SetupFlowCheck.Connections Ports;
+        public int ConnectedCards;
         public bool RemoveSecond;
 
         private static Task<ApiResponse> Success(string json)
@@ -399,6 +470,7 @@ public static class LmRefreshCheck
 
         public Task<ApiResponse> GetInstancesAsync(string url, CancellationToken cancellation)
         {
+            if (ListUnavailable) return Task.FromResult(new ApiResponse { IsSuccess = false, StatusCode = 503 });
             return Success("{\"instances\":[{\"id\":\"00105700000001\",\"port\":50401,\"softPort\":51401,\"serviceState\":\"RUNNING\"}" +
                 (RemoveSecond ? string.Empty : ",{\"id\":\"00105700000002\",\"port\":50402,\"softPort\":51402,\"serviceState\":\"RUNNING\"}") + "]}");
         }
@@ -406,6 +478,12 @@ public static class LmRefreshCheck
         public Task<ApiResponse> GetInstanceAsync(string url, string id, CancellationToken cancellation)
         {
             DetailIds.Add(id);
+            if (Ports != null)
+            {
+                if (id != "0010570000000" + (Ports.Active + 1))
+                    return Task.FromResult(new ApiResponse { StatusCode = 500, ResponseBody = "{\"error\":{\"code\":2003}}" });
+                ConnectedCards++;
+            }
             if (DetailFailures == 2 || (DetailFailures == 1 && id == "00105700000002"))
                 return Task.FromResult(new ApiResponse { IsSuccess = DetailFailures == 2,
                     StatusCode = DetailFailures == 2 ? 200 : 500,
@@ -435,7 +513,12 @@ public static class LmRefreshCheck
         }
 
         public Task<ApiResponse> GetDkktListAsync(string url, CancellationToken cancellation)
-        { throw new Exception("Refresh must not open hardware."); }
+        {
+            if (Ports == null) throw new Exception("Refresh must not open hardware.");
+            if (Ports.Active < 0) return Success("{\"kkt\":[]}");
+            return Success("{\"kkt\":[{\"kktSerial\":\"0010570000000" + (Ports.Active + 1) +
+                "\",\"fnSerial\":\"7300000000000001\",\"kktInn\":\"1234567894\"}]}");
+        }
         public Task<ApiResponse> GetSettingsAsync(string url, string id, CancellationToken cancellation)
         { throw new Exception("Unexpected API call."); }
         public Task<ApiResponse> AddInstanceAsync(string url, AddTspiotRequest request, CancellationToken cancellation)

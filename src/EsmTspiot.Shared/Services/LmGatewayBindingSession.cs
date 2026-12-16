@@ -21,6 +21,32 @@ namespace EsmTspiot.Shared.Services
             get { return _invalidatedKktSerials; }
         }
 
+        public void MergeDiscovery(LmGatewayDiscovery discovery)
+        {
+            if (discovery == null || !discovery.IsSuccessful)
+            {
+                return;
+            }
+
+            var merged = new LmGatewayDiscovery();
+            var updatedSerials = new HashSet<string>(StringComparer.Ordinal);
+            foreach (LmGatewayKkt kkt in discovery.Items)
+            {
+                merged.Items.Add(kkt);
+                updatedSerials.Add(GetSerial(kkt));
+            }
+            foreach (LmGatewayBindingSessionRow row in _rows)
+            {
+                LmGatewayKkt kkt = row == null ? null : row.Kkt;
+                string serial = GetSerial(kkt);
+                if (serial.Length != 0 && !updatedSerials.Contains(serial))
+                {
+                    merged.Items.Add(kkt);
+                }
+            }
+            ReplaceDiscovery(merged);
+        }
+
         public void ReplaceDiscovery(LmGatewayDiscovery discovery)
         {
             _invalidatedKktSerials.Clear();

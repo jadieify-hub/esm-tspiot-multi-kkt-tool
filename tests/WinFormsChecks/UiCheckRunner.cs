@@ -21,6 +21,7 @@ public static class UiCheckRunner
                     LmRefreshCheck.Run();
                     SetupFlowCheck.Run();
                     LmSetupDialogCheck.Run();
+                    LmCatalogCheck.Run();
                 }
                 catch (Exception ex) { failure = ex; }
                 finally { host.Close(); }

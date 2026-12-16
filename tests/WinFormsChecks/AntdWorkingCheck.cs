@@ -17,14 +17,14 @@ public static class AntdWorkingCheck
             form.Show();
             var log = (TextBox)typeof(MainForm).GetField("_logTextBox", flags).GetValue(form);
             var copy = (Control)typeof(MainForm).GetField("_copyDiagnosticsButton", flags).GetValue(form);
-            var logPage = (TabPage)typeof(MainForm).GetField("_logTab", flags).GetValue(form);
-            ((TabControl)typeof(MainForm).GetField("_workspaceTabs", flags).GetValue(form)).SelectedTab = logPage;
+            typeof(MainForm).GetMethod("ShowJournal", flags).Invoke(form, null);
+            var journal = (Form)typeof(MainForm).GetField("_journalWindow", flags).GetValue(form);
             Application.DoEvents();
             if (copy.Bottom > copy.Parent.ClientSize.Height ||
                 copy.RectangleToScreen(copy.ClientRectangle).IntersectsWith(log.RectangleToScreen(log.ClientRectangle)))
                 throw new Exception("Log toolbar buttons must fit above the log without overlap.");
-            ((TabControl)typeof(MainForm).GetField("_workspaceTabs", flags).GetValue(form)).SelectedIndex = 0;
-            FieldInfo modeField = typeof(MainForm).GetField("_wizardMode", flags);
+            journal.Close();
+            FieldInfo modeField = typeof(MainForm).GetField("_navigation", flags);
             if (modeField == null || !(modeField.GetValue(form) is AntdUI.Segmented))
                 throw new Exception("The working wizard must use the approved segmented mode selector.");
             var mode = (AntdUI.Segmented)modeField.GetValue(form);
@@ -33,24 +33,26 @@ public static class AntdWorkingCheck
             PressKey(mode, Keys.Right);
             if (mode.SelectIndex != 1)
                 throw new Exception("The real mode selector must accept keyboard arrows.");
-            mode.Enabled = false;
+            typeof(MainForm).GetMethod("SetBusy", flags).Invoke(form, new object[] { true });
             PressKey(mode, Keys.Left);
-            if (mode.SelectIndex != 1)
-                throw new Exception("A disabled mode selector must ignore keys during an operation.");
-            mode.Enabled = true;
+            mode.GetType().GetMethod("OnMouseClick", flags).Invoke(mode, new object[] {
+                new MouseEventArgs(MouseButtons.Left, 1, mode.Width / 6, mode.Height / 2, 0) });
+            if (mode.SelectIndex != 1 || !mode.Enabled || mode.TabStop)
+                throw new Exception("Busy navigation must keep normal colors and ignore mouse and keyboard input.");
+            typeof(MainForm).GetMethod("SetBusy", flags).Invoke(form, new object[] { false });
             PressKey(mode, Keys.Home);
             if (mode.SelectIndex != 0)
                 throw new Exception("Home must select the first mode.");
             var tabs = (TabControl)typeof(MainForm).GetField("_workspaceTabs", flags).GetValue(form);
             var inventory = (Control)typeof(MainForm).GetField("_lmGatewayPage", flags).GetValue(form);
             var wizardGrid = (Control)typeof(MainForm).GetField("_discoveredKktsGrid", flags).GetValue(form);
-            if (tabs.TabPages.Count != 3 || !tabs.TabPages[1].Controls.Contains(inventory) ||
-                tabs.TabPages[1].Controls.Contains(wizardGrid))
+            if (tabs.TabPages.Count != 3 || !tabs.TabPages[2].Contains(inventory) ||
+                tabs.TabPages[2].Contains(wizardGrid))
                 throw new Exception("The working inventory must be a distinct real page, not the setup form with a different heading.");
             var navigation = (Control)typeof(MainForm).GetField("_navigation", flags).GetValue(form);
-            navigation.GetType().GetProperty("SelectIndex").SetValue(navigation, 1, null);
+            navigation.GetType().GetProperty("SelectIndex").SetValue(navigation, 2, null);
             Application.DoEvents();
-            if (tabs.SelectedTab != tabs.TabPages[1] || !inventory.Visible || wizardGrid.Visible)
+            if (tabs.SelectedTab != tabs.TabPages[2] || !inventory.Visible || wizardGrid.Visible)
                 throw new Exception("Selecting inventory must display only the real inventory page.");
             tabs.SelectedTab = tabs.TabPages[0];
             Application.DoEvents();

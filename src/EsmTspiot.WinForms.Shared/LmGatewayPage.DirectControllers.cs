@@ -102,7 +102,7 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             if (confirmManualScope)
-                ConfirmManualControllerScope("Шаг 2 · Настройка контроллеров", plan.Assignments);
+                ConfirmManualControllerScope("Настройка контроллеров", plan.Assignments);
             List<DirectControllerProvisioningItemRequest> requests =
                 new List<DirectControllerProvisioningItemRequest>();
             for (int index = 0; index < plan.Assignments.Count; index++)
@@ -205,7 +205,7 @@ namespace EsmTspiot.WinForms.Shared
                     var targets = new List<DirectControllerAssignment>();
                     foreach (LmGatewayBindingItem item in bindingPlan.Items)
                         if (item.IsValid) targets.Add(outcome.ReadyAssignments[item.Kkt.KktSerial]);
-                    ConfirmManualControllerScope("Шаг 3 · Привязка списка ККТ к ЕСМ", targets);
+                    ConfirmManualControllerScope("Привязка к ЕСМ", targets);
                     string baseUrl = ValidateAndReadBaseUrl();
                     foreach (LmGatewayBindingItem item in bindingPlan.Items)
                     {
@@ -216,7 +216,7 @@ namespace EsmTspiot.WinForms.Shared
                                 " изменились. Обновите список перед привязкой.");
                     }
                 }
-                _session.ReplaceDiscovery(discovery);
+                _session.MergeDiscovery(discovery);
                 LmGatewayBindingOutcome binding =
                     await _bindingWorkflow.ExecuteAsync(
                         _baseUrlProvider(),
@@ -227,7 +227,7 @@ namespace EsmTspiot.WinForms.Shared
                                 if (registeredKkts[kktIndex].KktSerial == serial)
                                 {
                                     LmGatewayKkt kkt = registeredKkts[kktIndex];
-                                    return credentialsForTarget == null ? GetLmCredentials(kkt.KktInn)
+                                    return credentialsForTarget == null ? GetLmCredentials(kkt)
                                         : credentialsForTarget(kkt);
                                 }
                             throw new InvalidOperationException("Для привязки не найден ИНН выбранной ККТ.");
@@ -268,7 +268,7 @@ namespace EsmTspiot.WinForms.Shared
                         outcome.Messages.Add(
                             "ККТ " + result.KktSerial +
                             ": контроллер настроен, но ЕСМ отклонил привязку " +
-                            "(2025/2055). После запуска ЛМ повторите «Шаг 3: привязка к ЕСМ».");
+                            "(2025/2055). После запуска ЛМ повторите привязку к ЕСМ.");
                         continue;
                     }
                     outcome.Messages.Add(

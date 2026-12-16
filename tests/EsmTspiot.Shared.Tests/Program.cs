@@ -123,6 +123,8 @@ namespace EsmTspiot.Shared.Tests
             Run("LM server keys never collide with INN and plan in number order", LocalModuleServerKeysPlanInNumberOrder);
             Run("Remote LM address accepts only a host and an LM port", RemoteLocalModuleAddressAcceptsOnlyHostAndPort);
             Run("Remote LM store keeps INN endpoints", RemoteLocalModuleStoreKeepsInnEndpoints);
+            Run("Direct controller routes by KKT", DirectRouteTests.Run);
+            Run("Per-KKT LM choices survive restart, reordering and shared endpoints", KktLmChoices);
             Run("LM target comparison separates unknown data from a mismatch", LmTargetComparisonSeparatesUnknownData);
             Run("LM installation confirmation lists only the planned INNs and KKTs", LmInstallationConfirmationListsScope);
             Run("Controller planner targets a remote LM and retargets saved controllers", DirectControllerPlannerTargetsRemoteLocalModule);
@@ -2359,6 +2361,60 @@ namespace EsmTspiot.Shared.Tests
             foreach (string endpoint in new[] { "127.0.0.1:5995", "localhost:5995", "127.0.0.2:5995" })
                 AssertTrue(LocalModuleTargetAddress.TryParseEndpoint(endpoint, out host, out port) &&
                     host == "127.0.0.1" && port == 5995, "Existing local LM endpoints must normalize loopback: " + endpoint);
+        }
+
+        private static void KktLmChoices()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "kkt-lm-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var first = new LmGatewayKkt { KktInn = "7707083893", KktSerial = "00105700000001", FnSerial = "7300000000000001", InstanceId = "00105700000001" };
+                var second = new LmGatewayKkt { KktInn = first.KktInn, KktSerial = "00105700000002", FnSerial = "7300000000000002", InstanceId = "2" };
+                var legacy = new Dictionary<string, string> { { first.KktInn, "old:5995" } };
+                var store = new KktLmStore(path, "http://localhost:51077/");
+                store.Save(new[] { first, second }, new Dictionary<string, string> {
+                    { KktLmStore.Key(first), "localhost:6995" }, { KktLmStore.Key(second), "server:7995" } });
+                store = new KktLmStore(path, "http://localhost:51077");
+                var routes = store.Resolve(new[] { second, first }, legacy);
+                AssertEqual("server:7995", routes[KktLmStore.Key(second)], "second LM");
+                store.Save(new[] { second }, routes, new Dictionary<string, string> { { "server:7995", "module-b" } });
+                AssertEqual("module-b", store.ModuleId(second, "server:7995"), "Remember API instance ID");
+                AssertEqual(null, store.ModuleId(first, "server:7995"), "No neighboring identity leak");
+                AssertEqual("127.0.0.1:6995", routes[KktLmStore.Key(first)], "first LM");
+                string secondKey = KktLmStore.Key(second);
+                store.Save(new[] { second }, new Dictionary<string, string> { { secondKey, "" } },
+                    newModules: new HashSet<string> { secondKey });
+                var planned = new HashSet<string>();
+                var reloaded = new KktLmStore(path, "http://localhost:51077").Resolve(
+                    new[] { first, second }, legacy, newModules: planned);
+                AssertEqual(true, planned.SetEquals(new[] { secondKey }), "new module only for second KKT");
+                AssertEqual("127.0.0.1:6995", reloaded[KktLmStore.Key(first)], "preserve first route");
+                var other = new KktLmStore(path, "http://other:51077");
+                var unavailable = new LmGatewayDiscoveryIssue { InstanceId = first.KktSerial, DkktUnavailable = true };
+                other.AddDisplayHints(new[] { unavailable });
+                AssertTrue(unavailable.LastKnown == null, "Do not borrow a registration from another ESM.");
+                store.AddDisplayHints(new[] { unavailable });
+                AssertEqual(first.FnSerial, unavailable.LastKnown.Fn, "A previous assignment supplies display data on 2003.");
+                AssertFalse(unavailable.LastKnown.ConfirmedAt.HasValue, "A saved assignment is not a live check.");
+                AssertEqual("old:5995", other.Resolve(new[] { first }, legacy)[KktLmStore.Key(first)], "legacy hint");
+                store.Save(new[] { second }, new Dictionary<string, string> { { KktLmStore.Key(second), "127.0.0.1:6995" } });
+                routes = store.Resolve(new[] { first, second }, legacy);
+                AssertEqual(routes[KktLmStore.Key(first)], routes[KktLmStore.Key(second)], "shared LM");
+                second.FnSerial = "7300000000000003";
+                routes = store.Resolve(new[] { second, first }, legacy, displayOnly: true);
+                AssertEqual(true, !routes.ContainsKey(KktLmStore.Key(second)) && routes.ContainsKey(KktLmStore.Key(first)),
+                    "Replacing one FN must not hide another KKT in the overview");
+                bool refused = false;
+                try { store.Resolve(new[] { second }, legacy); }
+                catch (InvalidDataException) { refused = true; }
+                AssertTrue(refused, "Changed FN requires new confirmation.");
+                File.WriteAllText(path, "bad file");
+                refused = false;
+                try { store.Save(new[] { first }, routes); }
+                catch (InvalidDataException) { refused = true; }
+                AssertTrue(refused && File.ReadAllText(path) == "bad file", "Never replace unreadable choices.");
+            }
+            finally { if (File.Exists(path)) File.Delete(path); }
         }
 
         private static void RemoteLocalModuleStoreKeepsInnEndpoints()

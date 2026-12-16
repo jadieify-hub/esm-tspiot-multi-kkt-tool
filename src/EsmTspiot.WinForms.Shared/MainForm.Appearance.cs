@@ -12,9 +12,10 @@ namespace EsmTspiot.WinForms.Shared
 {
     public sealed partial class MainForm
     {
-        private readonly AntdUI.Segmented _navigation = new OperatorSegments();
+        private readonly OperatorSegments _navigation = new OperatorSegments();
         private bool _updatingNavigation;
         private Form _connectionDialog;
+        private Form _journalWindow;
         private readonly TextBox _connectionUrlDraft = new TextBox { Name = "connection-url" };
         private readonly TextBox _connectionPortDraft = new TextBox { Name = "connection-dkkt-port" };
         private readonly Label _connectionResult = new Label { Name = "connection-result" };
@@ -23,14 +24,21 @@ namespace EsmTspiot.WinForms.Shared
 
         private Control BuildWorkspaceNavigation()
         {
-            OperatorTheme.Segments(_navigation, "Настройка ККТ", "Обзор касс", "Журнал");
+            OperatorTheme.Segments(_navigation, "Автоматически", "Пошаговая настройка", "Обзор касс");
             _navigation.Name = "workspace-navigation";
+            _navigation.Width = 522;
             _navigation.Dock = DockStyle.Fill;
-            _navigation.Width = 365;
             _navigation.Margin = Padding.Empty;
+            _navigation.BackColor = OperatorTheme.Navigation;
+            _navigation.BackActive = OperatorTheme.Surface;
+            _navigation.BackHover = Color.FromArgb(40, 84, 107);
+            _navigation.ForeColor = Color.FromArgb(227, 239, 244);
+            _navigation.ForeActive = OperatorTheme.Navigation;
+            _navigation.ForeHover = Color.White;
             _navigation.SelectIndexChanged += delegate
             {
-                if (_updatingNavigation || _navigation.SelectIndex < 0 || _navigation.SelectIndex >= _workspaceTabs.TabPages.Count) return;
+                if (_updatingNavigation || _busy || _navigation.SelectIndex < 0 ||
+                    _navigation.SelectIndex >= _workspaceTabs.TabPages.Count) return;
                 _workspaceTabs.SelectedIndex = _navigation.SelectIndex;
             };
             _workspaceTabs.SelectedIndexChanged += delegate
@@ -39,29 +47,64 @@ namespace EsmTspiot.WinForms.Shared
                 try { _navigation.SelectIndex = _workspaceTabs.SelectedIndex; }
                 finally { _updatingNavigation = false; }
             };
-            var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-                Padding = new Padding(OperatorTheme.WorkspaceInset, 2, OperatorTheme.WorkspaceInset, 2),
-                Margin = Padding.Empty };
+            var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
+                BackColor = OperatorTheme.Navigation, Padding = new Padding(12, 4, 8, 4), Margin = Padding.Empty };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _navigation.Width));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var navigationHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            _navigation.Dock = DockStyle.Left;
-            navigationHost.Controls.Add(_navigation);
-            row.Controls.Add(navigationHost, 0, 0);
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
+            row.Controls.Add(new Label { Text = "MultiKKT", Anchor = AnchorStyles.Left, AutoSize = true,
+                Font = new Font("Segoe UI", 13F, FontStyle.Bold), ForeColor = Color.White,
+                Margin = new Padding(0, 0, 12, 0) }, 0, 0);
+            row.Controls.Add(_navigation, 1, 0);
+            var journal = new AntdUI.Button { Name = "open-journal", Text = "Журнал", Anchor = AnchorStyles.Right };
+            OperatorTheme.Button(journal, false);
+            journal.Height = 30;
+            journal.Click += delegate { ShowJournal(); };
+            row.Controls.Add(journal, 3, 0);
             OperatorTheme.Button(_connectionStatusLabel, false);
-            _connectionStatusLabel.Height = 29;
+            _connectionStatusLabel.AutoSize = false;
+            _connectionStatusLabel.Dock = DockStyle.Fill;
+            _connectionStatusLabel.Height = 30;
             _connectionStatusLabel.Name = "connection-settings";
-            _connectionStatusLabel.Text = "ЕСМ: не проверено";
+            _connectionStatusLabel.Text = string.Empty;
+            _connectionStatusLabel.AccessibleName = "Подключение ЕСМ";
             _connectionStatusLabel.IconSvg = "SettingOutlined";
-            _connectionStatusLabel.Margin = Padding.Empty;
+            _connectionStatusLabel.Margin = new Padding(0, 3, 0, 3);
             _connectionStatusLabel.Click += delegate { ShowConnectionSettings(); };
-            row.Controls.Add(_connectionStatusLabel, 1, 0);
+            row.Controls.Add(_connectionStatusLabel, 4, 0);
             _connectionDialog = BuildConnectionSettings();
             _baseUrlTextBox.TextChanged += delegate {
                 _automaticToolTip.SetToolTip(_connectionStatusLabel, "Подключение ЕСМ: " + _baseUrlTextBox.Text);
             };
             return row;
+        }
+
+        private void ShowJournal()
+        {
+            if (_journalWindow == null)
+            {
+                _journalWindow = new Form { Name = "operation-journal", Text = "Журнал MultiKKT",
+                    Icon = OperatorTheme.AppIcon, Font = Font, ClientSize = new Size(740, 410),
+                    MinimumSize = new Size(430, 250), StartPosition = FormStartPosition.CenterParent,
+                    ShowInTaskbar = false, KeyPreview = true, Padding = new Padding(12) };
+                _journalWindow.Controls.Add(BuildLogGroup());
+                _journalWindow.FormClosing += delegate(object sender, FormClosingEventArgs args)
+                {
+                    if (args.CloseReason != CloseReason.UserClosing) return;
+                    args.Cancel = true;
+                    _journalWindow.Hide();
+                };
+                _journalWindow.KeyDown += delegate(object sender, KeyEventArgs args)
+                {
+                    if (args.KeyCode != Keys.Escape) return;
+                    _journalWindow.Hide();
+                    args.Handled = true;
+                };
+            }
+            if (!_journalWindow.Visible) _journalWindow.Show(this);
+            else _journalWindow.Activate();
         }
 
         private Form BuildConnectionSettings()
@@ -159,8 +202,8 @@ namespace EsmTspiot.WinForms.Shared
                 _dkktPortTextBox.Text = port;
                 InvalidateWizardDestination(allowDuringCheck: true);
                 SetEsmDataStale(false);
-                AppendResponse(response);
                 UpdateInstancesGrid(response);
+                AppendResponse(response);
                 _connectionResult.Text = "ЕСМ доступен. Экземпляров ККТ: " + instances.Count + ".";
             }
             finally
@@ -185,6 +228,7 @@ namespace EsmTspiot.WinForms.Shared
             if (!changed) return;
             UpdateWizardActions();
             UpdateDeleteButtonState();
+            UpdateGuidedState();
         }
     }
 }

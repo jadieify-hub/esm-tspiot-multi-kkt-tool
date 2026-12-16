@@ -21,6 +21,7 @@ namespace EsmTspiot.WinForms.Shared
         private Form _serviceOperationsWindow;
         private readonly Panel _serviceOperations = new Panel();
         private readonly AntdUI.Button _showOverviewResult = new AntdUI.Button();
+        private readonly AntdUI.Button _saveOverviewLm = new AntdUI.Button();
         private readonly AntdUI.Button _applyOverviewLm = new AntdUI.Button();
         private readonly TableLayoutPanel _overviewEditorHost = new TableLayoutPanel();
         private readonly Panel _overviewEditorPanel = new Panel();
@@ -69,6 +70,15 @@ namespace EsmTspiot.WinForms.Shared
             _lastInventoryRead = null;
             _serviceFreshness.Text = string.Empty;
             _lastLmStates.Clear();
+            _lastConfirmed.Clear();
+            _guidedChecks.Clear();
+            ++_guidedRevision;
+            _appliedLmTargets.Clear();
+            _savedControllerEndpoints.Clear();
+            _newModules.Clear();
+            _shownGuidedResult = null;
+            _lastRemoteEndpoints.Clear();
+            _lmSetupCredentials.Clear();
             _session.ReplaceDiscovery(null);
             _currentDiscovery = null;
             _hasLoaded = false;
@@ -92,14 +102,19 @@ namespace EsmTspiot.WinForms.Shared
             _overviewEditorHost.Controls.Add(_overviewEditorPanel, 0, 0);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
                 FlowDirection = FlowDirection.RightToLeft, Margin = Padding.Empty };
-            ConfigureButton(_applyOverviewLm, "Применить");
-            OperatorTheme.Button(_applyOverviewLm, true);
+            ConfigureButton(_saveOverviewLm, "Сохранить без установки");
+            OperatorTheme.Button(_saveOverviewLm, true);
+            _saveOverviewLm.Name = "overview-lm-save";
+            _saveOverviewLm.Height = 29;
+            _saveOverviewLm.Click += async delegate { await ApplyOverviewLmAsync(false); };
+            ConfigureButton(_applyOverviewLm, "Сохранить и применить");
             _applyOverviewLm.Height = 29;
             _applyOverviewLm.Name = "overview-lm-apply";
-            _applyOverviewLm.Click += async delegate { await ApplyOverviewLmAsync(); };
+            _applyOverviewLm.Click += async delegate { await ApplyOverviewLmAsync(true); };
             var close = new AntdUI.Button { Name = "overview-lm-close" };
             ConfigureButton(close, "Закрыть");
             close.Click += delegate { DisposeOverviewLmEditor(); UpdateActionState(); };
+            actions.Controls.Add(_saveOverviewLm);
             actions.Controls.Add(_applyOverviewLm);
             actions.Controls.Add(close);
             _overviewEditorHost.Controls.Add(actions, 0, 1);
@@ -124,7 +139,13 @@ namespace EsmTspiot.WinForms.Shared
                 ordinal++;
             }
             var scoped = new[] { selected };
-            _overviewLmEditor = CreateLmSetupEditor(scoped, ordinal, restorePlacement: true);
+            try { _overviewLmEditor = CreateLmSetupEditor(scoped, ordinal, restorePlacement: true); }
+            catch (System.IO.InvalidDataException ex)
+            {
+                _statusLabel.Text = ex.Message;
+                if (GuidedStepRequested != null) GuidedStepRequested(selected.KktSerial, 3);
+                return;
+            }
             _overviewLmEditor.UpdateKktSummary(scoped, OrganizationNameProvider);
             _overviewLmEditor.InputsChanged += UpdateOverviewLmEditor;
             _overviewEditorPanel.Controls.Add(_overviewLmEditor);
@@ -149,7 +170,7 @@ namespace EsmTspiot.WinForms.Shared
             _overviewEditorHost.Visible = editing;
             _overviewEditorHost.Enabled = !_running && !_hostBusy;
             if (!editing) return;
-            _applyOverviewLm.Enabled = false;
+            _saveOverviewLm.Enabled = _applyOverviewLm.Enabled = false;
             if (!_overviewEditorHost.Enabled || _esmDataStale) return;
             if (!sameTarget)
             {
@@ -161,12 +182,12 @@ namespace EsmTspiot.WinForms.Shared
             IDictionary<string, string> endpoints;
             IDictionary<string, LmGatewayCredentials> credentials;
             string problem;
-            _applyOverviewLm.Enabled = _overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem);
+            _saveOverviewLm.Enabled = _applyOverviewLm.Enabled = _overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem);
             LmSetupEditor.ClearCredentials(credentials);
-            _selectionActionHintLabel.Text = problem ?? "Привязка будет изменена только для выбранной ККТ.";
+            _selectionActionHintLabel.Text = problem ?? "Сохранённый выбор применится при следующей автоматической настройке.";
         }
 
-        private async Task ApplyOverviewLmAsync()
+        private async Task ApplyOverviewLmAsync(bool apply)
         {
             LmGatewayKkt expected = _overviewEditTarget;
             string destination = _overviewEditUrl;
@@ -175,29 +196,39 @@ namespace EsmTspiot.WinForms.Shared
             IDictionary<string, LmGatewayCredentials> credentials;
             string problem;
             if (!_overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem)) return;
+            string key = KktLmStore.Key(expected);
+            endpoints = new Dictionary<string, string> { { key, endpoints[expected.KktInn] } };
+            credentials = new Dictionary<string, LmGatewayCredentials> { { key, credentials[expected.KktInn] } };
             try
             {
                 await RunOperationAsync(async delegate(CancellationToken cancellation)
                 {
                     if (!string.Equals(destination, ValidateAndReadBaseUrl(), StringComparison.Ordinal))
                         throw new InvalidOperationException("Адрес ЕСМ изменён. Обновите список ККТ.");
+                    var create = _overviewLmEditor.NewModule ? new HashSet<string> { key } : null;
+                    SaveKktTargets(new[] { expected }, endpoints, credentials, newModules: create);
+                    DisposeOverviewLmEditor();
+                    _statusLabel.Text = "ККТ " + expected.KktSerial + " · выбор ЛМ сохранён для автоматической настройки.";
+                    _selectionReport.Record(expected.KktSerial, "Выбор ЛМ", "Выбор сохранён для автоматической настройки",
+                        "ККТ " + expected.KktSerial + " · " + (create != null ? "Новый ЛМ на этом ПК"
+                            : endpoints[key].Length == 0 ? "Авто" : endpoints[key]));
+                    if (!apply) return;
                     LmGatewayKkt actual = await ReadDiagnosticKktAsync(destination, expected.KktSerial, cancellation);
                     if (!SameRegisteredKkt(expected, actual))
                         throw new InvalidOperationException("Данные ККТ изменились. Обновите список перед записью.");
                     FullAutomaticLocalSetupOutcome outcome = await RunFullAutomaticLocalSetupFromHostAsync(
-                        new[] { actual }, cancellation, endpoints, async delegate(CancellationToken beforeWrite)
+                        new[] { actual }, cancellation, endpoints, async delegate(CancellationToken beforeWrite, IDictionary<string, string> moduleIds)
                         {
                             LmGatewayKkt fresh = await ReadDiagnosticKktAsync(destination, expected.KktSerial, beforeWrite);
                             if (!SameRegisteredKkt(expected, fresh))
                                 throw new InvalidOperationException("Данные ККТ изменились. Обновите список перед записью.");
-                            SaveLmSetup(endpoints, credentials);
-                        }, credentials);
+                            SaveKktTargets(new[] { fresh }, endpoints, credentials, moduleIds);
+                        }, credentials, create);
                     if (outcome.InstallerDeferred) return;
-                    DisposeOverviewLmEditor();
                     string report = outcome.FormatSummary();
                     _selectionReport.Record(expected.KktSerial, "Настройка ЛМ ЧЗ",
                         outcome.Complete ? "Настройки применены" : "Настройка завершена не полностью", report);
-                }, "Настройка ЛМ · ККТ " + expected.KktSerial);
+                }, (apply ? "Настройка ЛМ · ККТ " : "Сохранение выбора ЛМ · ККТ ") + expected.KktSerial);
             }
             finally { LmSetupEditor.ClearCredentials(credentials); }
         }
@@ -239,6 +270,7 @@ namespace EsmTspiot.WinForms.Shared
                     observed = observation.LmStatus + (string.IsNullOrEmpty(observation.LmAddress)
                         ? string.Empty : " · " + observation.LmAddress + ":" + observation.LmPort);
                 report = text.ToString();
+                RecordGuidedCheck(selected, observation);
                 RecordLmState(selected, observation);
                 _selectionReport.Record(serial, "Диагностика ЛМ", observed, report);
                 _statusLabel.Text = "Диагностика ККТ " + serial + " завершена.";
@@ -268,23 +300,71 @@ namespace EsmTspiot.WinForms.Shared
                 ? last.Value : "Не проверено";
         }
 
+        private string DirectCheckAddress(LmGatewayDiscoveryIssue issue)
+        {
+            if (issue == null || !issue.DkktUnavailable || _serviceInventoryStale) return null;
+            Uri esm;
+            if (!Uri.TryCreate(_baseUrlProvider(), UriKind.Absolute, out esm) || !esm.IsLoopback) return null;
+            LmGatewayTarget applied;
+            string endpoint = _appliedLmTargets.TryGetValue(issue.InstanceId, out applied)
+                ? LocalModuleTargetAddress.Key(applied.Address, applied.Port) : issue.SavedEndpoint;
+            string normalized = LmCatalog.Normalize(endpoint);
+            return normalized.Length == 0 ? null : normalized;
+        }
+
         private Task DiagnoseSelectedKktAsync()
         {
+            var issue = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayDiscoveryIssue;
+            string address = DirectCheckAddress(issue);
+            if (!string.IsNullOrEmpty(address))
+                return RunOperationAsync(async delegate(CancellationToken cancellation)
+                {
+                    var link = new LmCatalogReference { KktSerial = issue.InstanceId, Endpoint = address };
+                    var result = await new LmCatalogDiscovery().DiscoverAsync(new[] { link },
+                        ep => _guidedCatalog == null ? null : _guidedCatalog.GetCredentials(ep),
+                        cancellation, onlyEndpoint: address);
+                    cancellation.ThrowIfCancellationRequested();
+                    string state = "Нет данных";
+                    foreach (var item in result.Entries)
+                        if (item.Endpoint == address)
+                        {
+                            state = LmCatalogControl.State(item);
+                            if (!string.IsNullOrEmpty(item.Inn)) state += " · ИНН " + item.Inn;
+                            if (issue.LastKnown != null && !string.IsNullOrEmpty(item.Inn) && item.Inn != issue.LastKnown.Inn)
+                                state += " · отличается от сохранённого ИНН ККТ";
+                        }
+                    string report = "API ЛМ " + address + " · " + state + ". Привязка через ЕСМ не проверялась.";
+                    _selectionReport.Record(issue.InstanceId, "Прямая проверка ЛМ", report, report);
+                    _statusLabel.Text = report;
+                    Log(report + Environment.NewLine);
+                }, "Проверяем ЛМ " + address + "…");
             LmGatewayKkt kkt = SelectedKkt;
             if (kkt == null) return Task.FromResult(0);
             return DiagnoseKktAsync(kkt.KktSerial);
         }
 
-        private async Task InitializeSelectedLmAsync()
+        private async Task InitializeSelectedLmAsync(LmGatewayKkt expected = null, string target = null)
         {
-            LmGatewayKkt kkt = SelectedKkt;
+            LmGatewayKkt kkt = expected ?? SelectedKkt;
             if (_running || _hostBusy || FmuApiMode || kkt == null || !kkt.RegistrationConfirmed)
                 return;
 
             string title = "Инициализация ЛМ ЧЗ";
+            if (target == null)
+            {
+                LmGatewayTarget applied;
+                if (_appliedLmTargets.TryGetValue(kkt.KktSerial, out applied))
+                    target = LmCatalog.Normalize(LocalModuleTargetAddress.Key(applied.Address, applied.Port));
+            }
+            var related = new SortedSet<string>();
+            foreach (var link in CatalogLinks())
+                if (!string.IsNullOrEmpty(target) && link.KktSerial != kkt.KktSerial &&
+                    LmCatalog.Normalize(link.Endpoint) == target)
+                    related.Add(link.KktSerial);
+            string affected = related.Count > 0 ? "\r\nДругие кассы с этим ЛМ — " + string.Join(", ", related) : "";
             if (MessageBox.Show(this,
                 "Запустить инициализацию ЛМ ЧЗ через ЕСМ кассы " + kkt.KktSerial +
-                " (ИНН " + kkt.KktInn + ")?",
+                " (ИНН " + kkt.KktInn + ")?" + affected,
                 title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
@@ -292,13 +372,25 @@ namespace EsmTspiot.WinForms.Shared
             {
                 string baseUrl = ValidateAndReadBaseUrl();
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, kkt.KktSerial, cancellation);
+                if (!SameRegisteredKkt(kkt, selected))
+                    throw new InvalidOperationException("Реквизиты кассы изменились. Обновите список ККТ.");
+                if (expected != null)
+                {
+                    var proof = await ReadGuidedProofAsync(selected, cancellation);
+                    if (GuidedTarget(selected) != target || !ControllerMatches(proof, target) ||
+                        proof.ExpectedController != proof.EsmController)
+                        throw new InvalidOperationException("Маршрут изменился. Проверьте привязку.");
+                    var module = await CheckGuidedTargetAsync(selected, target, KktLmStore.CreateDefault(baseUrl)
+                        .ModuleId(selected, target), GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
+                    if (!module.IsUnconfigured) throw new InvalidOperationException("Повторная инициализация не требуется.");
+                }
                 ApiResponse response = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
                 LmGatewayReadbackObservation observation = null;
                 string result = await _readbackWorkflow.ReadInitializationResultAsync(
                     baseUrl, selected, response, cancellation,
                     delegate(LmGatewayReadbackObservation observed) { observation = observed; });
                 cancellation.ThrowIfCancellationRequested();
-                if (observation != null) RecordLmState(selected, observation);
+                if (observation != null) { RecordLmState(selected, observation); RecordGuidedCheck(selected, observation); }
                 string report = title + " · ККТ " + selected.KktSerial + Environment.NewLine + result;
                 _selectionReport.Record(selected.KktSerial, title, result, report);
                 _statusLabel.Text = "ККТ " + selected.KktSerial + " · " + result;
@@ -317,7 +409,7 @@ namespace EsmTspiot.WinForms.Shared
                     baseUrl, selected.Port, selected.SoftPort, checksum, cancellation);
                 string report = "Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result;
                 _selectionReport.Record(serial, "Проверка связи с ЧЗ", result, report);
-                _statusLabel.Text = "Проверка связи с ЧЗ для ККТ " + serial + " завершена.";
+                _statusLabel.Text = "Связь с ЧЗ · " + SensitiveDataMasker.Mask(result);
                 Log(report + Environment.NewLine);
             }, "Проверка связи с ЧЗ для ККТ " + serial + "...");
         }
@@ -327,6 +419,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             LmGatewayDiscovery discovery = await DiscoverKktsAsync(baseUrl, null, cancellation, serial);
             if (!discovery.IsSuccessful) throw new InvalidOperationException(discovery.ErrorMessage);
+            await ReadUnavailableCardsAsync(baseUrl, discovery, cancellation);
             foreach (LmGatewayKkt kkt in discovery.Items)
                 if (kkt.KktSerial == serial && kkt.RegistrationConfirmed) return kkt;
             throw new InvalidOperationException("Регистрация выбранной ККТ не подтверждена. Обновите список.");
@@ -349,7 +442,8 @@ namespace EsmTspiot.WinForms.Shared
         {
             var selected = GetSelectedSessionRow();
             var row = _grid.CurrentRow;
-            _selectionReport.Select(selected == null ? null : selected.Kkt.KktSerial,
+            var issue = row == null ? null : row.Tag as LmGatewayDiscoveryIssue;
+            _selectionReport.Select(issue != null ? issue.InstanceId : selected == null ? null : selected.Kkt.KktSerial,
                 row == null ? null : Convert.ToString(row.Cells["DesiredLmEndpoint"].Value),
                 row == null ? null : Convert.ToString(row.Cells["ControllerEndpoint"].Value));
         }

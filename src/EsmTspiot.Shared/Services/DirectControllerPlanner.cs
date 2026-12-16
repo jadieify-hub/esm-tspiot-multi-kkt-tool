@@ -9,6 +9,13 @@ namespace EsmTspiot.Shared.Services
         public const string OfficialServiceNotVerifiedMessage =
             "Штатная служба esm-lm-controller не подтверждена.";
 
+        private const string KktTargetPrefix = "kkt:";
+
+        public static string TargetKeyForKkt(string kktSerial)
+        {
+            return KktTargetPrefix + Trim(kktSerial);
+        }
+
         public static DirectControllerPlan Build(
             IList<LmGatewayKkt> kkts,
             IList<DirectControllerAssignment> savedAssignments,
@@ -20,7 +27,8 @@ namespace EsmTspiot.Shared.Services
                 savedAssignments,
                 services,
                 listeners,
-                CreateLegacyTargetMap(kkts, savedAssignments));
+                null,
+                null);
         }
 
         public static DirectControllerPlan Build(
@@ -39,10 +47,8 @@ namespace EsmTspiot.Shared.Services
                 null);
         }
 
-        /// <param name="targetLmAddressesByInn">
-        /// ИНН, чей ЛМ стоит на другом компьютере, и адрес этого компьютера;
-        /// остальные ИНН смотрят на ЛМ этого компьютера.
-        /// </param>
+        // Ключ kkt:<ЗН> имеет приоритет над ИНН. Для индивидуального
+        // порта отсутствие своего адреса означает локальный ЛМ.
         public static DirectControllerPlan Build(
             IList<LmGatewayKkt> kkts,
             IList<DirectControllerAssignment> savedAssignments,
@@ -58,14 +64,12 @@ namespace EsmTspiot.Shared.Services
             IList<TcpListenerSnapshotItem> safeListeners =
                 listeners ?? new List<TcpListenerSnapshotItem>();
 
-            Dictionary<string, string> safeAddresses =
-                new Dictionary<string, string>(StringComparer.Ordinal);
-            Dictionary<string, int> safeTargets = ValidateTargetMap(
-                current,
-                targetLmPortsByInn,
-                targetLmAddressesByInn,
-                safeAddresses,
-                plan);
+            Dictionary<string, LmGatewayKkt> currentBySerial =
+                IndexCurrentBySerial(current);
+            Dictionary<string, LmGatewayTarget> targets = targetLmPortsByInn == null
+                ? CreateDefaultTargets(current, savedAssignments, plan)
+                : ResolveTargets(current, targetLmPortsByInn, targetLmAddressesByInn, plan);
+            ValidateTargetOwnership(currentBySerial, targets, savedAssignments, plan);
             if (!plan.IsValid)
             {
                 return plan;
@@ -77,8 +81,6 @@ namespace EsmTspiot.Shared.Services
                 return plan;
             }
 
-            Dictionary<string, LmGatewayKkt> currentBySerial =
-                IndexCurrentBySerial(current);
             Dictionary<string, DirectControllerAssignment> savedBySerial =
                 new Dictionary<string, DirectControllerAssignment>(StringComparer.Ordinal);
             HashSet<int> reservedOrdinals = new HashSet<int>();
@@ -87,8 +89,6 @@ namespace EsmTspiot.Shared.Services
                 currentBySerial,
                 savedBySerial,
                 reservedOrdinals,
-                safeTargets,
-                safeAddresses,
                 plan);
 
             for (int index = 0; index < current.Count; index++)
@@ -107,7 +107,10 @@ namespace EsmTspiot.Shared.Services
                         " конфликтует с чужой службой или портом.");
                     continue;
                 }
-                plan.Assignments.Add(Copy(saved));
+                LmGatewayTarget target = targets[kkt.KktSerial];
+                saved.TargetLocalModulePort = target.Port;
+                saved.TargetLocalModuleAddress = target.Address;
+                plan.Assignments.Add(saved);
                 if (HasInstalledService(saved, safeServices))
                     plan.InstalledSerials.Add(kkt.KktSerial);
             }
@@ -135,9 +138,7 @@ namespace EsmTspiot.Shared.Services
                 DirectControllerAssignment assignment = CreateAssignment(
                     kkt,
                     ordinal,
-                    safeTargets[kkt.KktInn]);
-                assignment.TargetLocalModuleAddress =
-                    AddressFor(safeAddresses, kkt.KktInn);
+                    targets[kkt.KktSerial]);
                 reservedOrdinals.Add(ordinal);
                 plan.Assignments.Add(assignment);
             }
@@ -152,114 +153,154 @@ namespace EsmTspiot.Shared.Services
             return plan;
         }
 
-        private static Dictionary<string, int> ValidateTargetMap(
+        private static Dictionary<string, LmGatewayTarget> ResolveTargets(
             IList<LmGatewayKkt> current,
             IDictionary<string, int> source,
             IDictionary<string, string> addresses,
-            Dictionary<string, string> safeAddresses,
             DirectControllerPlan plan)
         {
-            Dictionary<string, int> result =
+            Dictionary<string, int> ports =
                 new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, int> pair in source)
+            {
+                string key = Trim(pair.Key);
+                if (!IsTargetKey(key) || !IsTargetPort(pair.Value) || ports.ContainsKey(key))
+                {
+                    plan.ValidationMessages.Add(
+                        "Карта ККТ, ИНН и портов ЛМ имеет недопустимый или повторный элемент.");
+                    continue;
+                }
+                ports.Add(key, pair.Value);
+            }
+
+            Dictionary<string, string> hosts =
+                new Dictionary<string, string>(StringComparer.Ordinal);
             if (addresses != null)
             {
                 foreach (KeyValuePair<string, string> pair in addresses)
                 {
-                    string inn = Trim(pair.Key);
+                    string key = Trim(pair.Key);
                     string host = Trim(pair.Value);
-                    if (!IsInn(inn) || safeAddresses.ContainsKey(inn) ||
-                        !LocalModuleTargetAddress.IsValidRemoteHost(host))
+                    if (!IsTargetKey(key) || hosts.ContainsKey(key) ||
+                        (host.Length != 0 && !LocalModuleTargetAddress.IsValidRemoteHost(host)))
                     {
-                        plan.ValidationMessages.Add(
-                            "Адрес ЛМ на другом компьютере для ИНН " + inn +
-                            " недопустим.");
+                        plan.ValidationMessages.Add("Недопустимый или повторный адрес ЛМ для " + key + ".");
                         continue;
                     }
-                    safeAddresses.Add(inn, host);
+                    hosts.Add(key, host);
                 }
             }
-            // Один ЛМ обслуживает один ИНН: пара «адрес:порт» не повторяется.
-            HashSet<string> endpoints =
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (source != null)
+
+            Dictionary<string, LmGatewayTarget> result =
+                new Dictionary<string, LmGatewayTarget>(StringComparer.Ordinal);
+            foreach (LmGatewayKkt kkt in current)
             {
-                foreach (KeyValuePair<string, int> pair in source)
+                string key = TargetKeyForKkt(kkt.KktSerial);
+                int port;
+                bool individualPort = ports.TryGetValue(key, out port);
+                if (!individualPort && !ports.TryGetValue(kkt.KktInn, out port))
                 {
-                    string inn = Trim(pair.Key);
-                    if (!IsInn(inn) || pair.Value < 1024 || pair.Value > 65535 ||
-                        DirectControllerIdentity.IsControllerPort(pair.Value) ||
-                        result.ContainsKey(inn) ||
-                        !endpoints.Add(LocalModuleTargetAddress.Key(
-                            AddressFor(safeAddresses, inn), pair.Value)))
-                    {
-                        plan.ValidationMessages.Add(
-                            "Карта ИНН и портов ЛМ имеет недопустимый или повторный элемент.");
-                        continue;
-                    }
-                    result.Add(inn, pair.Value);
+                    plan.ValidationMessages.Add("Для ККТ " + kkt.KktSerial + " не назначен целевой порт ЛМ.");
+                    continue;
                 }
-            }
-            for (int index = 0; index < current.Count; index++)
-            {
-                if (!result.ContainsKey(current[index].KktInn))
-                {
-                    plan.ValidationMessages.Add(
-                        "Для ИНН " + current[index].KktInn +
-                        " не назначен целевой порт ЛМ.");
-                }
+
+                string host;
+                if (!hosts.TryGetValue(key, out host) && !individualPort)
+                    hosts.TryGetValue(kkt.KktInn, out host);
+                result.Add(kkt.KktSerial, new LmGatewayTarget(host ?? string.Empty, port));
             }
             return result;
         }
 
-        private static IDictionary<string, int> CreateLegacyTargetMap(
-            IList<LmGatewayKkt> kkts,
-            IList<DirectControllerAssignment> savedAssignments)
+        private static Dictionary<string, LmGatewayTarget> CreateDefaultTargets(
+            IList<LmGatewayKkt> current,
+            IList<DirectControllerAssignment> savedAssignments,
+            DirectControllerPlan plan)
         {
-            Dictionary<string, int> result =
-                new Dictionary<string, int>(StringComparer.Ordinal);
-            // Один ЛМ обслуживает ровно один ИНН. Сохранённое назначение может
-            // указывать на порт, уже занятый другим ИНН: так бывает, когда
-            // прошлый прогон присвоил второй ККТ базовый ЛМ. Такой порт не
-            // принимаем — ИНН получит свободный ниже.
+            Dictionary<string, LmGatewayTarget> savedBySerial =
+                new Dictionary<string, LmGatewayTarget>(StringComparer.Ordinal);
+            Dictionary<string, LmGatewayTarget> defaultsByInn =
+                new Dictionary<string, LmGatewayTarget>(StringComparer.Ordinal);
             HashSet<int> usedPorts = new HashSet<int>();
             if (savedAssignments != null)
             {
-                for (int index = 0; index < savedAssignments.Count; index++)
+                foreach (DirectControllerAssignment saved in savedAssignments)
                 {
-                    DirectControllerAssignment saved = savedAssignments[index];
-                    string inn = Trim(saved == null ? null : saved.KktInn);
-                    if (IsInn(inn) && !result.ContainsKey(inn) &&
-                        saved.TargetLocalModulePort >= 1024 &&
-                        saved.TargetLocalModulePort <= 65535 &&
-                        usedPorts.Add(saved.TargetLocalModulePort))
+                    if (!IsCanonical(saved)) continue;
+                    string address = Trim(saved.TargetLocalModuleAddress);
+                    LmGatewayTarget target = new LmGatewayTarget(address, saved.TargetLocalModulePort);
+                    savedBySerial[Trim(saved.KktSerial)] = target;
+                    if (LocalModuleTargetAddress.Describe(address) == LocalModuleTargetAddress.Local)
+                        usedPorts.Add(target.Port);
+
+                    string inn = Trim(saved.KktInn);
+                    LmGatewayTarget previous;
+                    if (!defaultsByInn.TryGetValue(inn, out previous))
+                        defaultsByInn.Add(inn, target);
+                    else if (previous != null && !string.Equals(
+                        LocalModuleTargetAddress.Key(previous.Address, previous.Port),
+                        LocalModuleTargetAddress.Key(target.Address, target.Port),
+                        StringComparison.OrdinalIgnoreCase))
+                        defaultsByInn[inn] = null;
+                }
+            }
+
+            Dictionary<string, LmGatewayTarget> result =
+                new Dictionary<string, LmGatewayTarget>(StringComparer.Ordinal);
+            foreach (LmGatewayKkt kkt in current)
+            {
+                LmGatewayTarget target;
+                if (!savedBySerial.TryGetValue(kkt.KktSerial, out target))
+                {
+                    if (!defaultsByInn.TryGetValue(kkt.KktInn, out target))
                     {
-                        result.Add(inn, saved.TargetLocalModulePort);
+                        int port = FindFreeLocalModulePort(usedPorts);
+                        if (port != 0)
+                        {
+                            target = new LmGatewayTarget(string.Empty, port);
+                            defaultsByInn.Add(kkt.KktInn, target);
+                        }
+                    }
+                    if (target == null)
+                    {
+                        plan.ValidationMessages.Add("Для ККТ " + kkt.KktSerial + " требуется выбрать целевой ЛМ.");
+                        continue;
                     }
                 }
-            }
-            List<LmGatewayKkt> sorted = new List<LmGatewayKkt>();
-            if (kkts != null)
-            {
-                for (int index = 0; index < kkts.Count; index++)
-                {
-                    if (kkts[index] != null) sorted.Add(kkts[index]);
-                }
-            }
-            sorted.Sort(delegate(LmGatewayKkt left, LmGatewayKkt right)
-            {
-                return string.CompareOrdinal(
-                    Trim(left.KktSerial),
-                    Trim(right.KktSerial));
-            });
-            for (int index = 0; index < sorted.Count; index++)
-            {
-                string inn = Trim(sorted[index].KktInn);
-                if (!IsInn(inn) || result.ContainsKey(inn)) continue;
-                int port = FindFreeLocalModulePort(usedPorts);
-                if (port == 0) continue;
-                result.Add(inn, port);
+                result.Add(kkt.KktSerial, target);
             }
             return result;
+        }
+
+        private static void ValidateTargetOwnership(
+            IDictionary<string, LmGatewayKkt> current,
+            IDictionary<string, LmGatewayTarget> targets,
+            IList<DirectControllerAssignment> savedAssignments,
+            DirectControllerPlan plan)
+        {
+            Dictionary<string, string> owners =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, LmGatewayTarget> pair in targets)
+            {
+                string endpoint = LocalModuleTargetAddress.Key(pair.Value.Address, pair.Value.Port);
+                string inn = current[pair.Key].KktInn;
+                string owner;
+                if (!owners.TryGetValue(endpoint, out owner))
+                    owners.Add(endpoint, inn);
+                else if (owner != inn)
+                    plan.ValidationMessages.Add("Разные ИНН не могут использовать один целевой ЛМ.");
+            }
+
+            if (savedAssignments == null) return;
+            foreach (DirectControllerAssignment saved in savedAssignments)
+            {
+                if (!IsCanonical(saved) || current.ContainsKey(Trim(saved.KktSerial))) continue;
+                string endpoint = LocalModuleTargetAddress.Key(
+                    Trim(saved.TargetLocalModuleAddress), saved.TargetLocalModulePort);
+                string owner;
+                if (owners.TryGetValue(endpoint, out owner) && owner != Trim(saved.KktInn))
+                    plan.ValidationMessages.Add("Целевой ЛМ уже назначен ККТ с другим ИНН.");
+            }
         }
 
         // Порт ЛМ выбирается по первому свободному номеру, а не по позиции ККТ
@@ -340,8 +381,6 @@ namespace EsmTspiot.Shared.Services
             IDictionary<string, LmGatewayKkt> currentBySerial,
             IDictionary<string, DirectControllerAssignment> savedBySerial,
             HashSet<int> reservedOrdinals,
-            IDictionary<string, int> targetLmPortsByInn,
-            IDictionary<string, string> targetLmAddressesByInn,
             DirectControllerPlan plan)
         {
             if (saved == null)
@@ -363,7 +402,8 @@ namespace EsmTspiot.Shared.Services
                         "Номер сохранённого контроллера используется более одного раза.");
                     continue;
                 }
-                if (savedBySerial.ContainsKey(item.KktSerial))
+                string serial = Trim(item.KktSerial);
+                if (savedBySerial.ContainsKey(serial))
                 {
                     plan.ValidationMessages.Add(
                         "Сохранённое назначение ККТ продублировано.");
@@ -371,7 +411,7 @@ namespace EsmTspiot.Shared.Services
                 }
 
                 LmGatewayKkt current;
-                if (!currentBySerial.TryGetValue(item.KktSerial, out current))
+                if (!currentBySerial.TryGetValue(serial, out current))
                 {
                     // ККТ не участвует в этом прогоне: ЕСМ её не отдал, она
                     // снята или временно недоступна. Номер контроллера уже
@@ -379,32 +419,14 @@ namespace EsmTspiot.Shared.Services
                     // ошибкой это не является: остальные ККТ настраиваются.
                     continue;
                 }
-                if (!string.Equals(item.KktInn, current.KktInn, StringComparison.Ordinal))
+                if (!string.Equals(Trim(item.KktInn), current.KktInn, StringComparison.Ordinal))
                 {
                     plan.ValidationMessages.Add(
                         "ККТ " + item.KktSerial +
                         " ранее была закреплена за другим ИНН.");
                     continue;
                 }
-                int expectedLocalModulePort;
-                if (!targetLmPortsByInn.TryGetValue(
-                        Trim(item.KktInn),
-                        out expectedLocalModulePort))
-                {
-                    plan.ValidationMessages.Add(
-                        "Целевой порт ЛМ для ККТ " + item.KktSerial +
-                        " не назначен.");
-                    continue;
-                }
-                // Номер контроллера сохраняется, а цель ЛМ берётся из плана:
-                // ЛМ перенесли на сервер или в другой порт — helper перепишет
-                // конфигурацию контроллера и перезапустит его.
-                DirectControllerAssignment retargeted = Copy(item);
-                retargeted.TargetLocalModulePort = expectedLocalModulePort;
-                retargeted.TargetLocalModuleAddress = AddressFor(
-                    targetLmAddressesByInn,
-                    Trim(item.KktInn));
-                savedBySerial.Add(item.KktSerial, retargeted);
+                savedBySerial.Add(serial, Copy(item));
             }
         }
 
@@ -426,9 +448,9 @@ namespace EsmTspiot.Shared.Services
                     StringComparison.Ordinal) &&
                 item.GrpcPort == DirectControllerIdentity.GrpcPortForOrdinal(item.Ordinal) &&
                 item.RestPort == DirectControllerIdentity.RestPortForOrdinal(item.Ordinal) &&
-                item.TargetLocalModulePort >= 1024 &&
-                item.TargetLocalModulePort <= 65535 &&
-                !DirectControllerIdentity.IsControllerPort(item.TargetLocalModulePort);
+                IsTargetPort(item.TargetLocalModulePort) &&
+                (string.IsNullOrWhiteSpace(item.TargetLocalModuleAddress) ||
+                    LocalModuleTargetAddress.IsValidRemoteHost(Trim(item.TargetLocalModuleAddress)));
         }
 
         private static bool HasVerifiedOfficialService(
@@ -602,7 +624,7 @@ namespace EsmTspiot.Shared.Services
         private static DirectControllerAssignment CreateAssignment(
             LmGatewayKkt kkt,
             int ordinal,
-            int targetLocalModulePort)
+            LmGatewayTarget target)
         {
             return new DirectControllerAssignment
             {
@@ -613,7 +635,8 @@ namespace EsmTspiot.Shared.Services
                 ServiceName = DirectControllerIdentity.ServiceNameForOrdinal(ordinal),
                 GrpcPort = DirectControllerIdentity.GrpcPortForOrdinal(ordinal),
                 RestPort = DirectControllerIdentity.RestPortForOrdinal(ordinal),
-                TargetLocalModulePort = targetLocalModulePort
+                TargetLocalModulePort = target.Port,
+                TargetLocalModuleAddress = target.Address
             };
         }
 
@@ -681,14 +704,15 @@ namespace EsmTspiot.Shared.Services
             return false;
         }
 
-        private static string AddressFor(
-            IDictionary<string, string> addresses,
-            string inn)
+        private static bool IsTargetKey(string key)
         {
-            string host;
-            return addresses != null && addresses.TryGetValue(inn, out host)
-                ? Trim(host)
-                : string.Empty;
+            return IsInn(key) || (key.StartsWith(KktTargetPrefix, StringComparison.Ordinal) &&
+                IsAsciiDigits(key.Substring(KktTargetPrefix.Length), 14));
+        }
+
+        private static bool IsTargetPort(int port)
+        {
+            return port >= 1024 && port <= 65535 && !DirectControllerIdentity.IsControllerPort(port);
         }
 
         private static bool UsesPort(DirectControllerAssignment assignment, int port)

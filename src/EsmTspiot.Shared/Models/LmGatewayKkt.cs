@@ -2,6 +2,7 @@ namespace EsmTspiot.Shared.Models
 {
     public sealed class LmGatewayKkt
     {
+        public string EsmVersion { get; set; }
         public string InstanceId { get; set; }
         public string KktSerial { get; set; }
         public string KktInn { get; set; }

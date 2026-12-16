@@ -39,7 +39,7 @@ namespace EsmTspiot.WinForms.Shared
                     "Учётные данные используются только до закрытия программы.",
                 Margin = new Padding(0, 0, 0, 8) }, 0, 0);
             var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
-            _editor = new LmSetupEditor(kkts, remote, credentials, false, restorePlacement: true);
+            _editor = new LmSetupEditor(kkts, remote, credentials, false, restorePlacement: true, allowNewModule: false);
             scroll.Controls.Add(_editor);
             root.Controls.Add(scroll, 0, 1);
             var defer = new Button { Name = "lm-defer", Text = "Отложить",

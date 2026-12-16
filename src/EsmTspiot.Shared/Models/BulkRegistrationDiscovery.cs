@@ -11,6 +11,7 @@ namespace EsmTspiot.Shared.Models
             ObservedDevices = new List<DkktDeviceInfo>();
         }
 
+        public IList<KktInstanceInfo> Instances { get; internal set; }
         public BulkKktRegistrationPlan Plan { get; set; }
         public IList<BulkRegistrationWorkItem> Items { get; private set; }
         public IList<BulkKktRegistrationResult> InitialResults { get; private set; }

@@ -37,13 +37,13 @@ public static class SetupFlowCheck
             if (grid.Rows.Count != 2 || transport.Writes.Count != 0 || ports.Active != -1)
                 throw new Exception("Scanning must show both unregistered KKTs without writes or an open lease.");
             Capture(form, "manual-discovery.png");
-            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[1].Tag, 2);
             if ((string)Field(form, "_manualSelectedSerial") != "00105700000002")
                 throw new Exception("Selecting a discovered row must load its registration parameters.");
             ((TextBox)Field(form, "_portTextBox")).Text = "50409";
             ((TextBox)Field(form, "_softPortTextBox")).Text = "51409";
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
-            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[1].Tag, 2);
             if (((TextBox)Field(form, "_portTextBox")).Text != "50409")
                 throw new Exception("Rescanning must preserve operator port assignments.");
             Task registration = (Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None);
@@ -54,18 +54,18 @@ public static class SetupFlowCheck
             Await((Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None));
             if (transport.Writes.Count != 1)
                 throw new Exception("A confirmed registration must not be repeated.");
-            ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex = 1;
             var cached = ((Dictionary<string, LmGatewayKkt>)Field(form, "_wizardKnownKkts"))["00105700000002"];
             Invoke(form, "ShowWizardLmStep", new[] { cached }, true);
             transport.MismatchedIdentity = true;
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
-            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[1].Tag, 2);
             if (grid.Rows.Count != 2 || !Convert.ToString(grid.Rows[1].Cells["Состояние"].Value).Contains("kktInn") ||
                 ((Control)Field(form, "_setupSelectedButton")).Enabled ||
                 ((List<LmGatewayKkt>)Field(form, "_wizardAutomaticPending")).Count != 0)
                 throw new Exception("An identity conflict must remain visible, block only its row and invalidate the cached automatic target.");
-            Invoke(form, "ShowWizardForRegisteredKkt", cached);
-            if (((List<LmGatewayKkt>)Field(form, "_wizardPending")).Count != 0)
+            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "OpenWizardResultCash");
+            if ((int)Field(form, "_guidedStep") != 1 || ((List<LmGatewayKkt>)Field(form, "_wizardPending")).Count != 0)
                 throw new Exception("A cached registration must not reopen LM setup for a blocked row.");
             int writesBeforeRetry = transport.MutationAttempts;
             // A later attempt requires a new scan even if the next ESM response would match.
@@ -75,14 +75,14 @@ public static class SetupFlowCheck
             catch (InvalidOperationException ex) { if (!ex.Message.Contains("kktInn")) throw; }
             if (transport.MutationAttempts != writesBeforeRetry)
                 throw new Exception("A blocked row must not issue a registration request.");
-            grid.CurrentCell = grid.Rows[0].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[0].Tag, 2);
             if (!((Control)Field(form, "_setupSelectedButton")).Enabled)
                 throw new Exception("The healthy KKT must remain available for registration beside the conflicted KKT.");
             transport.Confirmed = false;
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
             if (((HashSet<string>)Field(form, "_manualRegistered")).Contains("00105700000002"))
                 throw new Exception("Registration data without a Registered state must remain an incomplete registration.");
-            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[1].Tag, 2);
             if (!((TextBox)Field(form, "_portTextBox")).ReadOnly ||
                 !((TextBox)Field(form, "_softPortTextBox")).ReadOnly)
                 throw new Exception("An existing incomplete ESM instance must keep its actual port assignment.");
@@ -91,7 +91,7 @@ public static class SetupFlowCheck
             object scan = Field(form, "_manualScan");
             var sequential = (SequentialKktDiscovery)scan.GetType().GetField("Sequential", Private).GetValue(scan);
             sequential.Targets.Clear();
-            grid.CurrentCell = grid.Rows[0].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[0].Tag, 2);
             ((CheckBox)Field(form, "_atolConfirmedCheckBox")).Checked = true;
             int attempts = transport.MutationAttempts;
             try { Await((Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None)); }
@@ -99,16 +99,25 @@ public static class SetupFlowCheck
             if (transport.MutationAttempts != attempts)
                 throw new Exception("The primary manual path must reject a missing physical target before any POST.");
             transport.MismatchedIdentity = true;
+            transport.RequireOpenVcom = true;
             transport.AllowAll = ports.AllowSimultaneous = true;
-            ((AntdUI.Segmented)Field(form, "_wizardMode")).SelectIndex = 0;
-            Await((Task)Invoke(form, "ConfigureAllKktsAutomaticallyAsync"));
+            ((TabControl)Field(form, "_workspaceTabs")).SelectedTab = (TabPage)Field(form, "_automationTab");
+            int continuations = 0;
+            Await((Task)Invoke(form, "RegisterForAutomaticSetupAsync", new Func<Task>(delegate
+            {
+                var scope = (List<LmGatewayKkt>)Field(form, "_wizardPending");
+                if (scope.Count != 1 || scope[0].KktSerial != "00105700000001" || ports.Active != -1 ||
+                    string.IsNullOrEmpty((string)Field(form, "_wizardRegistrationWarning")))
+                    throw new Exception("Only the confirmed KKT may continue, after releasing VCOM and recording partial registration.");
+                continuations++;
+                return Task.FromResult(0);
+            })));
             var pending = (List<LmGatewayKkt>)Field(form, "_wizardAutomaticPending");
             if (transport.Writes.Count != 2 || transport.Writes[1] != "00105700000001" ||
                 pending.Count != 1 || pending[0].KktSerial != "00105700000001")
                 throw new Exception("Automatic registration must complete the healthy KKT and exclude the conflicting one from LM setup.");
-            if (((Label)Field(form, "_wizardHeading")).Text != "Зарегистрирована 1 из 2 касс" ||
-                !((Label)Field(form, "_wizardMessage")).Text.Contains("Настройте ЛМ"))
-                throw new Exception("Partial registration must identify the confirmed count and the next available step.");
+            if (continuations != 1 || !((string)Field(form, "_wizardRegistrationWarning")).Contains("1 из 2"))
+                throw new Exception("Partial registration must continue automatically once and retain the confirmed count.");
         }
         CheckPortAssignments();
     }
@@ -123,7 +132,7 @@ public static class SetupFlowCheck
             ((TabControl)Field(form, "_workspaceTabs")).SelectedTab = (TabPage)Field(form, "_manualKktTab");
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
             var grid = (DataGridView)Field(form, "_discoveredKktsGrid");
-            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Invoke(form, "LoadGuidedCash", (string)grid.Rows[1].Tag, 2);
             foreach (string conflictingPort in new[] { "51401", "050401" })
             {
                 ((TextBox)Field(form, "_portTextBox")).Text = conflictingPort;
@@ -162,6 +171,7 @@ public static class SetupFlowCheck
         { Application.DoEvents(); Thread.Sleep(5); }
         if (!task.IsCompleted) throw new Exception("Setup UI check timed out.");
         task.GetAwaiter().GetResult();
+        Application.DoEvents();
     }
 
     internal sealed class Connections : IKktConnectionProvider
@@ -212,6 +222,7 @@ public static class SetupFlowCheck
         public TaskCompletionSource<HttpResponseMessage> PendingInstances;
         public int InfoCalls;
         public bool AllowAll;
+        public bool RequireOpenVcom;
         private readonly Dictionary<string, AddTspiotRequest> _instances =
             new Dictionary<string, AddTspiotRequest>();
         public Transport(Connections ports) { _ports = ports; }
@@ -258,6 +269,9 @@ public static class SetupFlowCheck
             else if (path.Contains("/instances/info/"))
             {
                 string serial = path.Substring(path.LastIndexOf('/') + 1);
+                if (RequireOpenVcom && !_ports.OpenIndexes.Contains(serial.EndsWith("1") ? 0 : 1))
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError) {
+                        Content = new StringContent("{\"error\":{\"code\":2003}}") };
                 string identity = Identity(serial);
                 if (MismatchedIdentity && serial == "00105700000002") identity = identity.Replace("1234567894", "7701234560");
                 json = "{\"state\":\"" + (Confirmed ? "Registered" : "Created") + "\",\"regData\":{" + identity + "}}";

@@ -88,16 +88,18 @@ namespace EsmTspiot.ServiceProvisioner
                 throw new InvalidOperationException(
                     "Only the official controller profile is retargeted.");
             bool remembered = !string.IsNullOrEmpty(manifest.OfficialLmUrlOriginal);
-            // ЛМ на этом компьютере: файл вендора программа не трогала —
-            // и не трогает; если трогала — возвращает прежние значения.
-            if (!LocalModuleTargetAddress.IsRemote(manifest.TargetLocalModuleAddress))
-                return remembered && RestoreOfficial(manifest);
+            string host = manifest.TargetLocalModuleAddress;
+            bool automaticLocal = string.IsNullOrEmpty(host);
+            string url = "http://" + LocalModuleTargetAddress.Describe(host);
+            string port = manifest.TargetLocalModulePort.ToString();
+            if (automaticLocal && remembered &&
+                MatchesOfficialTarget(manifest.OfficialLmUrlOriginal,
+                    manifest.OfficialLmPortOriginal, url, port, true))
+                return RestoreOfficial(manifest);
 
             OfficialConfig config = ReadOfficial();
-            string url = "http://" + manifest.TargetLocalModuleAddress;
-            string port = manifest.TargetLocalModulePort.ToString();
-            if (SameUrl(config.Value(config.UrlLine), url) &&
-                string.Equals(config.Value(config.PortLine), port, StringComparison.Ordinal))
+            if (MatchesOfficialTarget(config.Value(config.UrlLine),
+                    config.Value(config.PortLine), url, port, automaticLocal))
                 return false;
             if (!remembered)
             {
@@ -181,6 +183,18 @@ namespace EsmTspiot.ServiceProvisioner
                 Buffer.BlockCopy(body, 0, payload, 3, body.Length);
             }
             _writer.WriteBytes(_officialConfigPath, payload);
+        }
+
+        private static bool MatchesOfficialTarget(
+            string currentUrl,
+            string currentPort,
+            string url,
+            string port,
+            bool automaticLocal)
+        {
+            return string.Equals(currentPort, port, StringComparison.Ordinal) &&
+                (SameUrl(currentUrl, url) ||
+                    (automaticLocal && SameUrl(currentUrl, "http://localhost")));
         }
 
         private static bool SameUrl(string current, string expected)

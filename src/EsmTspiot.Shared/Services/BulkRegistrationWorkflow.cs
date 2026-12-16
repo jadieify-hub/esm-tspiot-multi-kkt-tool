@@ -93,7 +93,8 @@ namespace EsmTspiot.Shared.Services
             string dkktPort,
             IList<DkktDeviceInfo> devices,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IDictionary<string, ApiResponse> connectedReads = null)
         {
             if (devices == null) throw new ArgumentNullException("devices");
             ApiResponse instancesResponse = await _api.GetInstancesAsync(
@@ -125,7 +126,7 @@ namespace EsmTspiot.Shared.Services
                 instances,
                 devices,
                 progress,
-                cancellationToken);
+                cancellationToken, connectedReads);
         }
 
         private async Task<BulkRegistrationDiscovery> BuildDiscoveryAsync(
@@ -134,9 +135,10 @@ namespace EsmTspiot.Shared.Services
             IList<KktInstanceInfo> instances,
             IList<DkktDeviceInfo> devices,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IDictionary<string, ApiResponse> connectedReads = null)
         {
-            BulkRegistrationDiscovery discovery = new BulkRegistrationDiscovery();
+            BulkRegistrationDiscovery discovery = new BulkRegistrationDiscovery { Instances = instances };
 
             for (int deviceIndex = 0; deviceIndex < devices.Count; deviceIndex++)
             {
@@ -171,13 +173,10 @@ namespace EsmTspiot.Shared.Services
                 DkktDeviceInfo device = plan.ExistingDevices[i];
                 string serial = (device.KktSerial ?? string.Empty).Trim();
                 KktInstanceInfo instance = FindInstance(instances, serial);
-                ApiResponse detailResponse = await GetInstanceDetailsWithRetry(
-                    baseUrl,
-                    serial,
-                    i + 1,
-                    plan.ExistingDevices.Count,
-                    progress,
-                    cancellationToken);
+                ApiResponse detailResponse;
+                if (connectedReads == null || !connectedReads.TryGetValue(serial, out detailResponse))
+                    detailResponse = await GetInstanceDetailsWithRetry(
+                        baseUrl, serial, i + 1, plan.ExistingDevices.Count, progress, cancellationToken);
 
                 KktInstanceDetails details;
                 if (detailResponse.IsSuccess && InstanceDetailsParser.TryParse(detailResponse.ResponseBody, out details))

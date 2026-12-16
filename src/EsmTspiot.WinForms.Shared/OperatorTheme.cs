@@ -10,9 +10,11 @@ namespace EsmTspiot.WinForms.Shared
         internal const int SectionGap = 8;
         internal const int ControlGap = 4;
         internal static readonly Icon AppIcon;
-        internal static readonly Color Ink = Color.FromArgb(31, 43, 51);
+        internal static readonly Color Ink = Color.FromArgb(21, 47, 64);
+        internal static readonly Color Navigation = Color.FromArgb(19, 57, 77);
+        internal static readonly Color GuidedSurface = Color.FromArgb(244, 248, 250);
         internal static readonly Color Muted = Color.FromArgb(87, 103, 112);
-        internal static readonly Color Blue = Color.FromArgb(36, 91, 115);
+        internal static readonly Color Blue = Color.FromArgb(6, 95, 125);
         internal static readonly Color Green = Color.FromArgb(32, 110, 73);
         internal static readonly Color Line = Color.FromArgb(217, 225, 229);
         internal static readonly Color Background = Color.FromArgb(245, 247, 248);
@@ -208,6 +210,29 @@ namespace EsmTspiot.WinForms.Shared
             AccessibleRole = AccessibleRole.PageTabList;
         }
 
+        // AntdUI paints disabled text with the same low contrast on both tab backgrounds.
+        private bool _inputLocked;
+        internal bool InputLocked
+        {
+            get { return _inputLocked; }
+            set
+            {
+                _inputLocked = value;
+                TabStop = !value;
+                if (value) base.OnMouseLeave(EventArgs.Empty);
+            }
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (!InputLocked) base.OnMouseClick(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!InputLocked) base.OnMouseMove(e);
+        }
+
         protected override bool IsInputKey(Keys keyData)
         {
             Keys key = keyData & Keys.KeyCode;
@@ -216,6 +241,11 @@ namespace EsmTspiot.WinForms.Shared
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
+            if (InputLocked)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                return;
+            }
             if (Enabled && Items.Count > 0)
             {
                 int index = SelectIndex;
@@ -232,6 +262,7 @@ namespace EsmTspiot.WinForms.Shared
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            if (InputLocked) return;
             Focus();
             base.OnMouseDown(e);
         }

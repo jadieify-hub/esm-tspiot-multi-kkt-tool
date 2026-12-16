@@ -152,7 +152,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private void ConfirmManualControllerScope(string title, IList<DirectControllerAssignment> targets)
         {
-            if (targets.Count > 0 && MessageBox.Show(_serviceOperationsWindow,
+            if (targets.Count > 0 && MessageBox.Show(_serviceOperationsWindow.Visible ? _serviceOperationsWindow : FindForm(),
                 DescribeManualControllerScope(targets) + "\r\nПродолжить?", title,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 throw new OperationCanceledException();

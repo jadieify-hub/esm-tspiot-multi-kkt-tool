@@ -25,7 +25,7 @@ namespace EsmTspiot.Shared.Services
             string baseUrl,
             Action<LmGatewayProgress> progress,
             CancellationToken cancellationToken,
-            string instanceIdFilter = null)
+            string instanceIdFilter = null, IDictionary<string, ApiResponse> connectedReads = null)
         {
             LmGatewayDiscovery discovery = new LmGatewayDiscovery();
             cancellationToken.ThrowIfCancellationRequested();
@@ -56,10 +56,9 @@ namespace EsmTspiot.Shared.Services
                 if (instanceIdFilter != null && instanceId != instanceIdFilter) continue;
                 ReportProgress(progress, index + 1, instances.Count, instanceId, "Чтение данных ККТ");
 
-                ApiResponse detailResponse = await _apiClient.GetInstanceAsync(
-                    baseUrl,
-                    instanceId,
-                    cancellationToken).ConfigureAwait(false);
+                ApiResponse detailResponse;
+                if (connectedReads == null || !connectedReads.TryGetValue(instanceId, out detailResponse))
+                    detailResponse = await _apiClient.GetInstanceAsync(baseUrl, instanceId, cancellationToken).ConfigureAwait(false);
                 discovery.EsmReachable = ApiResponse.HasHttpResponse(detailResponse);
                 if (detailResponse == null || !detailResponse.IsSuccess)
                 {
@@ -68,7 +67,8 @@ namespace EsmTspiot.Shared.Services
                         (detailResponse == null ? string.Empty : SensitiveDataMasker.Mask(
                             string.IsNullOrWhiteSpace(detailResponse.DecodedMessage)
                                 ? TspiotErrorDecoder.Decode(detailResponse.StatusCode, detailResponse.ResponseBody)
-                                : detailResponse.DecodedMessage)));
+                                : detailResponse.DecodedMessage)),
+                        dkktUnavailable: detailResponse != null && TspiotErrorDecoder.ContainsErrorCode(detailResponse.ResponseBody, 2003));
                     continue;
                 }
 
@@ -83,7 +83,7 @@ namespace EsmTspiot.Shared.Services
 
                 if (!details.HasCompleteRegistrationData)
                 {
-                    AddIssue(discovery, instance, "Экземпляр ККТ не зарегистрирован полностью и исключён из привязки ЛМ.");
+                    AddIssue(discovery, instance, "Экземпляр ККТ не зарегистрирован полностью и исключён из привязки ЛМ.", !details.IsRegistered);
                     continue;
                 }
 
@@ -103,6 +103,7 @@ namespace EsmTspiot.Shared.Services
                 discovery.Items.Add(new LmGatewayKkt
                 {
                     InstanceId = instanceId,
+                    EsmVersion = details.Version,
                     RegistrationConfirmed = details.IsRegistered,
                     KktSerial = kktSerial,
                     KktInn = (registration.KktInn ?? string.Empty).Trim(),
@@ -117,12 +118,15 @@ namespace EsmTspiot.Shared.Services
             return discovery;
         }
 
-        private static void AddIssue(LmGatewayDiscovery discovery, KktInstanceInfo instance, string message)
+        private static void AddIssue(LmGatewayDiscovery discovery, KktInstanceInfo instance, string message,
+            bool canCompleteRegistration = false, bool dkktUnavailable = false)
         {
             discovery.Issues.Add(new LmGatewayDiscoveryIssue
             {
                 InstanceId = (instance.Id ?? string.Empty).Trim(),
                 Instance = instance,
+                CanCompleteRegistration = canCompleteRegistration,
+                DkktUnavailable = dkktUnavailable,
                 Message = message
             });
         }

@@ -30,6 +30,9 @@
     <Compile Include="..\EsmTspiot.WinForms.Shared\MainForm.cs" Link="MainForm.cs" />
     <Compile Include="..\EsmTspiot.WinForms.Shared\MainForm.ManualDiscovery.cs" Link="MainForm.ManualDiscovery.cs" />
     <Compile Include="..\EsmTspiot.WinForms.Shared\MainForm.Wizard.cs" Link="MainForm.Wizard.cs" />
+    <Compile Include="..\EsmTspiot.WinForms.Shared\MainForm.Guided*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="..\EsmTspiot.WinForms.Shared\LmGatewayPage.Guided*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="..\EsmTspiot.WinForms.Shared\LmCatalog*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="..\EsmTspiot.WinForms.Shared\LmSetupDialog.cs" Link="LmSetupDialog.cs" />
     <Compile Include="..\EsmTspiot.WinForms.Shared\LmSetupEditor.cs" Link="LmSetupEditor.cs" />
     <Compile Include="..\EsmTspiot.WinForms.Shared\LmGatewayPage.cs" Link="LmGatewayPage.cs" />

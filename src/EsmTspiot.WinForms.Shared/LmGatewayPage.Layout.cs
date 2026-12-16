@@ -36,7 +36,7 @@ namespace EsmTspiot.WinForms.Shared
             _statusLabel.Dock = DockStyle.Fill;
             _statusLabel.AutoEllipsis = true;
             _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _statusLabel.Text = "Список ККТ обновляется автоматически.";
+            _statusLabel.Text = _inventorySummary = "Список ККТ обновляется автоматически.";
             _statusLabel.Margin = new Padding(OperatorTheme.ControlGap, 0, OperatorTheme.SectionGap, 0);
             _statusLabel.TextChanged += delegate
             {
