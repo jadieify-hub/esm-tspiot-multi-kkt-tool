@@ -154,7 +154,7 @@ namespace EsmTspiot.WinForms.Shared
             _guidedPanels[2] = BuildGuidedRegistration();
             for (int step = 3; step <= 6; step++)
                 _guidedPanels[step] = _lmGatewayPage.BuildGuidedStepPanel(step, GetGuidedConfirmedKkt,
-                    delegate { return !_esmDataStale && _lastEsmInventoryTime.HasValue; });
+                    delegate { return !_esmDataStale && _lastEsmInventoryTime.HasValue; }, () => ShowGuidedStep(2));
             for (int step = 1; step <= 6; step++)
             {
                 _guidedPanels[step].Dock = DockStyle.Fill;
@@ -310,7 +310,7 @@ namespace EsmTspiot.WinForms.Shared
                     _guidedPanels[index].Visible = index == step;
                 _guidedStageHost.ResumeLayout();
             }
-            _guidedHeading.Text = GuidedStepStrip.Titles[step - 1];
+            _guidedHeading.Text = step == 3 ? "Какой ЛМ использовать для этой кассы?" : GuidedStepStrip.Titles[step - 1];
             _guidedRefreshedContext = null;
             UpdateGuidedState();
         }

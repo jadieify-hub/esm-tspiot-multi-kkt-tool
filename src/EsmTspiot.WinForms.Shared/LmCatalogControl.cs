@@ -9,7 +9,7 @@ using EsmTspiot.Shared.Models;
 
 namespace EsmTspiot.WinForms.Shared
 {
-    internal sealed class LmCatalogControl : UserControl
+    internal sealed partial class LmCatalogControl : UserControl
     {
         private readonly bool _selectionMode;
         private readonly LmCatalogAddressStore _store = LmCatalogAddressStore.CreateDefault();
@@ -39,15 +39,15 @@ namespace EsmTspiot.WinForms.Shared
         private bool _awaitingRefresh;
 
 
-        internal event EventHandler SelectionChanged;
-        internal event EventHandler UseRequested;
+        internal Func<bool, Task> ApplyRequested;
+        internal Func<Task> PlanRequested;
         internal Func<string, LmGatewayCredentials> CredentialsForEndpoint { get; set; }
         internal IList<LmCatalogEntry> Entries { get { return _result.Entries; } }
         internal bool DiscoveryIncomplete { get { return !_hasResult || _loading || _result.IsIncomplete; } }
 
         internal LmCatalogEntry SelectedModule
         {
-            get { return _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmCatalogEntry; }
+            get { return _mode == Page.Address ? _checkedAddress : GridEntry; }
         }
 
         internal bool CanUseSelectedModule
@@ -55,7 +55,7 @@ namespace EsmTspiot.WinForms.Shared
             get
             {
                 LmCatalogEntry selected = SelectedModule;
-                return !_loading && _selectionMode && selected != null &&
+                return !_loading && _selectionMode && _mode != Page.Install && selected != null &&
                     (selected.CanUseFor(_inn) || (LmCatalog.IsRealInn(_inn) && selected.IsUnconfigured &&
                         (!LmCatalog.IsRealInn(selected.InventoryInn) || selected.InventoryInn == _inn)));
             }
@@ -79,6 +79,7 @@ namespace EsmTspiot.WinForms.Shared
             _status.Text = "Поиск ЛМ ЧЗ";
             layout.Controls.Add(_status, 0, 0);
 
+            _grid.Name = "lm-grid";
             _grid.Dock = DockStyle.Fill;
             _grid.RowHeadersVisible = false;
             _grid.AllowUserToAddRows = false;
@@ -97,7 +98,8 @@ namespace EsmTspiot.WinForms.Shared
             AddColumn("Модуль", 168);
             AddColumn("ИНН", 95);
             AddColumn("Состояние", 150);
-            if (!selectionMode)
+            if (selectionMode) ConfigureSelectionGrid();
+            else
             {
                 AddColumn("Версия", 75);
                 AddColumn("Синхронизация", 95);
@@ -112,9 +114,15 @@ namespace EsmTspiot.WinForms.Shared
             };
             _grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
             {
-                if (args.RowIndex >= 0) ShowDetails();
+                if (args.RowIndex >= 0 && (!_selectionMode || args.ColumnIndex != 3)) ShowDetails();
             };
             layout.Controls.Add(_grid, 0, 1);
+            if (selectionMode)
+            {
+                _use = BuildPicker(layout);
+                UpdateSelection();
+                return;
+            }
 
             var actions = new FlowLayoutPanel
             {
@@ -126,11 +134,6 @@ namespace EsmTspiot.WinForms.Shared
                 Margin = Padding.Empty
             };
             SizeChanged += delegate { actions.MaximumSize = new Size(Math.Max(1, ClientSize.Width), 0); };
-            _use = AddButton(actions, "Использовать", delegate { if (CanUseSelectedModule && UseRequested != null) UseRequested(this, EventArgs.Empty); });
-            _use.Visible = selectionMode;
-            _use.BackColor = OperatorTheme.Blue;
-            _use.ForeColor = Color.White;
-            _use.FlatAppearance.MouseOverBackColor = OperatorTheme.Navigation;
             AddButton(actions, "Добавить по адресу", AddAddress);
             AddButton(actions, "Обновить", async delegate { await RefreshAsync(); });
             _access = AddButton(actions, "Доступ…", EditCredentials);
@@ -142,12 +145,15 @@ namespace EsmTspiot.WinForms.Shared
 
         internal void ShowUnavailable(string reason)
         {
-            Enabled = false;
-            _status.Text = reason;
+            if (!_selectionMode) { Enabled = false; _status.Text = reason; return; }
+            _unavailable = reason;
+            foreach (var tab in _tabs) tab.Enabled = false;
+            foreach (var view in _views) view.Visible = false;
+            UpdateSelection();
         }
 
         internal void SetContext(string inn, string currentEndpoint, IEnumerable<LmCatalogReference> references,
-            string selectionContext = null)
+            string selectionContext = null, string applied = null, string confirmed = null, bool planned = false)
         {
             string normalizedInn = (inn ?? string.Empty).Trim();
             string endpoint = LmCatalog.Normalize(currentEndpoint);
@@ -156,6 +162,28 @@ namespace EsmTspiot.WinForms.Shared
             bool assignmentChanged = endpoint != _currentEndpoint;
             _selectionContext = selectionContext;
             _inn = normalizedInn;
+            if (_selectionMode)
+            {
+                _applied = LmCatalog.Normalize(confirmed);
+                bool verified = _applied.Length > 0;
+                if (!verified) _applied = LmCatalog.Normalize(applied);
+                _connectionText = _applied.Length == 0 ? "Подключение ЛМ не подтверждено" :
+                    (verified ? "Сейчас по ЕСМ: " : "По данным контроллера: ") + _applied;
+                _planned = planned;
+                if (_unavailable != null)
+                {
+                    _unavailable = null;
+                    foreach (var tab in _tabs) tab.Enabled = true;
+                    SelectMode((int)_mode);
+                }
+                if (contextChanged)
+                {
+                    _host.Clear();
+                    _port.Text = "5995";
+                    _later.Checked = true;
+                    SelectMode(planned ? 2 : 0);
+                }
+            }
             _currentEndpoint = endpoint;
             _references = references == null ? new LmCatalogReference[0] : references.ToArray();
             if (endpoint.Length > 0 && !_references.Any(reference => LmCatalog.Normalize(reference.Endpoint) == endpoint))
@@ -170,6 +198,7 @@ namespace EsmTspiot.WinForms.Shared
                     _selectedByContext.Remove(selectionContext);
                 Render(_pendingSelection, true);
             }
+            else if (_selectionMode) UpdateSelection();
         }
 
         internal LmGatewayCredentials GetCredentials(string endpoint)
@@ -253,7 +282,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private void Render(string requested, bool resetSelection = false)
         {
-            LmCatalogEntry existing = SelectedModule;
+            LmCatalogEntry existing = GridEntry;
             string selected = resetSelection || !string.IsNullOrEmpty(requested) ? requested :
                 existing != null ? RowKey(existing) : _currentEndpoint;
             int scroll = _grid.FirstDisplayedScrollingRowIndex;
@@ -271,8 +300,10 @@ namespace EsmTspiot.WinForms.Shared
                 foreach (LmCatalogEntry item in sorted)
                 {
                     string caption = Value(item.Endpoint);
-                    if (item.Endpoint == _currentEndpoint && _currentEndpoint.Length > 0)
-                        caption += " · назначен";
+                    if (_selectionMode && _applied.Length > 0 && item.Endpoint == _applied)
+                        caption += " · сейчас";
+                    else if (item.Endpoint == _currentEndpoint && _currentEndpoint.Length > 0)
+                        caption += " · сохранён";
                     else if (_selectionMode && proposed.Count == 1 && proposed[0] == item)
                         caption += " · подходит";
                     if (!string.IsNullOrEmpty(item.ServiceName) && string.IsNullOrEmpty(item.Endpoint))
@@ -284,7 +315,7 @@ namespace EsmTspiot.WinForms.Shared
                     else if (item.ObservedAt.HasValue && !item.IsAvailable && !string.IsNullOrEmpty(item.Inn))
                         inn += " *";
 
-                    int index = _selectionMode ? _grid.Rows.Add(caption, inn, State(item)) :
+                    int index = _selectionMode ? _grid.Rows.Add(caption, inn, item.RequiresCredentials ? "Нужен пароль" : State(item)) :
                         _grid.Rows.Add(caption, inn, State(item), Value(item.Version), FormatDate(item.LastSync), CountKkts(item));
                     DataGridViewRow row = _grid.Rows[index];
                     row.Tag = item;
@@ -308,18 +339,18 @@ namespace EsmTspiot.WinForms.Shared
         private void UpdateSelection()
         {
             LmCatalogEntry selected = SelectedModule;
-            _use.Enabled = CanUseSelectedModule;
-            _use.BackColor = _use.Enabled ? OperatorTheme.Blue : OperatorTheme.Background;
-            _use.Text = selected != null && selected.IsUnconfigured ? "Настроить ЛМ" : "Использовать";
+            if (_selectionMode)
+            {
+                UpdatePicker(selected);
+                return;
+            }
             _details.Enabled = selected != null || _result.IsIncomplete;
             _access.Enabled = selected != null && !string.IsNullOrEmpty(selected.Endpoint);
             string selection = selected == null ? "" : SelectionReason(selected, _inn);
             _status.Text = (_loading ? "Обновляем список и состояние ЛМ…" :
                 _result.IsIncomplete ? "Поиск завершён частично. Причины в подробностях." :
                 selected == null ? (_hasResult ? "ЛМ не найдены. Можно добавить адрес." : "Поиск ЛМ ЧЗ") :
-                (_selectionMode ? (_currentEndpoint.Length == 0 ? "Не назначен. " : "Назначен " + _currentEndpoint + ". ") : "") +
                 selection);
-            if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
         }
 
         private static string SelectionReason(LmCatalogEntry item, string inn)
@@ -426,22 +457,24 @@ namespace EsmTspiot.WinForms.Shared
 
         private async void EditCredentials()
         {
-            LmCatalogEntry item = SelectedModule;
-            if (item == null || string.IsNullOrEmpty(item.Endpoint)) return;
-            using (var dialog = new LmCatalogInputDialog("Доступ к ЛМ " + item.Endpoint, "Логин", "Пароль", true))
+            var item = SelectedModule;
+            string endpoint = _mode == Page.Address ? EnteredAddress() : item == null ? "" : item.Endpoint;
+            if (string.IsNullOrEmpty(endpoint)) return;
+            using (var dialog = new LmCatalogInputDialog("Доступ к ЛМ " + endpoint, "Логин", "Пароль", true))
             {
-                LmGatewayCredentials current = GetCredentials(item.Endpoint);
+                LmGatewayCredentials current = GetCredentials(endpoint);
                 if (current != null) dialog.FirstValue = current.Login;
                 dialog.ValidateValues = (login, password) =>
                     string.IsNullOrWhiteSpace(login) || login.Contains(":") || string.IsNullOrEmpty(password) ?
                     "Введите логин и пароль для проверки ЛМ." : null;
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                _credentials[item.Endpoint] = new LmGatewayCredentials
+                _credentials[endpoint] = new LmGatewayCredentials
                 {
                     Login = dialog.FirstValue.Trim(),
                     Password = dialog.SecondValue
                 };
             }
+            if (_mode == Page.Address) { await CheckAddressAsync(); return; }
             if (_loading)
             {
                 _awaitingRefresh = true;

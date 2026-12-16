@@ -29,6 +29,7 @@ namespace EsmTspiot.WinForms.Shared
         internal string ApiState { get; set; }
         internal string ServiceState { get; set; }
         internal string CheckIssue { get; set; }
+        internal bool RequiresCredentials { get; set; }
         internal DateTimeOffset? LastSync { get; set; }
         internal DateTimeOffset? ObservedAt { get; set; }
         internal bool IsAvailable { get; set; }

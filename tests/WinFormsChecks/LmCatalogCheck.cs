@@ -125,17 +125,28 @@ internal static class LmCatalogCheck
         {
             foreach (int width in new[] { 530, 425 })
             {
-                control.Size = new Size(width, 210);
+                control.Size = new Size(width, 270);
                 control.CreateControl();
                 control.PerformLayout();
-                var layout = (TableLayoutPanel)control.Controls[0];
-                var actions = (FlowLayoutPanel)layout.GetControlFromPosition(0, 2);
-                Assert(actions.Controls.Count == 5 && actions.Controls.Cast<Button>().All(button =>
-                    button.Visible && button.TabStop && actions.ClientRectangle.Contains(button.Bounds)),
-                    "Action buttons must remain visible and keyboard-accessible at " + width + " px");
-                Assert(layout.GetControlFromPosition(0, 1).Height >= 55,
-                    "Catalog must leave room for the visible rows at " + width + " px");
+                var action = (Button)control.Controls.Find("lm-continue", true).Single();
+                var grid = control.Controls.OfType<TableLayoutPanel>().Single().Controls.Find("lm-grid", true).Single();
+                Assert(action.Visible && action.TabStop && action.Parent.ClientRectangle.Contains(action.Bounds),
+                    "The primary action must stay visible at " + width + " px");
+                Assert(grid.Height >= 55, "Catalog rows must remain visible at " + width + " px");
+                ((Button)control.Controls.Find("lm-mode-2", true).Single()).PerformClick();
+                Assert(action.Enabled && action.Text == "Сохранить без установки",
+                    "Planning a new module must not require an MSI.");
+                ((Button)control.Controls.Find("lm-mode-0", true).Single()).PerformClick();
             }
+            bool returned = false;
+            control.BackRequested = () => returned = true;
+            control.ShowUnavailable("Нет подтверждения регистрации");
+            ((Button)control.Controls.Find("lm-back", true).Single()).PerformClick();
+            Assert(returned && !control.Controls.Find("lm-continue", true).Single().Enabled,
+                "Without registration the operator must be able to go back but not save.");
+            control.SetContext("7712345678", null, null, "restored");
+            Assert(control.Controls.Find("lm-mode-2", true).Single().Enabled && control.Controls.Find("lm-grid", true).Single().Visible,
+                "Restoring the KKT must make the picker available again.");
         }
     }
 

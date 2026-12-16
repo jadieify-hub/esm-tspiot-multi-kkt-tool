@@ -34,10 +34,17 @@ namespace EsmTspiot.WinForms.Shared
 
         private string GuidedTarget(LmGatewayKkt kkt)
         {
+            bool planned;
+            return GuidedTarget(kkt, out planned);
+        }
+
+        private string GuidedTarget(LmGatewayKkt kkt, out bool planned)
+        {
             string target;
             var newModules = new HashSet<string>();
             var targets = ReadKktTargets(new[] { kkt }, newModules: newModules);
-            if (newModules.Count > 0) return string.Empty;
+            planned = newModules.Count > 0;
+            if (planned) return string.Empty;
             if (targets.TryGetValue(KktLmStore.Key(kkt), out target) && !string.IsNullOrEmpty(target))
                 return LmCatalog.Normalize(target);
             LmGatewayTarget applied;

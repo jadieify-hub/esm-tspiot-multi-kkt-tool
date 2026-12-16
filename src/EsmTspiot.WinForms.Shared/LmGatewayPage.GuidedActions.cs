@@ -23,6 +23,7 @@ namespace EsmTspiot.WinForms.Shared
             var kkt = _guidedSelected();
             if (_running || _hostBusy || kkt == null || !_guidedFresh()) return;
             var destination = _baseUrlProvider();
+            if (GuidedNoticeChanged != null) GuidedNoticeChanged(null);
             await RunOperationAsync(delegate(CancellationToken cancellation)
             {
                 RequireCurrentSelection(kkt, destination);
@@ -31,10 +32,10 @@ namespace EsmTspiot.WinForms.Shared
                     newModules: new HashSet<string> { key });
                 if (_overviewEditTarget != null && _overviewEditTarget.KktSerial == kkt.KktSerial)
                     DisposeOverviewLmEditor();
+                _guidedCatalog.MarkInstallPlanned();
                 _statusLabel.Text = "Выбор сохранён. При автоматической настройке установим новый ЛМ на этом ПК.";
                 return Task.FromResult(0);
             }, "Сохраняем выбор ЛМ…");
-            if (GuidedNoticeChanged != null) GuidedNoticeChanged(_statusLabel.Text);
         }
 
         private async Task ApplyGuidedAsync(int step, bool install)
@@ -153,7 +154,11 @@ namespace EsmTspiot.WinForms.Shared
                 else _statusLabel.Text += " " + string.Join(" ", outcome.Messages);
             }, "Проверка ККТ " + kkt.KktSerial + "…");
             if (IsDisposed || destination != _baseUrlProvider()) return;
-            _guidedActions[step].Enabled = _guidedCatalog.Enabled = _guidedFresh();
+            bool stillCurrent = _guidedFresh();
+            _guidedActions[step].Enabled = stillCurrent;
+            _guidedCatalog.Enabled = true;
+            if (step == 3 && !stillCurrent)
+                _guidedCatalog.ShowUnavailable("Обновите список и выберите зарегистрированную кассу.");
             if (next != 0 && GuidedStepRequested != null) GuidedStepRequested(kkt.KktSerial, next);
             else if (GuidedNoticeChanged != null && SameRegisteredKkt(kkt, _guidedSelected()))
                 GuidedNoticeChanged(_statusLabel.Text);

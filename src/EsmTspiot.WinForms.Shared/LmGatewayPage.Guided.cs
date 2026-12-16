@@ -55,7 +55,7 @@ namespace EsmTspiot.WinForms.Shared
             await _catalogOverview.RefreshAsync();
         }
 
-        internal Control BuildGuidedStepPanel(int step, Func<LmGatewayKkt> selectedKkt, Func<bool> esmFresh)
+        internal Control BuildGuidedStepPanel(int step, Func<LmGatewayKkt> selectedKkt, Func<bool> esmFresh, Action back)
         {
             _guidedSelected = selectedKkt;
             _guidedFresh = esmFresh;
@@ -69,15 +69,10 @@ namespace EsmTspiot.WinForms.Shared
             if (step == 3)
             {
                 _guidedCatalog = new LmCatalogControl(true) { Dock = DockStyle.Fill, Margin = Padding.Empty };
-                _guidedCatalog.UseRequested += async delegate { await ApplyGuidedAsync(3, false); };
-                _guidedCatalog.SelectionChanged += delegate
-                {
-                    if (_guidedPrimary[3] != null) _guidedPrimary[3].Enabled = !_guidedCatalog.DiscoveryIncomplete;
-                };
+                _guidedCatalog.ApplyRequested = install => ApplyGuidedAsync(3, install);
+                _guidedCatalog.PlanRequested = SaveNewGuidedModuleAsync;
+                _guidedCatalog.BackRequested = back;
                 panel.Controls.Add(_guidedCatalog, 0, 0);
-                GuidedButton(actions, "Запланировать новый ЛМ", false, SaveNewGuidedModuleAsync);
-                _guidedPrimary[3] = GuidedButton(actions, "Установить сейчас…", false,
-                    () => ApplyGuidedAsync(3, true));
                 return panel;
             }
 
@@ -181,7 +176,7 @@ namespace EsmTspiot.WinForms.Shared
             if (step != 6) _shownGuidedResult = null;
             bool active = esmFresh && kkt != null && kkt.RegistrationConfirmed;
             _guidedActions[step].Enabled = active && (step == 3 || !FmuApiMode);
-            if (step == 3) _guidedCatalog.Enabled = active;
+            if (step == 3) _guidedCatalog.Enabled = true;
             GuidedCheck previous;
             if (kkt != null && _guidedChecks.TryGetValue(kkt.KktSerial, out previous) &&
                 !SameRegisteredKkt(previous.Kkt, kkt)) _guidedChecks.Remove(kkt.KktSerial);
@@ -212,7 +207,8 @@ namespace EsmTspiot.WinForms.Shared
                 string target;
                 if (step == 3)
                 {
-                    try { target = GuidedTarget(kkt); }
+                    bool planned = false;
+                    try { target = GuidedTarget(kkt, out planned); }
                     catch (System.IO.InvalidDataException ex)
                     {
                         target = "";
@@ -223,12 +219,12 @@ namespace EsmTspiot.WinForms.Shared
                         LmGatewayCredentials value;
                         return _lmSetupCredentials.TryGetValue(LmCredentialKey(kkt.KktInn, address), out value) ? value : null;
                     };
-                    _guidedCatalog.SetContext(kkt.KktInn, target, CatalogLinks(),
-                        destination + "|" + kkt.KktSerial + "|" + kkt.KktInn + "|" + kkt.FnSerial);
-                    _guidedPrimary[3].Enabled = false;
+                    var links = CatalogLinks().ToList();
+                    var confirmed = links.FirstOrDefault(link => link.IsConfirmed && link.KktSerial == kkt.KktSerial);
+                    _guidedCatalog.SetContext(kkt.KktInn, target, links,
+                        destination + "|" + kkt.KktSerial + "|" + kkt.KktInn + "|" + kkt.FnSerial,
+                        DescribeAppliedLmTarget(kkt.KktSerial), confirmed == null ? null : confirmed.Endpoint, planned);
                     await _guidedCatalog.RefreshAsync();
-                    if (revision == _guidedRevision && !IsDisposed)
-                        _guidedPrimary[3].Enabled = !_guidedCatalog.DiscoveryIncomplete;
                     return;
                 }
                 _guidedActions[step].Enabled = false;

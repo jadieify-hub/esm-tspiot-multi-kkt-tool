@@ -299,7 +299,10 @@ namespace EsmTspiot.WinForms.Shared
                                 reply.StatusCode == HttpStatusCode.MethodNotAllowed)
                                 continue;
                             if (reply.StatusCode == HttpStatusCode.Unauthorized || reply.StatusCode == HttpStatusCode.Forbidden)
+                            {
+                                item.RequiresCredentials = true;
                                 item.CheckIssue = "Требуются учётные данные ЛМ";
+                            }
                             else if (!reply.IsSuccessStatusCode)
                                 item.CheckIssue = "API вернул HTTP " + (int)reply.StatusCode;
                             else
