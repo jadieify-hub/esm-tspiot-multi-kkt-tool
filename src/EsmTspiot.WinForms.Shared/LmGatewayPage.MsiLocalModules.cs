@@ -651,7 +651,7 @@ namespace EsmTspiot.WinForms.Shared
                 if (!_lastMsiItemResults.ContainsKey(assignment.Inn))
                     outcome.LocalModuleLines.Add("ИНН " + assignment.Inn + ": результат установки ЛМ не получен.");
             if (automatic && outcome.Complete && !fmuApiMode)
-                await FinishAutomaticModulesAsync(registeredKkts, targets, plan, outcome, cancellation);
+                await FinishAutomaticModulesAsync(registeredKkts, targets, plan, inventory, outcome, cancellation);
             string completionStatus = outcome.Cancelled ? "Настройка остановлена. Подтверждённые действия сохранены." : outcome.Complete
                 ? fmuApiMode
                     ? "Подготовка FMU-API завершена: ККТ зарегистрированы, размещение ЛМ ЧЗ учтено. " +
@@ -689,9 +689,14 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task FinishAutomaticModulesAsync(IList<LmGatewayKkt> kkts, IDictionary<string, string> targets,
-            LocalModuleMsiPlan plan, FullAutomaticLocalSetupOutcome outcome, CancellationToken cancellation)
+            LocalModuleMsiPlan plan, LocalModuleMsiOperatorInventorySnapshot inventory,
+            FullAutomaticLocalSetupOutcome outcome, CancellationToken cancellation)
         {
             var localPorts = plan.CreateTargetApiPortMap();
+            var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in plan.Assignments)
+                if (!IsModuleAlreadyInstalled(item, inventory))
+                    installed.Add(LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, item.ApiPort));
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kkt in kkts)
             {
@@ -703,7 +708,7 @@ namespace EsmTspiot.WinForms.Shared
                 try
                 {
                     _statusLabel.Text = "ККТ " + kkt.KktSerial + " · проверяем привязку и состояние ЛМ " + target + "…";
-                    result = await FinishAutomaticModuleAsync(kkt, target, attempted, cancellation);
+                    result = await FinishAutomaticModuleAsync(kkt, target, installed.Remove(target), attempted, cancellation);
                     if (result == "Идёт инициализация") outcome.EsmLocalModulePendingCount++;
                 }
                 catch (Exception ex)
@@ -720,10 +725,32 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task<string> FinishAutomaticModuleAsync(LmGatewayKkt kkt, string target,
-            ISet<string> attempted, CancellationToken cancellation)
+            bool newlyInstalled, ISet<string> attempted, CancellationToken cancellation)
         {
             string url = _baseUrlProvider();
-            var observed = await _readbackWorkflow.ReadAsync(url, kkt, null, null, cancellation);
+            var startup = System.Diagnostics.Stopwatch.StartNew();
+            var limit = TimeSpan.FromMinutes(3);
+            bool announced = false;
+            LmGatewayReadbackObservation observed;
+            while (true)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                observed = await _readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation);
+                if (!newlyInstalled || !AwaitingModuleStartup(observed, target)) break;
+
+                if (!announced)
+                {
+                    Log("ЛМ " + target + " · ждём запуска после установки до 3 минут." + Environment.NewLine);
+                    announced = true;
+                }
+                var remaining = limit - startup.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                    throw new InvalidOperationException("За 3 минуты ЕСМ не подтвердил запуск ЛМ " + target +
+                        ". Установка сохранена. Проверьте ЛМ на шаге 6.");
+                _statusLabel.Text = "Ждём запуска ЛМ " + target + " · " +
+                    (int)startup.Elapsed.TotalSeconds + " из 180 с.";
+                await Task.Delay(remaining.TotalSeconds < 5 ? remaining : TimeSpan.FromSeconds(5), cancellation);
+            }
             RecordLmState(kkt, observed);
             if (!MatchesLm(observed, target))
                 throw new InvalidOperationException("ЕСМ не подтвердил адрес выбранного ЛМ. " + observed.Details);
@@ -733,30 +760,42 @@ namespace EsmTspiot.WinForms.Shared
             if (!string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(LmContourReadbackPolicy.DescribeStatus(observed.LmStatus));
 
-            var fresh = await ReadDiagnosticKktAsync(url, kkt.KktSerial, cancellation);
-            if (!SameRegisteredKkt(kkt, fresh))
-                throw new InvalidOperationException("Перед инициализацией изменились данные кассы.");
-            Version version;
-            if (!Version.TryParse(fresh.EsmVersion, out version) || version < new Version(1, 6, 4, 3))
-                throw new InvalidOperationException("Для запуска инициализации нужен ЕСМ 1.6.4.3 или новее. Проверьте версию ЕСМ.");
-            var module = await CheckGuidedTargetAsync(kkt, target, KktLmStore.CreateDefault(url).ModuleId(kkt, target),
-                GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
-            if (!module.IsUnconfigured)
-                throw new InvalidOperationException("Состояние ЛМ изменилось. Повторите проверку.");
-            if (!attempted.Add(target))
-                throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
-            cancellation.ThrowIfCancellationRequested();
-            _statusLabel.Text = "ККТ " + kkt.KktSerial + " · запускаем инициализацию ЛМ " + target + "…";
-            var response = await _apiClient.InitializeLmAsync(url, kkt.InstanceId, cancellation);
-            LmGatewayReadbackObservation after = null;
-            string message = await _readbackWorkflow.ReadInitializationResultAsync(url, kkt, response, cancellation,
-                value => after = value);
-            if (after != null) RecordLmState(kkt, after);
-            if (MatchesReadyLm(after, target)) return "ЛМ готов";
-            if (MatchesLm(after, target) && string.Equals(after.LmStatus, "initialization", StringComparison.OrdinalIgnoreCase) ||
-                response != null && response.StatusCode == 409 && TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2073))
-                return "Идёт инициализация";
-            throw new InvalidOperationException(message);
+            return await WithConnectedKktAsync(url, kkt, cancellation, async fresh =>
+            {
+                Version version;
+                if (!Version.TryParse(fresh.EsmVersion, out version) || version < new Version(1, 6, 4, 3))
+                    throw new InvalidOperationException("Для запуска инициализации нужен ЕСМ 1.6.4.3 или новее. Проверьте версию ЕСМ.");
+                var module = await CheckGuidedTargetAsync(kkt, target, KktLmStore.CreateDefault(url).ModuleId(kkt, target),
+                    GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
+                if (!module.IsUnconfigured)
+                    throw new InvalidOperationException("Состояние ЛМ изменилось. Повторите проверку.");
+                if (!attempted.Add(target))
+                    throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
+                cancellation.ThrowIfCancellationRequested();
+                _statusLabel.Text = "ККТ " + kkt.KktSerial + " · запускаем инициализацию ЛМ " + target + "…";
+                var response = await _apiClient.InitializeLmAsync(url, fresh.InstanceId, cancellation);
+                LmGatewayReadbackObservation after = null;
+                string message = await _readbackWorkflow.ReadInitializationResultAsync(url, kkt, response, cancellation,
+                    value => after = value);
+                if (after != null) RecordLmState(kkt, after);
+                if (MatchesReadyLm(after, target)) return "ЛМ готов";
+                if (MatchesLm(after, target) && string.Equals(after.LmStatus, "initialization", StringComparison.OrdinalIgnoreCase) ||
+                    response != null && response.StatusCode == 409 && TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2073))
+                    return "Идёт инициализация";
+                throw new InvalidOperationException(message);
+            });
+        }
+
+        // A listening TCP port does not mean the new module has reported its status to ESM.
+        internal static bool AwaitingModuleStartup(LmGatewayReadbackObservation observed, string target)
+        {
+            if (!observed.IsAvailable) return true;
+            if (!observed.IdentityMatches) return false;
+            if ((!string.IsNullOrEmpty(observed.LmAddress) || !string.IsNullOrEmpty(observed.LmPort)) &&
+                LmCatalog.Normalize(observed.LmAddress + ":" + observed.LmPort) != target) return false;
+            return string.IsNullOrWhiteSpace(observed.LmStatus) ||
+                (!observed.HasLmConfiguration &&
+                 string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase));
         }
 
         private string ResolveInstallVolume(

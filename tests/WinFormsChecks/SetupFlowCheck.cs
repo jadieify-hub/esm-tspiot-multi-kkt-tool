@@ -106,9 +106,9 @@ public static class SetupFlowCheck
             Await((Task)Invoke(form, "RegisterForAutomaticSetupAsync", new Func<Task>(delegate
             {
                 var scope = (List<LmGatewayKkt>)Field(form, "_wizardPending");
-                if (scope.Count != 1 || scope[0].KktSerial != "00105700000001" || ports.Active != -1 ||
+                if (scope.Count != 1 || scope[0].KktSerial != "00105700000001" || !ports.OpenIndexes.Contains(0) ||
                     string.IsNullOrEmpty((string)Field(form, "_wizardRegistrationWarning")))
-                    throw new Exception("Only the confirmed KKT may continue, after releasing VCOM and recording partial registration.");
+                    throw new Exception("Only the confirmed KKT may continue, with VCOM connected and partial registration recorded.");
                 continuations++;
                 return Task.FromResult(0);
             })));
@@ -221,6 +221,7 @@ public static class SetupFlowCheck
         public bool ChangedDkktPort;
         public TaskCompletionSource<HttpResponseMessage> PendingInstances;
         public int InfoCalls;
+        public Func<int, Task> OnMarkCheck;
         public bool AllowAll;
         public bool RequireOpenVcom;
         private readonly Dictionary<string, AddTspiotRequest> _instances =
@@ -231,7 +232,10 @@ public static class SetupFlowCheck
         {
             string path = request.RequestUri.AbsolutePath;
             if (path == "/api/v1/codes/check" && request.Method == HttpMethod.Post)
+            {
+                if (OnMarkCheck != null) await OnMarkCheck(request.RequestUri.Port);
                 return new HttpResponseMessage((HttpStatusCode)514);
+            }
             string json;
             if (request.Method == HttpMethod.Post)
             {

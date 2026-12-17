@@ -15,6 +15,7 @@ public static class WizardFlowCheck
 
     public static void Run()
     {
+        CheckReportUpdates();
         CheckOrganizationColumn();
         var ports = new SetupFlowCheck.Connections();
         var transport = new SetupFlowCheck.Transport(ports);
@@ -190,6 +191,20 @@ public static class WizardFlowCheck
 
     private static void CheckAutomaticRegistration()
     {
+        var startup = new LmGatewayReadbackObservation();
+        const string endpoint = "127.0.0.1:5995";
+        if (!LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
+            throw new Exception("A transient ESM outage during startup must allow time to recover.");
+        startup.IsAvailable = true;
+        if (LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
+            throw new Exception("An answer for a different KKT must be rejected immediately.");
+        startup.IdentityMatches = true;
+        if (!LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
+            throw new Exception("An empty LM status after installation must allow time to start.");
+        startup.LmStatus = "not_configured";
+        startup.HasLmConfiguration = true;
+        if (LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
+            throw new Exception("Continue immediately when ESM reports an uninitialized LM.");
         var ports = new SetupFlowCheck.Connections { AllowSimultaneous = true };
         var transport = new SetupFlowCheck.Transport(ports) { AllowAll = true };
         using (var form = new MainForm(new EsmTspiot.Shared.Services.TspiotApiClient(new HttpClient(transport)), ports))
@@ -199,7 +214,7 @@ public static class WizardFlowCheck
             int continued = 0;
             Await((Task)Invoke(form, "RegisterForAutomaticSetupAsync", new Func<Task>(delegate
             {
-                if (ports.Active != -1) throw new Exception("Release the driver before provisioning.");
+                if (!ports.OpenIndexes.SetEquals(new[] { 0, 1 })) throw new Exception("Keep the registered KKTs connected during provisioning.");
                 continued++;
                 return Task.FromResult(0);
             })));
@@ -208,8 +223,8 @@ public static class WizardFlowCheck
                 !string.IsNullOrEmpty((string)Field(form, "_wizardRegistrationWarning")))
                 throw new Exception("The automatic mode must register the original two KKTs and continue straight to LM setup once. " +
                     "writes=" + transport.Writes.Count + "; pending=" + pending.Count + "; warning=" + Field(form, "_wizardRegistrationWarning"));
-            if (form.Controls.Find("lm-group-1234567894", true).Length != 1 || ports.Active != -1)
-                throw new Exception("The automatic LM step must group the INN and release the physical connection first.");
+            if (form.Controls.Find("lm-group-1234567894", true).Length != 1 || ports.OpenIndexes.Count != 2)
+                throw new Exception("The automatic LM step must group the INN and keep both connections for manual checks.");
             Capture(form, "wizard-08-auto-lm.png");
             string pendingMessage = ((Label)Field(form, "_wizardMessage")).Text;
             var tabs = (TabControl)Field(form, "_workspaceTabs");
@@ -225,7 +240,15 @@ public static class WizardFlowCheck
             Application.DoEvents();
             var overviewActions = (Control)Field(inventory, "_overviewActions");
             var actionPosition = overviewActions.PointToScreen(System.Drawing.Point.Empty);
-            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", "00105700000001"));
+            var markPorts = new List<int>();
+            transport.OnMarkCheck = async delegate(int apiPort)
+            {
+                await Task.Delay(35);
+                markPorts.Add(ports.OpenIndexes.Contains(apiPort - 51401) ? apiPort : -1);
+            };
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+            if (markPorts.Count != 1 || markPorts[0] != 51401 || ports.OpenIndexes.Count != 2)
+                throw new Exception("Hold the selected KKT through the 514 response for subsequent checks.");
             var headline = (Label)Field(inventory, "_selectionSummary");
             var caption = (Label)Field(inventory, "_selectionCaption");
             var detailsButton = (Button)Field(inventory, "_showOverviewResult");
@@ -258,6 +281,16 @@ public static class WizardFlowCheck
             inventoryGrid.CurrentCell = inventoryGrid.Rows[1].Cells["KktSerial"];
             if (headline.Text.Contains("514") || detailsButton.Visible)
                 throw new Exception("The result and its details must follow the selected KKT.");
+            transport.RequireOpenVcom = true;
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+            transport.RequireOpenVcom = false;
+            if (markPorts.Count != 2 || markPorts[1] != 51402 || ports.OpenIndexes.Count != 2)
+                throw new Exception("Check only the second KKT while it requires an open VCOM.");
+            transport.MismatchedIdentity = true;
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+            transport.MismatchedIdentity = false;
+            if (markPorts.Count != 2 || ports.OpenIndexes.Count != 2 || headline.Text.Contains("514"))
+                throw new Exception("Mismatching registration must block the mark request and clear the previous result.");
             inventoryGrid.CurrentCell = inventoryGrid.Rows[0].Cells["KktSerial"];
             form.Size = new System.Drawing.Size(1000, 740);
             Application.DoEvents();
@@ -325,6 +358,35 @@ public static class WizardFlowCheck
             if (Find<TextBox>(form, "lm-port-7701234560").Text != "6995" || action.Enabled)
                 throw new Exception("The second INN needs port 6995; invalid edits in the first must block the full plan.");
             Capture(form, "wizard-13-two-organizations-invalid.png");
+        }
+        if (ports.OpenIndexes.Count != 0) throw new Exception("Closing MultiKKT must release all held KKTs.");
+    }
+
+    private static void CheckReportUpdates()
+    {
+        using (var host = new Form { ClientSize = new System.Drawing.Size(526, 240), ShowInTaskbar = false, Opacity = 0 })
+        using (var report = new GuidedReport(6))
+        {
+            host.Controls.Add(report);
+            host.Show();
+            var ink = System.Drawing.Color.Black;
+            report.Present("first", "Запрос принят", "Дождитесь ответа", ink, "12:10:30", "not_configured",
+                "127.0.0.1:5995", "Работает", "Подтверждена", "Ждём запуска", "Не проверялась");
+            var details = Find<TextBox>(report, "diagnostics");
+            var link = Find<LinkLabel>(report, "technical-details");
+            if (details.Visible) throw new Exception("Raw LM data should be collapsed by default.");
+            ((IButtonControl)link).PerformClick();
+            if (!details.Visible || !details.ReadOnly) throw new Exception("Provide copyable technical details.");
+            report.Present("first", "Идёт инициализация ЛМ", "Статус обновится сам.", ink, "12:10:35", "initialization",
+                "127.0.0.1:5995", "Работает", "Подтверждена", "Идёт инициализация", "Не проверялась");
+            var state = Find<Label>(report, "value-3");
+            if (!details.Visible || details.Text != "initialization" || state.Text != "Идёт инициализация" ||
+                state.BackColor == Find<Label>(report, "value-1").BackColor)
+                throw new Exception("Replace old LM state, emphasize the change and preserve open details.");
+            report.Present("second", "ЛМ готов", "Проверьте связь", ink, "12:10:36", "ready",
+                "127.0.0.1:6995", "Работает", "Подтверждена", "Готов", "Не проверялась");
+            if (details.Visible || state.Text != "Готов" || details.Text != "ready")
+                throw new Exception("A new KKT must not inherit previous details.");
         }
     }
 

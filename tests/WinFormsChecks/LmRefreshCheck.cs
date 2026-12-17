@@ -35,8 +35,8 @@ public static class LmRefreshCheck
                 if (!refresh.IsCompleted)
                     throw new Exception("LM table refresh did not finish.");
                 refresh.GetAwaiter().GetResult();
-                if (api.InfoCalls != infoBeforeRefresh)
-                    throw new Exception("Table refresh must not poll LM readiness.");
+                if (api.InfoCalls - infoBeforeRefresh != (fmuMode ? 0 : 2))
+                    throw new Exception("Refresh must read one LM status per registered KKT outside FMU mode.");
                 if (api.BindingCalls != writesBeforeRefresh)
                     throw new Exception("Table refresh must not write LM settings.");
                 var session = (LmGatewayBindingSession)typeof(LmGatewayPage)
@@ -58,6 +58,16 @@ public static class LmRefreshCheck
                             (string)row.Cells["EsmLinkState"].Value != "Не проверялась")
                             throw new Exception("An unchecked binding must not be displayed as absent.");
                     }
+                    if (!Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Не инициализирован"))
+                        throw new Exception("Refresh must show the uninitialized LM.");
+                    api.LmStatus = "ready";
+                    WaitForRefresh(page.RefreshAsync());
+                    if (!Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Готов"))
+                        throw new Exception("Refresh must replace the old LM status without explicit diagnosis.");
+                    api.LmStatus = null;
+                    WaitForRefresh(page.RefreshAsync());
+                    if (Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Готов"))
+                        throw new Exception("A failed read must not leave the previous LM state current.");
                     CheckBindingResult(page, api, session);
                     CheckSelectedDiagnosis(page, api);
                     CheckPartialSetupOutcome();
@@ -300,6 +310,7 @@ public static class LmRefreshCheck
     private static void CheckBindingResult(
         LmGatewayPage page, DiscoveryOnlyApi api, LmGatewayBindingSession session)
     {
+        int readsBeforeBinding = api.InfoCalls;
         LmGatewayKkt kkt = session.Rows[0].Kkt;
         Type outcomeType = typeof(LmGatewayPage).Assembly.GetType(
             "EsmTspiot.WinForms.Shared.DirectControllerSetupOutcome", true);
@@ -335,7 +346,7 @@ public static class LmRefreshCheck
                 throw new Exception("A rejected settings write must not complete setup.");
             var expected = accepted ? LmGatewayBindingStatus.BindingAccepted
                 : LmGatewayBindingStatus.BindingFailed;
-            if (session.Rows[0].LastBindingStatus != expected || api.InfoCalls != 0)
+            if (session.Rows[0].LastBindingStatus != expected || api.InfoCalls != readsBeforeBinding)
                 throw new Exception("A fresh binding result must replace stale diagnostics without polling.");
         }
     }
@@ -452,6 +463,7 @@ public static class LmRefreshCheck
     private sealed class DiscoveryOnlyApi : ITspiotApiClient
     {
         public int InfoCalls;
+        public string LmStatus = "not_configured";
         public int BindingCalls;
         public readonly List<string> InfoPorts = new List<string>();
         public readonly List<string> DetailIds = new List<string>();
@@ -509,7 +521,9 @@ public static class LmRefreshCheck
         {
             InfoCalls++;
             InfoPorts.Add(softPort);
-            return Task.FromResult(new ApiResponse { IsConnectionFailure = true });
+            if (LmStatus == null) return Task.FromResult(new ApiResponse { IsConnectionFailure = true });
+            return Success("{\"kktSerial\":\"0010570000000" + (softPort == "51401" ? "1" : "2") +
+                "\",\"kktInn\":\"1234567894\",\"lm\":{\"status\":\"" + LmStatus + "\",\"version\":\"2.7.1\"}}");
         }
 
         public Task<ApiResponse> GetDkktListAsync(string url, CancellationToken cancellation)

@@ -97,6 +97,7 @@ namespace EsmTspiot.WinForms.Shared
         private async Task<KktCandidateScan> DiscoverKktCandidatesAsync(
             string baseUrl, string dkktPort, CancellationToken cancellation, bool requirePhysicalScan = false)
         {
+            _lmGatewayPage.ReleaseKktConnections();
             var scan = new KktCandidateScan();
             var connectedReads = new Dictionary<string, ApiResponse>(StringComparer.Ordinal);
             scan.Discovery = await _bulkWorkflow.DiscoverAsync(baseUrl, dkktPort, HandleBulkProgress, cancellation);
@@ -400,6 +401,7 @@ namespace EsmTspiot.WinForms.Shared
         private async Task<LmGatewayKkt> RegisterManualSelectionCoreAsync(CancellationToken cancellation)
         {
             RequireFreshEsmData();
+            _lmGatewayPage.ReleaseKktConnections();
             SaveSelectedManualInput();
             TspiotFormInput input;
             if (_manualSelectedSerial == null || !_manualInputs.TryGetValue(_manualSelectedSerial, out input))

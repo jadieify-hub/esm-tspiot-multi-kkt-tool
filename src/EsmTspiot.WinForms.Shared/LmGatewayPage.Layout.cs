@@ -83,7 +83,7 @@ namespace EsmTspiot.WinForms.Shared
             _checkGismtButton.Click += async delegate
             {
                 LmGatewayKkt kkt = SelectedKkt;
-                if (kkt != null) await CheckGismtForKktAsync(kkt.KktSerial);
+                if (kkt != null) await CheckGismtForKktAsync(kkt);
             };
             actions.Controls.Add(_checkGismtButton);
             ConfigureButton(_showDetailsButton, "Сведения…");

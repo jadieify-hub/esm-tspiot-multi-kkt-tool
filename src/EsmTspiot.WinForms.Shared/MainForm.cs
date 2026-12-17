@@ -925,6 +925,7 @@ namespace EsmTspiot.WinForms.Shared
                 return;
             }
 
+            _lmGatewayPage.ReleaseKktConnections();
             ApiResponse response = await _client.RegisterInstanceAsync(input.BaseUrl, TspiotInputValidator.CreateRegisterRequest(input));
             AppendResponse(response);
             if (!response.IsSuccess && !response.IsConnectionFailure)
@@ -1014,7 +1015,7 @@ namespace EsmTspiot.WinForms.Shared
                     _automaticCancellation.Token;
                 _automationStatusLabel.Text =
                     "Статус: поиск подключенных и зарегистрированных ККТ...";
-                KktCandidateScan scan = await DiscoverKktCandidatesAsync(baseUrl, dkktPort, token);
+                KktCandidateScan scan = await DiscoverKktCandidatesAsync(baseUrl, dkktPort, token, new Uri(baseUrl).IsLoopback);
                 BulkRegistrationDiscovery discovery = scan.Discovery;
                 SequentialKktRegistrationCoordinator sequentialCoordinator = scan.Coordinator;
                 SequentialKktDiscovery sequentialDiscovery = scan.Sequential;
@@ -1157,7 +1158,8 @@ namespace EsmTspiot.WinForms.Shared
                             HandleBulkProgress,
                             token, async delegate {
                                 registeredAfter = await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(baseUrl, token);
-                            });
+                            }, _lmGatewayPage.KeepKktConnected);
+                        if (allVisible) AppendLog("VCOM остаются открыты до нового поиска или закрытия MultiKKT.\r\n");
                         if (!allVisible)
                         {
                             finalVcomError =
@@ -1285,6 +1287,7 @@ namespace EsmTspiot.WinForms.Shared
 
             _operationStatusLabel.Text =
                 "Проверка физических ККТ и регистрации в ЕСМ...";
+            _lmGatewayPage.ReleaseKktConnections();
             var coordinator = new SequentialKktRegistrationCoordinator(
                 _client,
                 new AtolFptrConnectionProvider());

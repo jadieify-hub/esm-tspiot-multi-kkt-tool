@@ -22,10 +22,13 @@ namespace EsmTspiot.WinForms.Shared
             internal string Target;
             internal LmGatewayReadbackObservation Observation;
             internal DateTime CheckedAt;
+            internal bool InitPending, MarkFailed;
+            internal string InitError;
+            internal string InitNote, InitDetails, Mark, MarkDetails;
         }
 
         private readonly Dictionary<string, GuidedCheck> _guidedChecks = new Dictionary<string, GuidedCheck>();
-        private readonly Label[] _guidedReports = new Label[7];
+        private readonly GuidedReport[] _guidedReports = new GuidedReport[7];
         private readonly FlowLayoutPanel[] _guidedActions = new FlowLayoutPanel[7];
         private readonly Button[] _guidedPrimary = new Button[7];
         private LmCatalogControl _guidedCatalog;
@@ -76,30 +79,26 @@ namespace EsmTspiot.WinForms.Shared
                 return panel;
             }
 
-            var details = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = OperatorTheme.GuidedSurface,
-                Padding = new Padding(12), Margin = new Padding(0, 0, 0, 6) };
-            var report = _guidedReports[step] = new Label { ForeColor = OperatorTheme.Ink,
-                AutoSize = true, UseMnemonic = false, AccessibleName = "Результат проверки", Location = new Point(12, 12) };
-            details.SizeChanged += delegate { report.MaximumSize = new Size(Math.Max(100, details.ClientSize.Width - 48), 0); };
-            details.Controls.Add(report);
-            panel.Controls.Add(details, 0, 0);
+            var report = _guidedReports[step] = new GuidedReport(step);
+            panel.Controls.Add(report, 0, 0);
             if (step < 6)
                 _guidedPrimary[step] = GuidedButton(actions, step == 4 ? "Настроить контроллер" : "Привязать к ЕСМ",
                     true, () => ApplyGuidedAsync(step, false));
-            GuidedButton(actions, "Проверить", step == 6, delegate
+            var refresh = GuidedButton(actions, "Проверить", step == 6, delegate
             {
                 RefreshGuidedStep(step, selectedKkt(), esmFresh(), finish: step == 6, checkDriver: true);
                 return Task.FromResult(0);
             });
             if (step == 6)
             {
+                _guidedPrimary[6] = refresh;
                 _guidedInit = GuidedButton(actions, "Инициализировать ЛМ", false, InitializeGuidedAsync);
                 GuidedButton(actions, "Связь с ЧЗ", false, async delegate
                 {
                     var kkt = selectedKkt();
                     if (kkt == null || !esmFresh() || _running || _hostBusy) return;
-                    await CheckGismtForKktAsync(kkt.KktSerial);
-                    if (!IsDisposed && SameRegisteredKkt(kkt, selectedKkt())) report.Text += "\r\n\r\n" + _statusLabel.Text;
+                    await CheckGismtForKktAsync(kkt);
+                    ShowGuidedOperation(kkt);
                 });
             }
             return panel;
@@ -136,6 +135,12 @@ namespace EsmTspiot.WinForms.Shared
             GuidedCheck check;
             if (!_guidedChecks.TryGetValue(kkt.KktSerial, out check) || !SameRegisteredKkt(check.Kkt, kkt))
                 check = new GuidedCheck { Kkt = kkt };
+            if (observation.IdentityMatches && !string.IsNullOrEmpty(observation.LmStatus) &&
+                !string.Equals(observation.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase))
+            {
+                check.InitPending = false;
+                check.InitError = null;
+            }
             check.Observation = observation;
             check.CheckedAt = DateTime.Now;
             _guidedChecks[kkt.KktSerial] = check;
@@ -167,17 +172,156 @@ namespace EsmTspiot.WinForms.Shared
             if (step == 4) return configured ? "Готово" : "Проверить";
             if (step == 5) return configured && check.Proof.ExpectedController == check.Proof.EsmController
                 ? "Готово" : "Проверить";
-            return VerifiedRoute(check.Proof, check.Observation, check.Target) ? "Готово" : "Проверить";
+            if (VerifiedRoute(check.Proof, check.Observation, check.Target)) return "Готово";
+            if (configured && check.Proof.ExpectedController == check.Proof.EsmController && MatchesLm(check.Observation, check.Target))
+            {
+                if (string.Equals(check.Observation.LmStatus, "initialization", StringComparison.OrdinalIgnoreCase))
+                    return "Инициализация";
+                if (check.InitPending) return "Ждём запуска";
+            }
+            return "Проверить";
+        }
+
+        private void PresentGuidedCheck(int step, GuidedCheck check)
+        {
+            var proof = check.Proof;
+            var observed = check.Observation;
+            var target = check.Target ?? "";
+            var received = observed.IdentityMatches ? LmCatalog.Normalize(observed.LmAddress + ":" + observed.LmPort) : "";
+            bool configured = ControllerMatches(proof, target);
+            bool bound = configured && proof.ExpectedController == proof.EsmController;
+            bool matched = MatchesLm(observed, target);
+            string status = (observed.LmStatus ?? "").Trim().ToLowerInvariant();
+            bool canInit = bound && matched && status == "not_configured" && !check.InitPending;
+            string controller = configured ? "Работает" : proof.ServiceState == "Работает"
+                ? "Проверьте адрес ЛМ" : proof.ServiceState ?? "Не найден";
+            string binding = bound ? "Подтверждена" : "Не подтверждена";
+            string module = !observed.IdentityMatches ? "Нет данных ЕСМ"
+                : received != target && received.Length > 0 ? "Другой адрес в ЕСМ"
+                : !matched ? "Нет подтверждения от ЕСМ"
+                : status == "not_configured" && check.InitPending ? "Ждём подтверждения запуска"
+                : ObservedModuleState(observed);
+            string title, hint;
+            Color tone = OperatorTheme.Warning;
+            if (target.Length == 0)
+            {
+                title = "Локальный модуль не выбран";
+                hint = "Выберите ЛМ на шаге 3.";
+            }
+            else if (!configured)
+            {
+                title = "Проверьте контроллер";
+                hint = step == 4 ? "Настройте контроллер для выбранного ЛМ." : "Вернитесь на шаг 4 и проверьте настройки контроллера.";
+            }
+            else if (step == 4)
+            {
+                title = "Контроллер настроен";
+                hint = "Перейдите к привязке контроллера к ЕСМ.";
+                tone = OperatorTheme.Green;
+            }
+            else if (!bound)
+            {
+                title = "Привязка не подтверждена";
+                hint = step == 5 ? "Привяжите контроллер к этой кассе в ЕСМ." : "Проверьте привязку контроллера на шаге 5.";
+            }
+            else if (step == 5)
+            {
+                title = "Контроллер привязан к ЕСМ";
+                hint = "Перейдите к итоговой проверке ЛМ.";
+                tone = OperatorTheme.Green;
+            }
+            else if (received.Length > 0 && received != target)
+            {
+                title = "Адреса ЛМ не совпадают";
+                hint = "ЕСМ сообщает " + received + ". Сверьте адрес с выбором на шаге 3.";
+                tone = OperatorTheme.Error;
+            }
+            else if (!matched)
+            {
+                title = "Состояние ЛМ не подтверждено";
+                hint = observed.IsAvailable && !observed.IdentityMatches
+                    ? "ЕСМ вернул данные другой кассы. Проверьте выбранную ККТ."
+                    : "Проверьте связь с ЕСМ и запуск ЛМ. Состояние обновится автоматически.";
+            }
+            else if (status == "ready")
+            {
+                title = "ЛМ готов к работе";
+                hint = check.Mark == null ? "Для проверки тестовой марки нажмите «Связь с ЧЗ»."
+                    : check.MarkFailed ? "Связь с ЧЗ не подтверждена. Откройте подробности."
+                    : "Контроллер и привязка к ЕСМ проверены.";
+                tone = OperatorTheme.Green;
+            }
+            else if (status == "initialization" || check.InitPending && status == "not_configured")
+            {
+                title = status == "initialization" ? "Идёт инициализация ЛМ" : "ЕСМ принял запрос инициализации";
+                hint = "Статус обновится сам. Повторный запуск не нужен.";
+                tone = OperatorTheme.Blue;
+            }
+            else if (canInit && check.InitError != null)
+            {
+                title = "Не удалось запустить инициализацию";
+                hint = check.InitError;
+                tone = OperatorTheme.Error;
+            }
+            else if (canInit)
+            {
+                title = "ЛМ ещё не инициализирован";
+                hint = "Нажмите «Инициализировать ЛМ».";
+            }
+            else
+            {
+                title = status == "initialization_failed" ? "Ошибка инициализации ЛМ" : "Проверьте состояние ЛМ";
+                hint = "Откройте подробности и проверьте ответ ЕСМ.";
+                tone = OperatorTheme.Error;
+            }
+            if (step == 6)
+            {
+                _guidedInit.Enabled = canInit;
+                if ((_guidedInit.Type == AntdUI.TTypeMini.Primary) != canInit)
+                {
+                    OperatorTheme.Button(_guidedInit, canInit);
+                    OperatorTheme.Button(_guidedPrimary[6], !canInit);
+                }
+            }
+            else
+            {
+                _guidedPrimary[step].Enabled = step == 4 ? target.Length > 0 : configured;
+                _guidedPrimary[step].Text = step == 4 ? (configured ? "К привязке" : "Настроить контроллер")
+                    : bound ? "К проверке" : "Привязать к ЕСМ";
+            }
+            var kkt = check.Kkt;
+            var details = "ККТ " + kkt.KktSerial + "   ·   ИНН " + kkt.KktInn + "\r\nВыбранный ЛМ    " + (target.Length > 0 ? target : "не выбран") +
+                (proof.ServiceDetails == null ? "" : "\r\nСлужба    " + proof.ServiceDetails) +
+                "\r\nКонтроллер gRPC    " + (proof.ExpectedController ?? "не найден") + "   ·   " + (proof.ServiceState ?? "нет данных") +
+                "\r\nЛМ в настройках контроллера    " + (proof.ControllerTarget ?? "нет данных") +
+                "\r\nКонтроллер в ЕСМ    " + (proof.EsmController ?? "не подтверждён") +
+                "\r\nЛМ в ответе ЕСМ    " + (received.Length > 0 ? received : "нет адреса") +
+                "   ·   " + (observed.IdentityMatches ? observed.LmStatus : "нет подтверждения") +
+                "\r\n" + observed.Details + "\r\n" + proof.Note + check.InitDetails + check.MarkDetails;
+            string time = "Проверено в " + check.CheckedAt.ToString("HH:mm:ss");
+            if (step == 6 && check.InitNote != null && (check.InitPending || status == "initialization" || check.InitError != null && canInit))
+                time = check.InitNote;
+            _guidedReports[step].Present(kkt.KktSerial + "|" + target, title, hint, tone, time,
+                SensitiveDataMasker.Mask(details), target.Length > 0 ? target : "Не выбран",
+                controller, binding, module, check.Mark ?? "Не проверялась");
+            if (step == 6) _guidedReports[step].Emphasize(module == "Готов" ? OperatorTheme.Green :
+                status == "initialization" || check.InitPending ? OperatorTheme.Blue : OperatorTheme.Warning,
+                check.Mark == null ? OperatorTheme.Muted : check.MarkFailed ? OperatorTheme.Error : OperatorTheme.Green);
         }
 
         internal async void RefreshGuidedStep(int step, LmGatewayKkt kkt, bool esmFresh, bool finish = false, bool checkDriver = false)
+        {
+            await ReadGuidedStepAsync(step, kkt, esmFresh, finish, checkDriver, false, CancellationToken.None);
+        }
+
+        private async Task ReadGuidedStepAsync(int step, LmGatewayKkt kkt, bool esmFresh, bool finish, bool checkDriver, bool live, CancellationToken cancellation)
         {
             int revision = ++_guidedRevision;
             if (step != 6) _shownGuidedResult = null;
             bool active = esmFresh && kkt != null && kkt.RegistrationConfirmed;
             _guidedActions[step].Enabled = active && (step == 3 || !FmuApiMode);
             if (step == 3) _guidedCatalog.Enabled = true;
-            GuidedCheck previous;
+            GuidedCheck previous = null;
             if (kkt != null && _guidedChecks.TryGetValue(kkt.KktSerial, out previous) &&
                 !SameRegisteredKkt(previous.Kkt, kkt)) _guidedChecks.Remove(kkt.KktSerial);
             if (SuppressGuidedDiscovery) return;
@@ -188,7 +332,7 @@ namespace EsmTspiot.WinForms.Shared
                     _guidedCatalog.SetContext(null, null, null);
                     _guidedCatalog.ShowUnavailable("Обновите список и выберите зарегистрированную кассу.");
                 }
-                else _guidedReports[step].Text = "Обновите список и выберите зарегистрированную кассу.";
+                else _guidedReports[step].Message("Данные кассы недоступны", "Обновите список и выберите зарегистрированную кассу.");
                 return;
             }
             if (step != 3 && FmuApiMode)
@@ -196,9 +340,8 @@ namespace EsmTspiot.WinForms.Shared
                 string endpoint;
                 try { endpoint = GuidedTarget(kkt); }
                 catch (Exception ex) { endpoint = SensitiveDataMasker.Mask(ex.Message); }
-                _guidedReports[step].Text = "ККТ " + kkt.KktSerial + " зарегистрирована.\r\n" +
-                    (string.IsNullOrEmpty(endpoint) ? "Размещение ЛМ уточните на шаге 3." : "Выбранный ЛМ    " + endpoint) +
-                    "\r\n\r\n" + FmuControllerNotApplicable + "\r\nПроверьте подготовленный ЛМ в обзоре модулей.";
+                _guidedReports[step].Message("Режим FMU-API", "Проверьте ЛМ в обзоре модулей.",
+                    FmuControllerNotApplicable + Environment.NewLine + endpoint);
                 return;
             }
             var destination = _baseUrlProvider();
@@ -227,49 +370,30 @@ namespace EsmTspiot.WinForms.Shared
                     await _guidedCatalog.RefreshAsync();
                     return;
                 }
-                _guidedActions[step].Enabled = false;
-                var report = _guidedReports[step];
-                report.Text = "Проверяем настройки кассы " + kkt.KktSerial + "…";
+                if (!live)
+                {
+                    _guidedActions[step].Enabled = false;
+                    _guidedReports[step].Message("Проверяем настройки…", "ККТ " + kkt.KktSerial);
+                }
                 target = GuidedTarget(kkt);
-                var proof = await ReadGuidedProofAsync(kkt, CancellationToken.None, checkDriver: checkDriver);
-                var observed = await _readbackWorkflow.ReadAsync(destination, kkt, null, null, CancellationToken.None);
+                var proof = await ReadGuidedProofAsync(kkt, cancellation, checkDriver: checkDriver);
+                var observed = await _readbackWorkflow.ReadStatusAsync(destination, kkt, null, cancellation);
+                cancellation.ThrowIfCancellationRequested();
                 if (IsDisposed || revision != _guidedRevision || destination != _baseUrlProvider() ||
                     !SameRegisteredKkt(kkt, _guidedSelected()) || !_guidedFresh() || _running || _hostBusy) return;
-                _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, Target = target, Proof = proof };
+                var check = previous != null && SameRegisteredKkt(previous.Kkt, kkt) && previous.Target == target
+                    ? previous : new GuidedCheck { Kkt = kkt, Target = target };
+                if (checkDriver && check.InitPending && MatchesLm(observed, target))
+                    check.InitPending = false;
+                check.RecoveryStep = 0;
+                check.Proof = proof;
+                _guidedChecks[kkt.KktSerial] = check;
                 RecordGuidedCheck(kkt, observed);
                 RecordLmState(kkt, observed);
-                var check = _guidedChecks[kkt.KktSerial];
-                bool configured = ControllerMatches(proof, target);
-                bool bound = configured && proof.ExpectedController == proof.EsmController;
-                bool ready = MatchesReadyLm(observed, target);
-                string received = observed.IdentityMatches ? LmCatalog.Normalize(observed.LmAddress + ":" + observed.LmPort) : "";
-                string message = target.Length == 0 ? "Сначала выберите ЛМ на шаге 3."
-                    : !configured ? "Проверьте контроллер на шаге 4."
-                    : !bound ? "Привязка не подтверждена. Проверьте настройки на шаге 5."
-                    : received.Length > 0 && received != target ? "ЕСМ показывает другой ЛМ. Проверьте адреса перед изменениями."
-                    : ready ? "Маршрут подтверждён. ЛМ готов к работе."
-                    : received == target && observed.HasLmConfiguration ? "Адреса совпадают. Проверьте состояние ЛМ."
-                    : "ЕСМ не подтвердил адрес ЛМ. Повторите проверку.";
-                report.Text = message + "\r\n\r\nККТ    " + kkt.KktSerial + "   ·   ИНН " + kkt.KktInn + "\r\nВыбранный ЛМ    " + (target.Length > 0 ? target : "не выбран") +
-                    (proof.ServiceDetails == null ? "" : "\r\nСлужба    " + proof.ServiceDetails) +
-                    "\r\nКонтроллер gRPC    " + (proof.ExpectedController ?? "не найден") + "   ·   " + (proof.ServiceState ?? "нет данных") +
-                    "\r\nЛМ в настройках контроллера    " + (proof.ControllerTarget ?? "нет данных") +
-                    "\r\nКонтроллер в ЕСМ    " + (proof.EsmController ?? "не подтверждён") +
-                    "\r\nЛМ в ответе ЕСМ    " + (received.Length > 0 ? received : "нет адреса") +
-                    "   ·   " + (observed.IdentityMatches ? observed.LmStatus : "нет подтверждения") +
-                    "\r\n\r\n" + check.CheckedAt.ToString("HH:mm:ss") + "   ·   " + proof.Note;
-                if (step == 6)
-                    _guidedInit.Enabled = bound && received == target && observed.IdentityMatches && observed.HasLmConfiguration &&
-                        string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase);
-                else
-                {
-                    _guidedPrimary[step].Enabled = step == 4 ? target.Length > 0 : configured;
-                    _guidedPrimary[step].Text = step == 4 ? (configured ? "К привязке" : "Настроить контроллер")
-                        : bound ? "К проверке" : "Привязать к ЕСМ";
-                }
+                PresentGuidedCheck(step, check);
                 _guidedActions[step].Enabled = true;
                 string resultKey = kkt.KktSerial + "|" + target;
-                if (finish && step == 6 && ready && bound && _shownGuidedResult != resultKey)
+                if (finish && step == 6 && VerifiedRoute(proof, observed, target) && _shownGuidedResult != resultKey)
                 {
                     _shownGuidedResult = resultKey;
                     SupportDevelopmentDialog.ShowResult(FindForm(), "ККТ " + kkt.KktSerial + " зарегистрирована.\r\nКонтроллер и привязка подтверждены. ЛМ " + target + " готов.");
@@ -278,11 +402,11 @@ namespace EsmTspiot.WinForms.Shared
             }
             catch (Exception ex)
             {
-                if (IsDisposed || revision != _guidedRevision) return;
+                if (IsDisposed || revision != _guidedRevision || cancellation.IsCancellationRequested) return;
                 string error = SensitiveDataMasker.Mask(ex.Message);
                 if (step != 3)
                 {
-                    _guidedReports[step].Text = error;
+                    _guidedReports[step].Message("Не удалось проверить кассу", "Проверьте подключение и повторите проверку.", error);
                     if (step == 6) _guidedInit.Enabled = false;
                     else _guidedPrimary[step].Enabled = false;
                     _guidedActions[step].Enabled = true;

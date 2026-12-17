@@ -66,6 +66,7 @@ namespace EsmTspiot.WinForms.Shared
 
         internal void InvalidateDestination()
         {
+            ReleaseKktConnections();
             DisposeOverviewLmEditor();
             _lastInventoryRead = null;
             _serviceFreshness.Text = string.Empty;
@@ -279,15 +280,45 @@ namespace EsmTspiot.WinForms.Shared
             return report ?? (IsDisposed || Disposing ? null : _statusLabel.Text);
         }
 
-        private void RecordLmState(LmGatewayKkt kkt, LmGatewayReadbackObservation observation)
+        private async Task RefreshLmStatesAsync(string url, LmGatewayDiscovery discovery,
+            CancellationToken cancellation, bool background)
         {
-            if (!observation.IdentityMatches || string.IsNullOrWhiteSpace(observation.LmStatus)) return;
-            string state = observation.LmStatus;
+            if (FmuApiMode) return;
+            var reads = new List<Task<LmGatewayReadbackObservation>>();
+            var kkts = new List<LmGatewayKkt>();
+            foreach (var kkt in discovery.Items)
+            {
+                if (!kkt.RegistrationConfirmed) continue;
+                kkts.Add(kkt);
+                reads.Add(_readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation));
+            }
+            var observations = await Task.WhenAll(reads);
+            cancellation.ThrowIfCancellationRequested();
+            if (IsDisposed || Disposing || (background && LiveReadInterrupted()) ||
+                url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
+            for (int i = 0; i < kkts.Count; i++)
+                RecordLmState(kkts[i], observations[i], false);
+        }
+
+        private static string ObservedModuleState(LmGatewayReadbackObservation observation)
+        {
+            string state = observation.IdentityMatches && !string.IsNullOrWhiteSpace(observation.LmStatus)
+                ? observation.LmStatus : "Нет данных ЕСМ";
+            if (string.Equals(state, "not_configured", StringComparison.OrdinalIgnoreCase))
+                state = observation.HasLmConfiguration ? "Не инициализирован" : "Нет связи с ЛМ";
             if (string.Equals(state, "initialization", StringComparison.OrdinalIgnoreCase))
                 state = "Идёт инициализация";
-            if (string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase)) state = "Ready";
-            state += " · проверено в " + DateTime.Now.ToString("HH:mm:ss");
+            if (string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase)) state = "Готов";
+            if (string.Equals(state, "initialization_failed", StringComparison.OrdinalIgnoreCase)) return "Ошибка инициализации";
+            if (string.Equals(state, "not_initialized", StringComparison.OrdinalIgnoreCase)) return "Не инициализирован";
+            return state;
+        }
+
+        private void RecordLmState(LmGatewayKkt kkt, LmGatewayReadbackObservation observation, bool updateRow = true)
+        {
+            string state = ObservedModuleState(observation) + " · проверено в " + DateTime.Now.ToString("HH:mm:ss");
             _lastLmStates[kkt.KktSerial] = new KeyValuePair<LmGatewayKkt, string>(kkt, state);
+            if (!updateRow) return;
             foreach (DataGridViewRow row in _grid.Rows)
                 if (string.Equals(Convert.ToString(row.Cells["KktSerial"].Value), kkt.KktSerial, StringComparison.Ordinal))
                     row.Cells["LmObservedState"].Value = state;
@@ -368,58 +399,166 @@ namespace EsmTspiot.WinForms.Shared
                 title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
+            ++_guidedRevision;
+            ApiResponse initResponse = null;
+            string summary = null;
             await RunOperationAsync(async delegate(CancellationToken cancellation)
             {
                 string baseUrl = ValidateAndReadBaseUrl();
-                LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, kkt.KktSerial, cancellation);
-                if (!SameRegisteredKkt(kkt, selected))
-                    throw new InvalidOperationException("Реквизиты кассы изменились. Обновите список ККТ.");
-                if (expected != null)
+                string result = await WithConnectedKktAsync(baseUrl, kkt, cancellation, async selected =>
                 {
-                    var proof = await ReadGuidedProofAsync(selected, cancellation);
-                    if (GuidedTarget(selected) != target || !ControllerMatches(proof, target) ||
-                        proof.ExpectedController != proof.EsmController)
-                        throw new InvalidOperationException("Маршрут изменился. Проверьте привязку.");
-                    var module = await CheckGuidedTargetAsync(selected, target, KktLmStore.CreateDefault(baseUrl)
-                        .ModuleId(selected, target), GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
-                    if (!module.IsUnconfigured) throw new InvalidOperationException("Повторная инициализация не требуется.");
-                }
-                ApiResponse response = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
-                LmGatewayReadbackObservation observation = null;
-                string result = await _readbackWorkflow.ReadInitializationResultAsync(
-                    baseUrl, selected, response, cancellation,
-                    delegate(LmGatewayReadbackObservation observed) { observation = observed; });
-                cancellation.ThrowIfCancellationRequested();
-                if (observation != null) { RecordLmState(selected, observation); RecordGuidedCheck(selected, observation); }
-                string report = title + " · ККТ " + selected.KktSerial + Environment.NewLine + result;
-                _selectionReport.Record(selected.KktSerial, title, result, report);
-                _statusLabel.Text = "ККТ " + selected.KktSerial + " · " + result;
+                    if (expected != null)
+                    {
+                        var proof = await ReadGuidedProofAsync(selected, cancellation);
+                        if (GuidedTarget(selected) != target || !ControllerMatches(proof, target) ||
+                            proof.ExpectedController != proof.EsmController)
+                            throw new InvalidOperationException("Маршрут изменился. Проверьте привязку.");
+                        var module = await CheckGuidedTargetAsync(selected, target, KktLmStore.CreateDefault(baseUrl)
+                            .ModuleId(selected, target), GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
+                        if (!module.IsUnconfigured) throw new InvalidOperationException("Повторная инициализация не требуется.");
+                    }
+                    initResponse = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
+                    LmGatewayReadbackObservation observation = null;
+                    string message = await _readbackWorkflow.ReadInitializationResultAsync(
+                        baseUrl, selected, initResponse, cancellation,
+                        delegate(LmGatewayReadbackObservation observed) { observation = observed; });
+                    cancellation.ThrowIfCancellationRequested();
+                    if (observation != null) { RecordLmState(selected, observation); RecordGuidedCheck(selected, observation); }
+                    return message;
+                });
+                string report = title + " · ККТ " + kkt.KktSerial + Environment.NewLine + result;
+                summary = InitializationSummary(initResponse);
+                _selectionReport.Record(kkt.KktSerial, title, summary, report);
+                _statusLabel.Text = "ККТ " + kkt.KktSerial + " · " + result;
                 Log(report + Environment.NewLine);
             }, title + " · ККТ " + kkt.KktSerial + "…");
+            GuidedCheck check;
+            if (!IsDisposed && _guidedChecks.TryGetValue(kkt.KktSerial, out check) && SameRegisteredKkt(kkt, check.Kkt))
+            {
+                bool accepted = initResponse != null && (initResponse.IsSuccess ||
+                    (initResponse.StatusCode == 409 && TspiotErrorDecoder.ContainsErrorCode(initResponse.ResponseBody, 2073)));
+                check.InitError = accepted ? null : summary ?? "Откройте подробности и проверьте соединение.";
+                check.InitNote = DateTime.Now.ToString("HH:mm:ss") + "   " +
+                    (accepted ? "Запрос принят ЕСМ" : "Запуск не подтверждён");
+                check.InitDetails = "\r\n\r\n" + check.InitNote + "\r\n" + _statusLabel.Text;
+                check.InitPending = accepted &&
+                    (check.Observation == null || !check.Observation.IdentityMatches ||
+                     string.Equals(check.Observation.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase));
+            }
         }
 
-        private Task CheckGismtForKktAsync(string serial)
+        private static string InitializationSummary(ApiResponse response)
         {
+            if (response == null || response.IsConnectionFailure) return "Нет ответа ЕСМ. Проверьте состояние ЛМ.";
+            if (response.IsSuccess) return "ЕСМ принял запрос инициализации.";
+            if (response.StatusCode == 409 && TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2073))
+                return "Инициализация уже идёт.";
+            if (TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2021))
+                return "Ошибка 2021. Проверьте связь с кассой.";
+            return "ЕСМ отклонил запрос (HTTP " + response.StatusCode + "). Откройте подробности.";
+        }
+
+        private Task CheckGismtForKktAsync(LmGatewayKkt selected)
+        {
+            ++_guidedRevision;
+            string serial = selected.KktSerial;
             return RunOperationAsync(async delegate(CancellationToken cancellation)
             {
                 string baseUrl = ValidateAndReadBaseUrl();
-                LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
-                string checksum = LmServiceInventoryReader.ComputeSha256(Application.ExecutablePath);
-                string result = await _apiClient.CheckGismtAsync(
-                    baseUrl, selected.Port, selected.SoftPort, checksum, cancellation);
+                string result;
+                try
+                {
+                    result = await WithConnectedKktAsync(baseUrl, selected, cancellation, fresh =>
+                    {
+                        _statusLabel.Text = "Проверяем марку через ККТ " + serial + "…";
+                        string checksum = LmServiceInventoryReader.ComputeSha256(Application.ExecutablePath);
+                        return _apiClient.CheckGismtAsync(baseUrl, fresh.Port, fresh.SoftPort, checksum, cancellation);
+                    });
+                }
+                catch (InvalidOperationException ex)
+                {
+                    result = "Проверка не выполнена. " + SensitiveDataMasker.Mask(ex.Message);
+                }
                 string report = "Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result;
+                GuidedCheck check;
+                if (_guidedChecks.TryGetValue(serial, out check) && SameRegisteredKkt(selected, check.Kkt))
+                {
+                    check.MarkFailed = !result.StartsWith("ЕСМ вернул онлайн-ответ ГИС МТ.", StringComparison.Ordinal);
+                    check.Mark = (!check.MarkFailed ? "Получен ответ ЧЗ" : result.Contains("(514)") ? "Нет ответа (514)"
+                        : result.Contains("(офлайн)") ? "Ответил только ЛМ" : "Связь не подтверждена") +
+                        "   ·   " + DateTime.Now.ToString("HH:mm:ss");
+                    check.MarkDetails = "\r\n\r\n" + check.Mark + "\r\n" + report;
+                }
                 _selectionReport.Record(serial, "Проверка связи с ЧЗ", result, report);
                 _statusLabel.Text = "Связь с ЧЗ · " + SensitiveDataMasker.Mask(result);
                 Log(report + Environment.NewLine);
             }, "Проверка связи с ЧЗ для ККТ " + serial + "...");
         }
 
-        private async Task<LmGatewayKkt> ReadDiagnosticKktAsync(string baseUrl, string serial,
+        private async Task<string> WithConnectedKktAsync(string baseUrl, LmGatewayKkt selected,
+            CancellationToken cancellation, Func<LmGatewayKkt, Task<string>> action)
+        {
+            LmGatewayKkt fresh = null;
+            if (new Uri(baseUrl).IsLoopback)
+            {
+                bool connected = _connectedKkts.ContainsKey(selected.KktSerial);
+                if (connected)
+                {
+                    var response = await _apiClient.GetDkktListAsync(baseUrl, cancellation);
+                    IList<DkktDeviceInfo> devices;
+                    if (response == null || !response.IsSuccess || !DkktListParser.TryParse(response, out devices))
+                        throw new InvalidOperationException("Не удалось проверить подключённые ККТ через ДККТ.");
+                    var matches = new List<DkktDeviceInfo>(devices).FindAll(d => d.KktSerial == selected.KktSerial);
+                    if (matches.Count > 1)
+                        throw new InvalidOperationException("ДККТ вернул несколько касс с одним заводским номером.");
+                    if (matches.Count == 1) ValidateConnectedKkt(selected, matches[0]);
+                    else connected = false;
+                }
+                if (!connected)
+                {
+                    ReleaseKktConnections();
+                    _statusLabel.Text = "Подключаем ККТ " + selected.KktSerial + " через драйвер АТОЛ…";
+                    var coordinator = new SequentialKktRegistrationCoordinator(_apiClient, KktConnections);
+                    var scan = await coordinator.DiscoverAsync(baseUrl, progress =>
+                    {
+                        if (!progress.CountsAttempts)
+                            Log("ККТ " + progress.KktSerial + " · " + progress.Stage + " · " + progress.Message + Environment.NewLine);
+                    }, cancellation, async device =>
+                    {
+                        ValidateConnectedKkt(selected, device);
+                        fresh = await ConfirmConnectedKktAsync(baseUrl, selected, cancellation);
+                    }, selected.KktSerial, KeepKktConnected);
+                    if (!scan.IsValid) throw new InvalidOperationException(scan.ErrorMessage);
+                }
+            }
+
+            if (fresh == null) fresh = await ConfirmConnectedKktAsync(baseUrl, selected, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            return await action(fresh);
+        }
+
+        private async Task<LmGatewayKkt> ConfirmConnectedKktAsync(string baseUrl, LmGatewayKkt selected,
             CancellationToken cancellation)
+        {
+            var fresh = await ReadDiagnosticKktAsync(baseUrl, selected.KktSerial, cancellation, recoverDriver: false);
+            if (!SameRegisteredKkt(selected, fresh))
+                throw new InvalidOperationException("Данные ККТ изменились. Обновите список касс.");
+            return fresh;
+        }
+
+        private static void ValidateConnectedKkt(LmGatewayKkt selected, DkktDeviceInfo device)
+        {
+            if (string.IsNullOrWhiteSpace(device.FnSerial) || string.IsNullOrWhiteSpace(device.KktInn) ||
+                device.FnSerial != selected.FnSerial || device.KktInn != selected.KktInn)
+                throw new InvalidOperationException("ФН или ИНН не совпадает с выбранной ККТ.");
+        }
+
+        private async Task<LmGatewayKkt> ReadDiagnosticKktAsync(string baseUrl, string serial,
+            CancellationToken cancellation, bool recoverDriver = true)
         {
             LmGatewayDiscovery discovery = await DiscoverKktsAsync(baseUrl, null, cancellation, serial);
             if (!discovery.IsSuccessful) throw new InvalidOperationException(discovery.ErrorMessage);
-            await ReadUnavailableCardsAsync(baseUrl, discovery, cancellation);
+            if (recoverDriver) await ReadUnavailableCardsAsync(baseUrl, discovery, cancellation);
             foreach (LmGatewayKkt kkt in discovery.Items)
                 if (kkt.KktSerial == serial && kkt.RegistrationConfirmed) return kkt;
             throw new InvalidOperationException("Регистрация выбранной ККТ не подтверждена. Обновите список.");

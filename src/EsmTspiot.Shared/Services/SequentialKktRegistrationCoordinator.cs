@@ -63,7 +63,9 @@ namespace EsmTspiot.Shared.Services
             string baseUrl,
             Action<BulkRegistrationProgress> progress,
             CancellationToken cancellationToken,
-            Func<DkktDeviceInfo, Task> whileConnected = null)
+            Func<DkktDeviceInfo, Task> whileConnected = null,
+            string targetSerial = null,
+            Action<IKktConnectionLease> retain = null)
         {
             SequentialKktDiscovery discovery = new SequentialKktDiscovery();
             IList<DkktDeviceInfo> lastBlocking = new List<DkktDeviceInfo>();
@@ -96,7 +98,7 @@ namespace EsmTspiot.Shared.Services
                 CopyDevices(lastBlocking, discovery.BlockingDevices);
                 discovery.ErrorMessage =
                     "ККТ удерживаются другой программой. Закройте кассовое ПО " +
-                    "или «Тест драйвера ККТ» на время регистрации и повторите проверку.";
+                    "или «Тест драйвера ККТ» и повторите проверку.";
                 return discovery;
             }
 
@@ -108,6 +110,7 @@ namespace EsmTspiot.Shared.Services
                 return discovery;
             }
 
+            string openError = null;
             HashSet<string> portNames =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             HashSet<string> serials = new HashSet<string>(StringComparer.Ordinal);
@@ -137,6 +140,7 @@ namespace EsmTspiot.Shared.Services
                         lease.Identity,
                         "VCOM открыт");
 
+                    if (targetSerial != null && !Same(targetSerial, lease.Identity.KktSerial)) continue;
                     DkktDeviceInfo device = await WaitForExactTargetAsync(
                         baseUrl,
                         lease.Identity.KktSerial,
@@ -164,6 +168,16 @@ namespace EsmTspiot.Shared.Services
                         Identity = CopyIdentity(lease.Identity),
                         Device = CopyDevice(device)
                     });
+                    if (targetSerial != null)
+                    {
+                        if (retain != null)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            retain(lease);
+                            lease = null;
+                        }
+                        break;
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -171,6 +185,11 @@ namespace EsmTspiot.Shared.Services
                 }
                 catch (Exception ex)
                 {
+                    if (targetSerial != null && lease == null && ex is InvalidOperationException)
+                    {
+                        openError = ex.Message;
+                        continue;
+                    }
                     discovery.ErrorMessage =
                         "Не удалось проверить " + portName + ": " + ex.Message;
                     return discovery;
@@ -191,6 +210,8 @@ namespace EsmTspiot.Shared.Services
                 }
             }
 
+            if (targetSerial != null && discovery.Targets.Count == 0)
+                discovery.ErrorMessage = "ККТ " + targetSerial + " не найдена на доступных VCOM. " + openError;
             return discovery;
         }
 
@@ -252,7 +273,8 @@ namespace EsmTspiot.Shared.Services
             SequentialKktDiscovery discovery,
             Action<BulkRegistrationProgress> progress,
             CancellationToken cancellationToken,
-            Func<Task> whileConnected = null)
+            Func<Task> whileConnected = null,
+            Action<IKktConnectionLease> retain = null)
         {
             if (discovery == null)
             {
@@ -301,6 +323,12 @@ namespace EsmTspiot.Shared.Services
                     if (ContainsExactlyTargets(snapshot.Devices, discovery.Targets))
                     {
                         if (whileConnected != null) await whileConnected();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (retain != null)
+                        {
+                            foreach (var lease in leases) retain(lease);
+                            leases.Clear();
+                        }
                         return true;
                     }
                     if (attempt < _targetPollAttempts)

@@ -236,39 +236,33 @@ namespace EsmTspiot.Shared.Services
                     progress(index + 1, items.Count, Trim(kkt == null ? null : kkt.KktSerial));
                 }
 
-                using (CancellationTokenSource timeout =
-                    CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-                {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(4));
-                    try
-                    {
-                        LmGatewayTarget expectedTarget = expectedTargetProvider == null
-                            ? null
-                            : expectedTargetProvider(kkt);
-                        result.Add(await ReadAsync(
-                            baseUrl,
-                            kkt,
-                            expectedTarget == null ? null : expectedTarget.Address,
-                            expectedTarget == null
-                                ? null
-                                : expectedTarget.Port.ToString(CultureInfo.InvariantCulture),
-                            timeout.Token).ConfigureAwait(false));
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-
-                        LmGatewayReadbackObservation unavailable = CreateObservation(kkt);
-                        unavailable.Details = "Проверка /api/v2/info превысила 4 секунды.";
-                        result.Add(unavailable);
-                    }
-                }
+                var expected = expectedTargetProvider == null ? null : expectedTargetProvider(kkt);
+                result.Add(await ReadStatusAsync(baseUrl, kkt, expected, cancellationToken).ConfigureAwait(false));
             }
 
             return result;
+        }
+
+        public async Task<LmGatewayReadbackObservation> ReadStatusAsync(string baseUrl, LmGatewayKkt kkt,
+            LmGatewayTarget expected, CancellationToken cancellationToken)
+        {
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                try
+                {
+                    return await ReadAsync(baseUrl, kkt, expected == null ? null : expected.Address,
+                        expected == null ? null : expected.Port.ToString(CultureInfo.InvariantCulture),
+                        timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var unavailable = CreateObservation(kkt);
+                    unavailable.Details = "Проверка /api/v2/info превысила 4 секунды.";
+                    return unavailable;
+                }
+            }
         }
 
         private static LmGatewayReadbackObservation CreateObservation(LmGatewayKkt kkt)

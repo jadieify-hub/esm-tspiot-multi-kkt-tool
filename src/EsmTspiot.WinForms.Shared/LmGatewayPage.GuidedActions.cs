@@ -171,9 +171,17 @@ namespace EsmTspiot.WinForms.Shared
             if (kkt == null || !_guidedFresh() || _running || _hostBusy || FmuApiMode ||
                 !_guidedChecks.TryGetValue(kkt.KktSerial, out check) || !SameRegisteredKkt(kkt, check.Kkt)) return;
             await InitializeSelectedLmAsync(kkt, check.Target);
-            if (IsDisposed || !SameRegisteredKkt(kkt, _guidedSelected())) return;
-            _guidedReports[6].Text = _statusLabel.Text + "\r\n\r\n" + _guidedReports[6].Text;
-            _guidedInit.Enabled = false;
+            ShowGuidedOperation(kkt);
+        }
+
+        private void ShowGuidedOperation(LmGatewayKkt kkt)
+        {
+            GuidedCheck check;
+            if (IsDisposed || !SameRegisteredKkt(kkt, _guidedSelected()) ||
+                !_guidedChecks.TryGetValue(kkt.KktSerial, out check) || !SameRegisteredKkt(check.Kkt, kkt) ||
+                check.Proof == null || check.Observation == null || !_guidedFresh()) return;
+            PresentGuidedCheck(6, check);
+            if (KktSelectionChanged != null) KktSelectionChanged();
         }
     }
 }

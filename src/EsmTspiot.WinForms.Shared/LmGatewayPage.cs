@@ -107,6 +107,11 @@ namespace EsmTspiot.WinForms.Shared
             cancellation.ThrowIfCancellationRequested();
             if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
 
+            if (_grid.Visible && discovery != null && discovery.IsSuccessful)
+            {
+                await RefreshLmStatesAsync(url, discovery, cancellation, true);
+                if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
+            }
             bool serviceWindowOpen = _serviceOperationsWindow.Visible;
             bool readLocal = Visible || serviceWindowOpen;
             var local = readLocal ? await ReadLiveServicesAsync(serviceWindowOpen, discovery == null || !discovery.IsSuccessful
@@ -161,6 +166,16 @@ namespace EsmTspiot.WinForms.Shared
             if (EsmReachabilityChanged != null) EsmReachabilityChanged(discovery != null && discovery.EsmReachable);
             if (fresh) NotifyInventoryLoaded(discovery);
             else if (EsmInventoryUnavailable != null) EsmInventoryUnavailable();
+
+            if (!fresh || FmuApiMode || SuppressGuidedDiscovery || LiveReadInterrupted()) return;
+            for (int step = 4; step <= 6; step++)
+            {
+                if (_guidedReports[step] == null || !_guidedReports[step].Visible || !_guidedActions[step].Enabled) continue;
+                var selected = _guidedSelected();
+                if (selected != null && _guidedFresh())
+                    await ReadGuidedStepAsync(step, selected, true, false, false, true, cancellation);
+                break;
+            }
         }
 
         private readonly Dictionary<string, KktDisplayInfo> _lastConfirmed =
@@ -225,7 +240,7 @@ namespace EsmTspiot.WinForms.Shared
                 "Загружено ККТ: " + count + ". " +
                 (dkkt == 0 ? "" : "Нет связи с ДККТ (2003): " + dkkt + ". ") +
                 (other == 0 ? "" : "Регистрация не подтверждена: " + other + ". ") +
-                (FmuApiMode ? FmuControllerNotApplicable : "Готовность ЛМ по ЕСМ проверяется отдельно.");
+                (FmuApiMode ? FmuControllerNotApplicable : "");
             if (_statusLabel.Text != _inventorySummary) _statusLabel.Text = _inventorySummary;
         }
 
@@ -322,10 +337,24 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         internal IKktConnectionProvider KktConnections { get; set; }
+        private readonly Dictionary<string, IKktConnectionLease> _connectedKkts =
+            new Dictionary<string, IKktConnectionLease>(StringComparer.Ordinal);
+
+        internal void KeepKktConnected(IKktConnectionLease lease)
+        {
+            if (IsDisposed || Disposing) throw new OperationCanceledException();
+            _connectedKkts.Add(lease.Identity.KktSerial, lease);
+        }
+
+        internal void ReleaseKktConnections()
+        {
+            foreach (var lease in _connectedKkts.Values) lease.Dispose();
+            _connectedKkts.Clear();
+        }
 
         public Task RefreshAsync()
         {
-            return RunOperationAsync(cancellation => RefreshInventoryAsync(cancellation, true), "Получение зарегистрированных ККТ из ЕСМ...");
+            return RunOperationAsync(cancellation => RefreshInventoryAsync(cancellation, true, true), "Получение зарегистрированных ККТ из ЕСМ...");
         }
 
         internal Task RefreshFromHostAsync(bool checkDriver = false)
@@ -344,6 +373,7 @@ namespace EsmTspiot.WinForms.Shared
                     _cancellation.Dispose();
                     _cancellation = null;
                 }
+                ReleaseKktConnections();
                 ClearLocalModuleInstallerSelection();
                 if (_serviceOperationsWindow != null) _serviceOperationsWindow.Dispose();
             }
@@ -446,7 +476,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task ReadUnavailableCardsAsync(string url, LmGatewayDiscovery discovery, CancellationToken cancellation)
         {
-            if (KktConnections == null || !new Uri(url).IsLoopback) return;
+            if (_connectedKkts.Count != 0 || KktConnections == null || !new Uri(url).IsLoopback) return;
             var missing = new Dictionary<string, LmGatewayDiscoveryIssue>(StringComparer.Ordinal);
             foreach (var issue in discovery.Issues)
                 if (issue.DkktUnavailable) missing[issue.InstanceId] = issue;
@@ -475,7 +505,8 @@ namespace EsmTspiot.WinForms.Shared
             return RefreshInventoryAsync(cancellationToken, false);
         }
 
-        private async Task RefreshInventoryAsync(CancellationToken cancellationToken, bool checkDriver)
+        private async Task RefreshInventoryAsync(CancellationToken cancellationToken, bool checkDriver,
+            bool readLmStates = false)
         {
             string baseUrl = ValidateAndReadBaseUrl();
             LmGatewayDiscovery discovery = await DiscoverKktsAsync(
@@ -495,15 +526,24 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             if (checkDriver)
+            {
+                // User refresh after USB loss must be able to rebuild the VCOM map.
+                if (readLmStates)
+                    foreach (var issue in discovery.Issues)
+                        if (issue.DkktUnavailable && _connectedKkts.ContainsKey(issue.InstanceId))
+                        {
+                            ReleaseKktConnections();
+                            break;
+                        }
                 await ReadUnavailableCardsAsync(baseUrl, discovery, cancellationToken);
+            }
+            if (readLmStates) await RefreshLmStatesAsync(baseUrl, discovery, cancellationToken, false);
             cancellationToken.ThrowIfCancellationRequested();
             if (IsDisposed || Disposing) return;
             AcceptInventory(discovery);
             RefreshServiceInventory();
             await ProbeManagedServicesAsync(cancellationToken);
             MergeServiceDrafts();
-            // Обновление инвентаря не является проверкой готовности ЛМ.
-            // /api/v2/info вызывается отдельной кнопкой диагностики.
             FillRows(null);
             _hasLoaded = true;
             _lastInventoryRead = DateTime.Now;
