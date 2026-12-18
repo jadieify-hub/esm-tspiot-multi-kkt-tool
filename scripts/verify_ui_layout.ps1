@@ -630,10 +630,10 @@ try {
     $page.GetType().GetMethod("FillRows", $flags).Invoke(
         $page, [object[]]@($sessionSerial)) | Out-Null
 
-    $expectedUncreatedKitHint = Get-Utf8Text(
-        "0JrQvtC80L/Qu9C10LrRgiDRjdGC0L7QuSDQmtCa0KIg0LXRidGRINC90LUg0YHQvtC30LTQsNC9Lg==")
-    if ($selectionActionHint.Text -ne $expectedUncreatedKitHint) {
-        throw "A selected registered KKT without a kit must explain the next action."
+    $expectedUnconfirmedBindingHint = Get-Utf8Text(
+        "0J/RgNC40LLRj9C30LrQsCDQm9CcINC6INGN0YLQvtC5INC60LDRgdGB0LUg0L3QtSDQv9C+0LTRgtCy0LXRgNC20LTQtdC90LAu")
+    if ($selectionActionHint.Text -ne $expectedUnconfirmedBindingHint) {
+        throw "A registered KKT without verified LM binding must show the unconfirmed binding hint."
     }
 
     $serviceInventory = $page.GetType().GetField(
