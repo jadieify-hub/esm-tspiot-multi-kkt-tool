@@ -58,6 +58,9 @@ namespace EsmTspiot.WinForms.Shared
                 throw new InvalidDataException("ЛМ недоступен. Проверьте адрес, службу и реквизиты на шаге 3.");
             if (!string.IsNullOrEmpty(expectedId) && entry.ApiInstanceId != expectedId)
                 throw new InvalidDataException("Не подтверждён прежний экземпляр ЛМ. Выберите модуль заново на шаге 3.");
+            if (!string.IsNullOrEmpty(entry.Inn) && entry.Inn != kkt.KktInn)
+                throw new InvalidDataException("Конфликт ИНН. ЛМ сообщает " + entry.Inn + ", у кассы " + kkt.KktInn +
+                    ". Инициализация остановлена.");
             if (!entry.CanUseFor(kkt.KktInn) && !entry.IsUnconfigured &&
                 !(entry.ApiState == "initialization" && (entry.Inn == kkt.KktInn ||
                     string.IsNullOrEmpty(entry.Inn) && entry.InventoryInn == kkt.KktInn)))
@@ -69,12 +72,76 @@ namespace EsmTspiot.WinForms.Shared
         private async Task<LmCatalogEntry> CheckGuidedTargetAsync(LmGatewayKkt kkt, string endpoint,
             string expectedId, LmGatewayCredentials credentials, CancellationToken cancellation)
         {
+            var entry = await ReadDirectModuleAsync(kkt, endpoint, credentials, cancellation);
+            RequireGuidedTarget(kkt, entry, expectedId);
+            return entry;
+        }
+
+        private static async Task<LmCatalogEntry> ReadDirectModuleAsync(LmGatewayKkt kkt, string endpoint,
+            LmGatewayCredentials credentials, CancellationToken cancellation)
+        {
             var link = new LmCatalogReference { Endpoint = endpoint, KktSerial = kkt.KktSerial, Inn = kkt.KktInn };
             var result = await new LmCatalogDiscovery().DiscoverAsync(new[] { link },
                 address => address == endpoint ? credentials : null, cancellation, onlyEndpoint: endpoint);
-            var entry = result.Entries.FirstOrDefault(e => e.Endpoint == endpoint);
-            RequireGuidedTarget(kkt, entry, expectedId);
-            return entry;
+            return result.Entries.FirstOrDefault(e => e.Endpoint == endpoint);
+        }
+
+        // /api/v2/info can report the base LM (5995) for every KKT. Never use its
+        // address or state in place of the bound controller and the module's own API.
+        internal static LmGatewayReadbackObservation BoundModuleState(LmGatewayKkt kkt, string target,
+            GuidedControllerProof proof, LmGatewayReadbackObservation esm, LmCatalogEntry module, string expectedId)
+        {
+            if (!esm.IsAvailable || !esm.IdentityMatches)
+                throw new InvalidDataException("ЕСМ не подтвердил ККТ " + kkt.KktSerial + " и её ИНН. " + esm.Details);
+            if (!ControllerMatches(proof, target) || proof.ExpectedController != proof.EsmController)
+                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · не подтверждена привязка контроллера к ЛМ " + target + ".");
+            if (module == null || module.Endpoint != target)
+                throw new InvalidDataException("Нет ответа от ЛМ " + target + ".");
+            RequireGuidedTarget(kkt, module, expectedId);
+            string host;
+            int port;
+            if (!LocalModuleTargetAddress.TryParseEndpoint(target, out host, out port))
+                throw new InvalidDataException("Некорректный адрес ЛМ.");
+            return new LmGatewayReadbackObservation
+            {
+                KktSerial = kkt.KktSerial, KktInn = kkt.KktInn, InstanceId = kkt.InstanceId,
+                IsAvailable = true, IdentityMatches = true, HasLmConfiguration = true, EndpointMatches = true,
+                LmAddress = LocalModuleTargetAddress.Describe(host), LmPort = port.ToString(),
+                LmStatus = module.ApiState, LmVersion = module.Version, InfoResponseBody = esm.InfoResponseBody,
+                Details = "Контроллер " + proof.ExpectedController + " → ЛМ " + target + " · " +
+                    LmCatalogControl.State(module) + ".\r\nОтвет ЕСМ /api/v2/info: " + esm.Details
+            };
+        }
+
+        private async Task<LmGatewayReadbackObservation> ReadBoundModuleAsync(string url, LmGatewayKkt kkt,
+            string target, CancellationToken cancellation, GuidedControllerProof proof = null,
+            LmGatewayReadbackObservation esm = null)
+        {
+            esm = esm ?? await _readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation);
+            if (!esm.IsAvailable) return esm;
+            proof = proof ?? await ReadGuidedProofAsync(kkt, cancellation, checkDriver: false, identity: esm);
+            if (string.IsNullOrEmpty(target)) target = LmCatalog.Normalize(proof.ControllerTarget);
+            if (!string.IsNullOrEmpty(proof.ControllerTarget) && LmCatalog.Normalize(proof.ControllerTarget) != target)
+                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · контроллер направлен на " +
+                    proof.ControllerTarget + ", ожидается " + target + ".");
+            if (!ControllerMatches(proof, target) || proof.ExpectedController != proof.EsmController)
+                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · привязка не подтверждена. Контроллер " +
+                    (proof.ExpectedController ?? "не найден") + ", в ЕСМ " + (proof.EsmController ?? "нет данных") +
+                    ". " + proof.Note);
+            if (!esm.IdentityMatches)
+                throw new InvalidDataException("ЕСМ вернул данные другой кассы или ИНН вместо ККТ " + kkt.KktSerial + ".");
+            var module = await ReadDirectModuleAsync(kkt, target, GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
+            if (module == null || !module.IsAvailable)
+                return new LmGatewayReadbackObservation { Details = "ЛМ " + target + " недоступен. " +
+                    (module == null ? "" : module.CheckIssue) };
+            try
+            {
+                return BoundModuleState(kkt, target, proof, esm, module, KktLmStore.CreateDefault(url).ModuleId(kkt, target));
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · ЛМ " + target + ". " + ex.Message, ex);
+            }
         }
 
         internal string AutomaticIssueSerial { get; private set; }
@@ -83,6 +150,31 @@ namespace EsmTspiot.WinForms.Shared
         {
             return ControllerMatches(proof, target) && proof.EsmController == proof.ExpectedController &&
                 MatchesReadyLm(observation, target);
+        }
+
+        internal static string SelectLocalModuleForAuto(IEnumerable<LmCatalogEntry> entries, string inn,
+            IList<LmCatalogReference> reservations)
+        {
+            var local = entries.Where(e => !string.IsNullOrEmpty(e.ServiceName) &&
+                (string.IsNullOrEmpty(e.InventoryInn) || e.InventoryInn == inn) &&
+                (string.IsNullOrEmpty(e.Inn) || e.Inn == inn) &&
+                !reservations.Any(r => r.Endpoint == e.Endpoint && r.Inn != inn)).ToList();
+            var module = local.Where(e => !e.ServiceName.Contains(",") &&
+                (e.IsUnconfigured || (e.IsAvailable && e.ApiState == "initialization" &&
+                    (e.Inn == inn || string.IsNullOrEmpty(e.Inn) && e.InventoryInn == inn))))
+                .OrderByDescending(e => e.InventoryInn == inn || e.Inn == inn ||
+                    reservations.Any(r => r.Endpoint == e.Endpoint && r.Inn == inn))
+                .ThenBy(e => e.Endpoint, StringComparer.Ordinal).FirstOrDefault();
+            if (module != null)
+            {
+                reservations.Add(new LmCatalogReference { Endpoint = module.Endpoint, Inn = inn });
+                return module.Endpoint;
+            }
+            var unknown = local.FirstOrDefault(e => !e.IsAvailable || string.IsNullOrEmpty(e.Inn) || e.ApiState != "ready");
+            if (unknown != null)
+                throw new InvalidOperationException("ЛМ " + unknown.Endpoint + " · " +
+                    (unknown.CheckIssue ?? "не удалось подтвердить состояние модуля") + ". Повторите проверку.");
+            return "";
         }
 
         private async Task<HashSet<string>> CheckAutomaticTargetsAsync(
@@ -121,6 +213,22 @@ namespace EsmTspiot.WinForms.Shared
                     LocalModuleTargetAddress.TryParseEndpoint(module.Endpoint, out host, out port))
                     externalPorts.Add(port);
             }
+            // Reserve existing routes before assigning a free module to the first KKT.
+            var reservations = new List<LmCatalogReference>(links);
+            var proofs = new Dictionary<string, GuidedControllerProof>();
+            if (automatic)
+            {
+                reservations.AddRange(CatalogLinks());
+                foreach (var kkt in kkts)
+                {
+                    AutomaticIssueSerial = kkt.KktSerial;
+                    var route = FmuApiMode ? new GuidedControllerProof() : await ReadGuidedProofAsync(kkt, cancellation);
+                    proofs.Add(kkt.KktSerial, route);
+                    string address = LmCatalog.Normalize(route.ControllerTarget);
+                    if (address.Length > 0)
+                        reservations.Add(new LmCatalogReference { Endpoint = address, Inn = kkt.KktInn });
+                }
+            }
             var store = KktLmStore.CreateDefault(_baseUrlProvider());
             foreach (var kkt in kkts)
             {
@@ -131,7 +239,7 @@ namespace EsmTspiot.WinForms.Shared
                 targets.TryGetValue(key, out endpoint);
                 endpoint = LmCatalog.Normalize(endpoint);
                 string prefix = "ККТ " + kkt.KktSerial + " · ";
-                var proof = FmuApiMode ? new GuidedControllerProof() : await ReadGuidedProofAsync(kkt, cancellation);
+                var proof = automatic ? proofs[kkt.KktSerial] : FmuApiMode ? new GuidedControllerProof() : await ReadGuidedProofAsync(kkt, cancellation);
                 string actual = LmCatalog.Normalize(proof.ControllerTarget);
                 bool create = newModules != null && newModules.Contains(key);
                 if (create)
@@ -156,6 +264,13 @@ namespace EsmTspiot.WinForms.Shared
                     if (actual.Length == 0 && matches.Count > 1)
                         throw new InvalidOperationException(prefix + "найдено несколько ЛМ. Выберите один на шаге 3.");
                     string proposal = actual.Length > 0 ? actual : matches.Count == 1 ? matches[0].Endpoint : "";
+                    if (proposal.Length == 0 && automatic)
+                    {
+                        try { proposal = SelectLocalModuleForAuto(catalog.Entries, kkt.KktInn, reservations); }
+                        catch (InvalidOperationException ex) { throw new InvalidOperationException(prefix + ex.Message, ex); }
+                        if (proposal.Length == 0) continue;
+                        Log(prefix + "выбран установленный ЛМ " + proposal + Environment.NewLine);
+                    }
                     if (proposal.Length == 0)
                     {
                         if (catalog.Entries.Any(e => !string.IsNullOrEmpty(e.ServiceName) &&
@@ -181,6 +296,8 @@ namespace EsmTspiot.WinForms.Shared
                     else RequireGuidedTarget(kkt, entry, store.ModuleId(kkt, endpoint));
                 }
                 catch (InvalidDataException ex) { throw new InvalidOperationException(prefix + endpoint + ". " + ex.Message); }
+                if (automatic && entry.IsUnconfigured && reservations.Any(r => r.Endpoint == endpoint && r.Inn != kkt.KktInn))
+                    throw new InvalidOperationException(prefix + "ЛМ " + endpoint + " уже выбран для другого ИНН.");
                 if (!string.IsNullOrEmpty(entry.ApiInstanceId)) moduleIds[endpoint] = entry.ApiInstanceId;
                 if (!FmuApiMode && (actual.Length == 0 && (_appliedLmTargets.ContainsKey(kkt.KktSerial) ||
                     proof.ExpectedController != null) || actual.Length > 0 && proof.EsmController == null))
@@ -192,7 +309,9 @@ namespace EsmTspiot.WinForms.Shared
                 if (ControllerMatches(proof, endpoint) && proof.EsmController == proof.ExpectedController &&
                     entry.CanUseFor(kkt.KktInn))
                 {
-                    var observation = await _readbackWorkflow.ReadAsync(_baseUrlProvider(), kkt, null, null, cancellation);
+                    string url = _baseUrlProvider();
+                    var esm = await _readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation);
+                    var observation = BoundModuleState(kkt, endpoint, proof, esm, entry, store.ModuleId(kkt, endpoint));
                     _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, Target = endpoint, Proof = proof };
                     RecordGuidedCheck(kkt, observation);
                     if (VerifiedRoute(proof, observation, endpoint)) verified.Add(kkt.KktSerial);

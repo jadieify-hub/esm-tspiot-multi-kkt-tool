@@ -521,6 +521,8 @@ namespace EsmTspiot.WinForms.Shared
                     if (draft != null && !string.IsNullOrEmpty(draft.KktSerial) &&
                         !_serviceDrafts.ContainsKey(draft.KktSerial))
                     {
+                        // Port preferences for the controller do not establish a current LM route.
+                        draft.TargetAddress = draft.TargetPort = null;
                         _serviceDrafts.Add(draft.KktSerial, draft);
                     }
                 }
@@ -1113,7 +1115,7 @@ namespace EsmTspiot.WinForms.Shared
                 var context = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayGridRow;
                 _selectionActionHintLabel.Text = context != null && context.ExistingLmSelected
                     ? "Проверьте состояние выбранного ЛМ кнопкой диагностики."
-                    : "Комплект этой ККТ ещё не создан.";
+                    : "Привязка ЛМ к этой кассе не подтверждена.";
             }
             else if (!managed)
             {
@@ -1467,7 +1469,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 return managedLm.State;
             }
-            return "Не создан";
+            return "Нет данных по ИНН";
         }
 
         private LocalModuleMsiInventoryItem FindMsiInventoryByInn(string inn)
@@ -1490,7 +1492,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private static string GetMsiRoleText(LocalModuleMsiInventoryItem item)
         {
-            if (item == null) return "Не создан";
+            if (item == null) return "—";
             return item.CloneOrdinal == 0
                 ? "Базовый"
                 : "Клон " + item.CloneOrdinal.ToString(

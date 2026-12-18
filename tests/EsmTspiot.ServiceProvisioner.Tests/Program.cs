@@ -4301,7 +4301,15 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             LocalModuleMsiProvisioningItemRequest clone = MsiRequest(
                 "1234567890", 1, 6995, 7984, null);
             platform.Events.Clear();
-            provisioner.Ensure(clone, context);
+            clone.RemoteAddress = LocalModuleTargetAddress.Local;
+            AssertEqual(LmServiceProvisioningStatus.Succeeded, provisioner.Ensure(clone, context).Status,
+                "A loopback clone must start without an inbound firewall rule.");
+            clone.ExpectedManifestSha256 = repository.Read(clone.Inn).ManifestSha256;
+            clone.RemoteAddress = "LocalSubnet";
+            AssertEqual(LmServiceProvisioningStatus.Succeeded, provisioner.Ensure(clone, context).Status,
+                "Rechecking an installed local clone must keep its original network scope.");
+            AssertFalse(platform.Events.Contains("firewall:1234567890"),
+                "A local-only module must not create inbound rules, including on retry.");
             AssertFalse(platform.Events.Contains("startmode:1234567890"),
                 "A clone installed with AUTOSERVICE must not need a start-mode change.");
             AssertFalse(repository.Read(clone.Inn).StartModeAdjusted,

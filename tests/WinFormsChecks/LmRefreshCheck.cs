@@ -181,8 +181,8 @@ public static class LmRefreshCheck
                 api.DetailFailures = 0;
                 WaitForRefresh(page.RefreshAsync());
                 drafts = store.LoadFor(new[] { saved });
-                if (drafts.Count != 1 || drafts[0].TargetAddress != "10.0.0.10")
-                    throw new Exception("Recovery must restore the saved draft for the returning instance.");
+                if (drafts.Count != 1 || drafts[0].TargetAddress == "10.0.0.10")
+                    throw new Exception("A new session must not restore a previous LM address as the current route.");
                 api.DetailFailures = 1;
                 WaitForRefresh(page.RefreshAsync());
                 var memory = (IDictionary<string, LmGatewayDraft>)typeof(LmGatewayPage)

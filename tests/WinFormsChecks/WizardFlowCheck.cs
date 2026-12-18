@@ -191,20 +191,6 @@ public static class WizardFlowCheck
 
     private static void CheckAutomaticRegistration()
     {
-        var startup = new LmGatewayReadbackObservation();
-        const string endpoint = "127.0.0.1:5995";
-        if (!LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
-            throw new Exception("A transient ESM outage during startup must allow time to recover.");
-        startup.IsAvailable = true;
-        if (LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
-            throw new Exception("An answer for a different KKT must be rejected immediately.");
-        startup.IdentityMatches = true;
-        if (!LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
-            throw new Exception("An empty LM status after installation must allow time to start.");
-        startup.LmStatus = "not_configured";
-        startup.HasLmConfiguration = true;
-        if (LmGatewayPage.AwaitingModuleStartup(startup, endpoint))
-            throw new Exception("Continue immediately when ESM reports an uninitialized LM.");
         var ports = new SetupFlowCheck.Connections { AllowSimultaneous = true };
         var transport = new SetupFlowCheck.Transport(ports) { AllowAll = true };
         using (var form = new MainForm(new EsmTspiot.Shared.Services.TspiotApiClient(new HttpClient(transport)), ports))

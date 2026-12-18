@@ -159,7 +159,10 @@ namespace EsmTspiot.ServiceProvisioner
                 if (createdThisOperation || installProduct)
                     observed = RequireUnconflicted(request, manifest, context);
 
-                if (observed.IsExactReady)
+                // Local controllers use loopback. Preserve rules owned by previous installations.
+                bool requireFirewall = RequiresFirewall(manifest) ||
+                    (createdThisOperation && request.RemoteAddress != LocalModuleTargetAddress.Local);
+                if (observed.IsExactReady(requireFirewall))
                 {
                     CompleteJournal(request, manifest, context);
                     return Result(request,
@@ -168,7 +171,7 @@ namespace EsmTspiot.ServiceProvisioner
                         manifest.ManifestSha256);
                 }
                 RequireInstalledShape(observed);
-                if (!observed.FirewallPresent)
+                if (requireFirewall && !observed.FirewallPresent)
                 {
                     context.WriteStage(request, ownershipNonce,
                         LocalModuleMsiLifecycleStage.FirewallEnsuring,
@@ -431,6 +434,11 @@ namespace EsmTspiot.ServiceProvisioner
                     mismatch + ".");
         }
 
+        private static bool RequiresFirewall(LocalModuleMsiManifest manifest)
+        {
+            return LocalModuleServerKey.IsServerKey(manifest.Inn) || !string.IsNullOrEmpty(manifest.FirewallRuleName);
+        }
+
         private static void RequireReady(
             LocalModuleMsiProvisioningItemRequest request,
             LocalModuleMsiManifest manifest,
@@ -438,7 +446,7 @@ namespace EsmTspiot.ServiceProvisioner
         {
             LocalModuleMsiObservedState ready =
                 RequireUnconflicted(request, manifest, context);
-            if (!ready.IsExactReady)
+            if (!ready.IsExactReady(RequiresFirewall(manifest)))
                 throw new InvalidOperationException(
                     "Локальный модуль не подтвердил службы и listeners.");
         }

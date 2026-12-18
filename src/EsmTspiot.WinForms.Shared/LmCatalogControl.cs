@@ -96,7 +96,7 @@ namespace EsmTspiot.WinForms.Shared
             _grid.DefaultCellStyle.SelectionForeColor = Color.White;
             _grid.AccessibleName = "Известные локальные модули";
             AddColumn("Модуль", 168);
-            AddColumn("ИНН", 95);
+            AddColumn("ИНН по ЛМ", 105);
             AddColumn("Состояние", 150);
             if (selectionMode) ConfigureSelectionGrid();
             else
@@ -168,7 +168,7 @@ namespace EsmTspiot.WinForms.Shared
                 bool verified = _applied.Length > 0;
                 if (!verified) _applied = LmCatalog.Normalize(applied);
                 _connectionText = _applied.Length == 0 ? "Подключение ЛМ не подтверждено" :
-                    (verified ? "Сейчас по ЕСМ: " : "По данным контроллера: ") + _applied;
+                    (verified ? "ЕСМ подтвердил ЛМ " + _applied : "Контроллер настроен на " + _applied + " · ЕСМ не подтвердил адрес");
                 _planned = planned;
                 if (_unavailable != null)
                 {
@@ -301,7 +301,7 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     string caption = Value(item.Endpoint);
                     if (_selectionMode && _applied.Length > 0 && item.Endpoint == _applied)
-                        caption += " · сейчас";
+                        caption += " · у кассы";
                     else if (item.Endpoint == _currentEndpoint && _currentEndpoint.Length > 0)
                         caption += " · сохранён";
                     else if (_selectionMode && proposed.Count == 1 && proposed[0] == item)
@@ -310,8 +310,8 @@ namespace EsmTspiot.WinForms.Shared
                         caption = item.ServiceName + " · порт неизвестен";
 
                     string inn = Value(item.Inn);
-                    if (string.IsNullOrEmpty(item.Inn) && !string.IsNullOrEmpty(item.InventoryInn))
-                        inn = "Учёт: " + item.InventoryInn;
+                    if (item.IsUnconfigured) inn = "Не задан";
+                    else if (!item.IsAvailable) inn = "Нет ответа";
                     else if (item.ObservedAt.HasValue && !item.IsAvailable && !string.IsNullOrEmpty(item.Inn))
                         inn += " *";
 
@@ -319,6 +319,13 @@ namespace EsmTspiot.WinForms.Shared
                         _grid.Rows.Add(caption, inn, State(item), Value(item.Version), FormatDate(item.LastSync), CountKkts(item));
                     DataGridViewRow row = _grid.Rows[index];
                     row.Tag = item;
+                    if (LmCatalog.IsRealInn(_inn) && !string.IsNullOrEmpty(item.Inn) && item.Inn != _inn)
+                    {
+                        row.Cells[1].Style.ForeColor = row.Cells[1].Style.SelectionForeColor = OperatorTheme.Error;
+                        row.Cells[1].ToolTipText = "ИНН кассы " + _inn + " не совпадает с ИНН модуля.";
+                    }
+                    else row.Cells[1].ToolTipText = item.IsUnconfigured && !string.IsNullOrEmpty(item.InventoryInn)
+                        ? "План MultiKKT для ИНН " + item.InventoryInn + ". Сам ЛМ ещё не сообщил ИНН." : "";
                     row.Cells[2].Style.ForeColor = !item.IsAvailable ? OperatorTheme.Warning :
                         item.CanUseFor(_inn) ? OperatorTheme.Green : OperatorTheme.Ink;
                     row.Cells[0].ToolTipText = item.Origin + " · " + Value(item.ServiceName);
@@ -377,7 +384,7 @@ namespace EsmTspiot.WinForms.Shared
                 case "ready": return "Готов к работе";
                 case "initialization": return "Идёт инициализация";
                 case "sync_error": return "Ошибка синхронизации";
-                case "not_configured": return "Требуется настройка";
+                case "not_configured": return "Не инициализирован";
                 default: return "Состояние API неизвестно";
             }
         }

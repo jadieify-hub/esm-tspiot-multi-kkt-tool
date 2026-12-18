@@ -670,9 +670,9 @@ namespace EsmTspiot.WinForms.Shared
                         ? LocalModuleTargetAddress.Key(appliedLm.Address, appliedLm.Port)
                         : msiLm != null || managedLm != null
                             ? GetLmEndpointText(item, draft, inventory, managedLm, msiLm) : "Не подтверждён";
-                    targetRow.Cells["LmState"].Value = isRemoteLm ? "Указан готовый ЛМ" : GetLmStateText(inventory, managedLm, msiLm);
+                    targetRow.Cells["LmState"].Value = isRemoteLm ? "Выбран по адресу" : GetLmStateText(inventory, managedLm, msiLm);
                     targetRow.Cells["LmObservedState"].Value = LastObservedLmState(item.Kkt);
-                    targetRow.Cells["LmRole"].Value = isRemoteLm ? "Готовый ЛМ" : GetMsiRoleText(msiLm);
+                    targetRow.Cells["LmRole"].Value = isRemoteLm ? "По адресу" : GetMsiRoleText(msiLm);
                     targetRow.Cells["LmInstallRoot"].Value = msiLm == null ? string.Empty : msiLm.InstallRoot;
                     targetRow.Cells["LmOwnership"].Value = GetMsiOwnershipText(msiLm);
                     targetRow.Cells["EsmLinkState"].Value = GetEsmLinkStateText(item);

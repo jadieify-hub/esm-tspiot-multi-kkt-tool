@@ -18,6 +18,8 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Dictionary<string, string> _savedControllerEndpoints =
             new Dictionary<string, string>(StringComparer.Ordinal);
 
+        private SortedDictionary<string, string> _sessionLmByInn = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
         public bool HasRemoteLocalModules
         {
             get
@@ -49,7 +51,7 @@ namespace EsmTspiot.WinForms.Shared
             var newModules = new HashSet<string>();
             var choices = ReadKktTargets(kkts, newModules: newModules);
             LmGatewayTarget applied;
-            if (!choices.ContainsKey(KktLmStore.Key(kkt)) && _appliedLmTargets.TryGetValue(kkt.KktSerial, out applied))
+            if (restorePlacement && !choices.ContainsKey(KktLmStore.Key(kkt)) && _appliedLmTargets.TryGetValue(kkt.KktSerial, out applied))
                 choices[KktLmStore.Key(kkt)] = LocalModuleTargetAddress.Key(applied.Address, applied.Port);
             string endpoint;
             var initial = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -95,10 +97,9 @@ namespace EsmTspiot.WinForms.Shared
         internal void SaveLmSetup(IDictionary<string, string> choices,
             IDictionary<string, LmGatewayCredentials> credentials)
         {
-            // Re-read before saving: other INNs may have changed while the dialog was open.
             SortedDictionary<string, string> merged = MergeLmEndpoints(
                 ReadRemoteLocalModulesStrict(), choices);
-            RemoteLocalModuleStore.CreateDefault().Save(merged);
+            _sessionLmByInn = merged;
             foreach (KeyValuePair<string, string> pair in choices)
             {
                 LmGatewayCredentials value = credentials[pair.Key];
@@ -194,10 +195,9 @@ namespace EsmTspiot.WinForms.Shared
             return (inn ?? string.Empty).Trim() + "\n" + normalized;
         }
 
-        private static SortedDictionary<string, string> ReadRemoteLocalModulesStrict()
+        private SortedDictionary<string, string> ReadRemoteLocalModulesStrict()
         {
-            return MergeLmEndpoints(RemoteLocalModuleStore.CreateDefault().LoadStrict(),
-                new Dictionary<string, string>(StringComparer.Ordinal));
+            return new SortedDictionary<string, string>(_sessionLmByInn, StringComparer.Ordinal);
         }
 
         private SortedDictionary<string, string> ReadRemoteLocalModules(ISet<string> newModules = null)

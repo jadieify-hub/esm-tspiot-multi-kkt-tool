@@ -37,7 +37,7 @@ namespace EsmTspiot.WinForms.Shared
                 "Адрес API  " + endpoint + Environment.NewLine +
                 "Порт базы  " + module.DatabasePort + Environment.NewLine +
                 "Диск установки  " + selectedVolume + Environment.NewLine +
-                "Правило доступа к API ограничено этим компьютером."))
+                "Для локальной кассы открывать порт в брандмауэре не требуется."))
                 return null;
 
             cancellation.ThrowIfCancellationRequested();
@@ -50,8 +50,6 @@ namespace EsmTspiot.WinForms.Shared
             RequireGuidedInstallSpace(confirmed, systemVolume);
 
             LmServiceProvisioningBatchRequest request = CreateMsiEnsureRequest(plan, inventory, true);
-            request.LocalModuleMsiItems[0].RemoteAddress = LocalModuleTargetAddress.Local;
-            request.PlanHash = CanonicalLmPlanHasher.Compute(request);
             _statusLabel.Text = "Установка нового ЛМ ЧЗ; " + ElevationHint() + "…";
             LmServiceProvisioningBatchResult result = await WithHeartbeatAsync("ЛМ ЧЗ",
                 _localModuleMsiProvisioner.RunEnsureAsync(request, cancellation));

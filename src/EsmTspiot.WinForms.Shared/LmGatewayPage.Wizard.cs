@@ -209,8 +209,8 @@ namespace EsmTspiot.WinForms.Shared
                     var create = _overviewLmEditor.NewModule ? new HashSet<string> { key } : null;
                     SaveKktTargets(new[] { expected }, endpoints, credentials, newModules: create);
                     DisposeOverviewLmEditor();
-                    _statusLabel.Text = "ККТ " + expected.KktSerial + " · выбор ЛМ сохранён для автоматической настройки.";
-                    _selectionReport.Record(expected.KktSerial, "Выбор ЛМ", "Выбор сохранён для автоматической настройки",
+                    _statusLabel.Text = "ККТ " + expected.KktSerial + " · выбор ЛМ сохранён до закрытия MultiKKT.";
+                    _selectionReport.Record(expected.KktSerial, "Выбор ЛМ", "Выбор сохранён до закрытия MultiKKT",
                         "ККТ " + expected.KktSerial + " · " + (create != null ? "Новый ЛМ на этом ПК"
                             : endpoints[key].Length == 0 ? "Авто" : endpoints[key]));
                     if (!apply) return;
@@ -259,9 +259,9 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
                 LmGatewayTarget expected;
                 _appliedLmTargets.TryGetValue(serial, out expected);
-                LmGatewayReadbackObservation observation = await _readbackWorkflow.ReadAsync(
-                    baseUrl, selected, expected == null ? null : expected.Address,
-                    expected == null ? null : expected.Port.ToString(), cancellation);
+                LmGatewayReadbackObservation observation = await ReadDisplayedModuleAsync(baseUrl, selected,
+                    expected == null ? GuidedTarget(selected) : LocalModuleTargetAddress.Key(expected.Address, expected.Port),
+                    cancellation);
                 var text = new StringBuilder();
                 text.AppendLine("ККТ " + serial + " · ИНН " + selected.KktInn);
                 text.AppendLine("ЕСМ доступен. ККТ зарегистрирована.");
@@ -290,7 +290,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (!kkt.RegistrationConfirmed) continue;
                 kkts.Add(kkt);
-                reads.Add(_readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation));
+                reads.Add(ReadDisplayedModuleAsync(url, kkt, GuidedTarget(kkt), cancellation));
             }
             var observations = await Task.WhenAll(reads);
             cancellation.ThrowIfCancellationRequested();
@@ -300,10 +300,25 @@ namespace EsmTspiot.WinForms.Shared
                 RecordLmState(kkts[i], observations[i], false);
         }
 
+        private async Task<LmGatewayReadbackObservation> ReadDisplayedModuleAsync(string url, LmGatewayKkt kkt,
+            string target, CancellationToken cancellation, GuidedControllerProof proof = null)
+        {
+            if (string.IsNullOrEmpty(target) || FmuApiMode)
+                return await _readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation);
+            try
+            {
+                return await ReadBoundModuleAsync(url, kkt, target, cancellation, proof);
+            }
+            catch (System.IO.InvalidDataException ex)
+            {
+                return new LmGatewayReadbackObservation { Details = ex.Message };
+            }
+        }
+
         private static string ObservedModuleState(LmGatewayReadbackObservation observation)
         {
             string state = observation.IdentityMatches && !string.IsNullOrWhiteSpace(observation.LmStatus)
-                ? observation.LmStatus : "Нет данных ЕСМ";
+                ? observation.LmStatus : "Не подтверждено";
             if (string.Equals(state, "not_configured", StringComparison.OrdinalIgnoreCase))
                 state = observation.HasLmConfiguration ? "Не инициализирован" : "Нет связи с ЛМ";
             if (string.Equals(state, "initialization", StringComparison.OrdinalIgnoreCase))
@@ -407,23 +422,28 @@ namespace EsmTspiot.WinForms.Shared
                 string baseUrl = ValidateAndReadBaseUrl();
                 string result = await WithConnectedKktAsync(baseUrl, kkt, cancellation, async selected =>
                 {
-                    if (expected != null)
-                    {
-                        var proof = await ReadGuidedProofAsync(selected, cancellation);
-                        if (GuidedTarget(selected) != target || !ControllerMatches(proof, target) ||
-                            proof.ExpectedController != proof.EsmController)
-                            throw new InvalidOperationException("Маршрут изменился. Проверьте привязку.");
-                        var module = await CheckGuidedTargetAsync(selected, target, KktLmStore.CreateDefault(baseUrl)
-                            .ModuleId(selected, target), GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
-                        if (!module.IsUnconfigured) throw new InvalidOperationException("Повторная инициализация не требуется.");
-                    }
+                    if (expected != null && GuidedTarget(selected) != target)
+                        throw new InvalidOperationException("Маршрут изменился. Проверьте привязку.");
+                    if (string.IsNullOrEmpty(target)) target = GuidedTarget(selected);
+                    if (string.IsNullOrEmpty(target))
+                        throw new InvalidOperationException("Не подтверждён адрес ЛМ для этой кассы. Проверьте привязку к ЕСМ.");
+                    string conflict = await CheckOtherLmRoutesAsync(baseUrl, selected, target,
+                        CopyRegisteredSessionKkts(), null, cancellation);
+                    if (conflict != null) throw new InvalidOperationException("Инициализация остановлена. " + conflict);
+                    await RequireUnconfiguredLmAsync(baseUrl, selected, target, cancellation);
                     initResponse = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
                     LmGatewayReadbackObservation observation = null;
                     string message = await _readbackWorkflow.ReadInitializationResultAsync(
                         baseUrl, selected, initResponse, cancellation,
                         delegate(LmGatewayReadbackObservation observed) { observation = observed; });
                     cancellation.ThrowIfCancellationRequested();
-                    if (observation != null) { RecordLmState(selected, observation); RecordGuidedCheck(selected, observation); }
+                    if (observation != null)
+                    {
+                        observation = await ReadBoundModuleAsync(baseUrl, selected, target, cancellation, esm: observation);
+                        RecordLmState(selected, observation);
+                        RecordGuidedCheck(selected, observation);
+                        message = "ЕСМ принял запрос. " + observation.Details;
+                    }
                     return message;
                 });
                 string report = title + " · ККТ " + kkt.KktSerial + Environment.NewLine + result;

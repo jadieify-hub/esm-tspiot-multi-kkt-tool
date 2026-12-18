@@ -196,7 +196,7 @@ namespace EsmTspiot.WinForms.Shared
             string controller = configured ? "Работает" : proof.ServiceState == "Работает"
                 ? "Проверьте адрес ЛМ" : proof.ServiceState ?? "Не найден";
             string binding = bound ? "Подтверждена" : "Не подтверждена";
-            string module = !observed.IdentityMatches ? "Нет данных ЕСМ"
+            string module = !observed.IdentityMatches ? "Не подтверждено"
                 : received != target && received.Length > 0 ? "Другой адрес в ЕСМ"
                 : !matched ? "Нет подтверждения от ЕСМ"
                 : status == "not_configured" && check.InitPending ? "Ждём подтверждения запуска"
@@ -241,7 +241,7 @@ namespace EsmTspiot.WinForms.Shared
                 title = "Состояние ЛМ не подтверждено";
                 hint = observed.IsAvailable && !observed.IdentityMatches
                     ? "ЕСМ вернул данные другой кассы. Проверьте выбранную ККТ."
-                    : "Проверьте связь с ЕСМ и запуск ЛМ. Состояние обновится автоматически.";
+                    : "Проверьте связь с ЕСМ и ЛМ. Причина указана в подробностях.";
             }
             else if (status == "ready")
             {
@@ -295,7 +295,7 @@ namespace EsmTspiot.WinForms.Shared
                 "\r\nКонтроллер gRPC    " + (proof.ExpectedController ?? "не найден") + "   ·   " + (proof.ServiceState ?? "нет данных") +
                 "\r\nЛМ в настройках контроллера    " + (proof.ControllerTarget ?? "нет данных") +
                 "\r\nКонтроллер в ЕСМ    " + (proof.EsmController ?? "не подтверждён") +
-                "\r\nЛМ в ответе ЕСМ    " + (received.Length > 0 ? received : "нет адреса") +
+                "\r\nПроверенный ЛМ    " + (received.Length > 0 ? received : "нет адреса") +
                 "   ·   " + (observed.IdentityMatches ? observed.LmStatus : "нет подтверждения") +
                 "\r\n" + observed.Details + "\r\n" + proof.Note + check.InitDetails + check.MarkDetails;
             string time = "Проверено в " + check.CheckedAt.ToString("HH:mm:ss");
@@ -377,7 +377,7 @@ namespace EsmTspiot.WinForms.Shared
                 }
                 target = GuidedTarget(kkt);
                 var proof = await ReadGuidedProofAsync(kkt, cancellation, checkDriver: checkDriver);
-                var observed = await _readbackWorkflow.ReadStatusAsync(destination, kkt, null, cancellation);
+                var observed = await ReadDisplayedModuleAsync(destination, kkt, target, cancellation, proof);
                 cancellation.ThrowIfCancellationRequested();
                 if (IsDisposed || revision != _guidedRevision || destination != _baseUrlProvider() ||
                     !SameRegisteredKkt(kkt, _guidedSelected()) || !_guidedFresh() || _running || _hostBusy) return;

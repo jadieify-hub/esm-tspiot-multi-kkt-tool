@@ -22,6 +22,7 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Label _wizardContext = new Label();
         private readonly ProgressBar _wizardProgress = new ProgressBar();
         private readonly TableLayoutPanel _wizardEditorsPanel = new TableLayoutPanel();
+        private string _wizardLmIssueSerial;
         private readonly DataGridView _wizardLmGroups = new DataGridView();
         private readonly SortedDictionary<string, LmSetupEditor> _wizardActiveEditors =
             new SortedDictionary<string, LmSetupEditor>(StringComparer.Ordinal);
@@ -294,6 +295,7 @@ namespace EsmTspiot.WinForms.Shared
         private void ClearWizardPending()
         {
             _wizardPending.Clear();
+            _wizardLmIssueSerial = null;
             _wizardLmEditing = false;
             _wizardActiveEditors.Clear();
             _wizardEditorsPanel.Controls.Clear();
@@ -385,7 +387,11 @@ namespace EsmTspiot.WinForms.Shared
                             ordinal++;
                         }
                         editor = _lmGatewayPage.CreateLmSetupEditor(scoped, ordinal);
-                        editor.InputsChanged += delegate { UpdateWizardActions(); };
+                        editor.InputsChanged += delegate
+                        {
+                            if (_wizardLmIssueSerial == kkt.KktSerial) _wizardLmIssueSerial = null;
+                            UpdateWizardActions();
+                        };
                         _wizardEditors.Add(key, editor);
                     }
                     editor.FmuApiMode = _lmGatewayPage.FmuApiMode;
@@ -408,7 +414,7 @@ namespace EsmTspiot.WinForms.Shared
                     : "Выбрана ККТ " + _wizardPending[0].KktSerial + " · ИНН " + _wizardPending[0].KktInn +
                         " · ЕСМ " + _wizardPending[0].Port + " · ПО " + _wizardPending[0].SoftPort;
                 ShowWizardStage(3, "Настройка ЛМ ЧЗ",
-                    automatic ? "Выберите кассу в таблице и проверьте её ЛМ. Регистрация сохранена."
+                    automatic ? "Регистрация сохранена. Подбираем модули для касс."
                         : "ККТ уже зарегистрирована. Привязка выполняется для выбранной ККТ.");
             }
             catch (Exception error)
@@ -481,8 +487,9 @@ namespace EsmTspiot.WinForms.Shared
                 row.Cells["Размещение"].Value = editor.NewModule ? "Новый на этом ПК" : target == string.Empty ? "Авто" :
                     target == null ? "—" : "Готовый ЛМ";
                 row.Cells["Адрес ЛМ"].Value = target == string.Empty ? "По плану" : target;
-                row.Cells["Состояние"].Value = valid ? "Готово" : "Проверьте параметры";
-                row.Cells["Состояние"].Style.ForeColor = valid ? OperatorTheme.Green : OperatorTheme.Error;
+                bool failed = _wizardLmIssueSerial == (string)row.Tag;
+                row.Cells["Состояние"].Value = !valid ? "Проверьте параметры" : failed ? "Ошибка настройки" : "К настройке";
+                row.Cells["Состояние"].Style.ForeColor = valid && !failed ? OperatorTheme.Muted : OperatorTheme.Error;
                 row.Cells["Состояние"].ToolTipText = problem ?? string.Empty;
             }
         }
@@ -599,6 +606,7 @@ namespace EsmTspiot.WinForms.Shared
         private async Task ApplyWizardLmAsync()
         {
             RequireFreshEsmData();
+            _wizardLmIssueSerial = null;
             bool automaticScope = WizardAutomatic;
             bool continuing = _automaticCancellation != null;
             IDictionary<string, string> endpoints;
@@ -643,12 +651,18 @@ namespace EsmTspiot.WinForms.Shared
                 if (outcome.FailedSerials.Count > 0) SelectWizardRow(outcome.FailedSerials[0]);
                 bool complete = outcome.Complete && !outcome.Cancelled && !_automaticCancellation.IsCancellationRequested &&
                     string.IsNullOrEmpty(registrationWarning);
+                bool initializing = complete && outcome.EsmLocalModulePendingCount > 0;
+                int readyCount = 0;
+                foreach (string state in outcome.KktStates.Values) if (state == "ЛМ готов") readyCount++;
+                string readiness = "ЛМ готовы для " + readyCount + " из " + kkts.Count + " касс. ";
                 ShowWizardStage(complete ? 4 : 3,
-                    outcome.Cancelled ? "Настройка остановлена" : complete ? "Настройка завершена" : "Настройка завершена не полностью",
+                    outcome.Cancelled ? "Настройка остановлена" : initializing ? "Идёт инициализация ЛМ" :
+                    complete ? "Настройка завершена" : "Настройка завершена не полностью",
                     !string.IsNullOrEmpty(registrationWarning) && outcome.Complete && !outcome.Cancelled
                         ? "Подтверждённые кассы настроены. Для проблемной ККТ нажмите «Разобраться»."
-                        : complete ? "Регистрация сохранена. Состояние каждой кассы указано в результате."
-                        : "Проверьте результат по кассам. Выполненные шаги сохранены.", !complete);
+                        : initializing ? readiness + "Дождитесь завершения инициализации в обзоре касс."
+                        : complete ? outcome.FmuApiMode ? "Инициализация ЛМ выполняется отдельно." : readiness + "Привязки подтверждены."
+                        : (outcome.FmuApiMode ? "" : readiness) + "Проверьте строки с ошибками.", !complete);
                 if (complete && automaticScope)
                 {
                     var summary = new System.Text.StringBuilder("Зарегистрировано касс: " + kkts.Count + ".\r\n");
@@ -659,7 +673,7 @@ namespace EsmTspiot.WinForms.Shared
                     }
                     else
                     {
-                        summary.AppendLine("Контроллеры настроены. Привязка к ЕСМ подтверждена.");
+                        summary.AppendLine(readiness + (initializing ? "Идёт инициализация." : "Привязки подтверждены."));
                         foreach (string line in outcome.EsmLines) summary.AppendLine().AppendLine(line);
                         if (outcome.EsmLocalModulePendingCount > 0)
                             summary.AppendLine().AppendLine("Перед продажей проверьте готовность ЛМ в обзоре касс.");
@@ -670,6 +684,7 @@ namespace EsmTspiot.WinForms.Shared
             catch
             {
                 string serial = _lmGatewayPage.AutomaticIssueSerial;
+                _wizardLmIssueSerial = serial;
                 if (serial != null)
                 {
                     foreach (DataGridViewRow row in _wizardLmGroups.Rows)

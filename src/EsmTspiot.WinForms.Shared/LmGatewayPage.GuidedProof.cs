@@ -27,7 +27,8 @@ namespace EsmTspiot.WinForms.Shared
     public sealed partial class LmGatewayPage
     {
         private async Task<GuidedControllerProof> ReadGuidedProofAsync(
-            LmGatewayKkt kkt, CancellationToken cancellation, bool checkDriver = true)
+            LmGatewayKkt kkt, CancellationToken cancellation, bool checkDriver = true,
+            LmGatewayReadbackObservation identity = null)
         {
             var proof = new GuidedControllerProof();
             string serial;
@@ -48,10 +49,20 @@ namespace EsmTspiot.WinForms.Shared
 
             ApiResponse instance = await _apiClient.GetInstanceAsync(baseUrl, serial, cancellation);
             KktInstanceDetails details;
-            if (checkDriver && instance != null && !instance.IsSuccess && TspiotErrorDecoder.ContainsErrorCode(instance.ResponseBody, 2003))
+            if (instance != null && !instance.IsSuccess && TspiotErrorDecoder.ContainsErrorCode(instance.ResponseBody, 2003))
             {
-                var fresh = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
-                if (!SameRegisteredKkt(kkt, fresh)) throw new InvalidOperationException("Реквизиты ККТ изменились.");
+                if (checkDriver)
+                {
+                    var fresh = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
+                    if (!SameRegisteredKkt(kkt, fresh)) throw new InvalidOperationException("Реквизиты ККТ изменились.");
+                }
+                // A second VCOM scan would disconnect the selected KKT during manual initialization.
+                else if (identity == null || !identity.IsAvailable || !identity.IdentityMatches ||
+                    identity.KktSerial != serial || identity.KktInn != kkt.KktInn)
+                {
+                    proof.Note = "ДККТ недоступен. ЕСМ не подтвердил номер и ИНН кассы.";
+                    return proof;
+                }
             }
             else if (instance == null || !instance.IsSuccess ||
                 !InstanceDetailsParser.TryParse(instance.ResponseBody, out details) ||

@@ -84,6 +84,21 @@ internal static class LmCatalogCheck
                 LmStatus = "ready", LmAddress = "127.0.0.1", LmPort = "5995" };
             Assert(!LmGatewayPage.VerifiedRoute(proof, readback, "127.0.0.1:6995"),
                 "A different ready LM in the ESM response must not verify the route");
+            readback.IsAvailable = true;
+            ready.Endpoint = "127.0.0.1:6995";
+            readback.LmStatus = "not_configured";
+            var direct = LmGatewayPage.BoundModuleState(kkt, ready.Endpoint, proof, readback, ready, "id");
+            Assert(LmGatewayPage.VerifiedRoute(proof, direct, ready.Endpoint) && readback.LmPort == "5995",
+                "Use the controller target and direct status, preserving the ESM report");
+            proof.EsmController = "127.0.0.1:50063";
+            try
+            {
+                LmGatewayPage.BoundModuleState(kkt, ready.Endpoint, proof, readback, ready, "id");
+                throw new InvalidOperationException("A different ESM controller must block the direct result");
+            }
+            catch (InvalidDataException) { }
+            proof.EsmController = proof.ExpectedController;
+            readback.LmStatus = "ready";
             readback.LmPort = "6995";
             Assert(LmGatewayPage.VerifiedRoute(proof, readback, "127.0.0.1:6995"),
                 "A matching ready route should be skipped on a repeat run");
@@ -99,6 +114,32 @@ internal static class LmCatalogCheck
             Assert(ReadStatus("{\"version\":\"2.6.1\",\"status\":\"not_configured\",\"inn\":\"0000000001\"}", unconfigured) &&
                 unconfigured.IsUnconfigured && !unconfigured.CanUseFor(inn),
                 "A server inventory key must not turn into a real INN");
+
+            unconfigured.Endpoint = endpoint;
+            unconfigured.ServiceName = "regime";
+            var reserved = new System.Collections.Generic.List<LmCatalogReference>();
+            var modulesForAuto = new[] { unconfigured };
+            Assert(LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, inn, reserved) == endpoint &&
+                LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, anotherInn, reserved) == "" &&
+                LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, inn, reserved) == endpoint,
+                "A free local LM can be shared only by cash registers of the same INN.");
+            reserved.Clear();
+            unconfigured.InventoryInn = anotherInn;
+            Assert(LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, inn, reserved) == "",
+                "Respect the previous reservation even before initialization.");
+            unconfigured.InventoryInn = null;
+            unconfigured.ApiState = "initialization";
+            unconfigured.Inn = anotherInn;
+            Assert(LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, inn, reserved) == "" &&
+                LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, anotherInn, reserved) == endpoint,
+                "An initializing module must not block setup for another INN or be taken from its owner.");
+            reserved.Clear();
+            unconfigured.Inn = null;
+            unconfigured.IsAvailable = false;
+            bool rejected = false;
+            try { LmGatewayPage.SelectLocalModuleForAuto(modulesForAuto, inn, reserved); }
+            catch (InvalidOperationException) { rejected = true; }
+            Assert(rejected && reserved.Count == 0, "A failed probe does not make an LM free.");
 
             File.WriteAllText(Path.Combine(temporary, "address-book.txt"), "invalid line", Encoding.UTF8);
             try

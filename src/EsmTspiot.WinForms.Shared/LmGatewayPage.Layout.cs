@@ -182,7 +182,7 @@ namespace EsmTspiot.WinForms.Shared
             AddColumn("KktSerial", "Серийный № ККТ", 130);
             AddColumn("Organization", "Организация", 153);
             AddColumn("LmState", "ЛМ на ПК", 115, wrap: true);
-            AddColumn("LmObservedState", "ЛМ по ЕСМ", 115, "Состояние последней диагностики или чтения после инициализации.", wrap: true);
+            AddColumn("LmObservedState", "Состояние ЛМ", 115, "Состояние последней диагностики или чтения после инициализации.", wrap: true);
             AddColumn("KktInn", "ИНН", 104);
             AddColumn("KktServicePort", "Порт ЕСМ", 65);
             AddColumn("KktSoftwarePort", "Порт ПО", 65, "softPort для Frontol или другой кассовой программы.");

@@ -33,7 +33,7 @@ namespace EsmTspiot.WinForms.Shared
                 if (_overviewEditTarget != null && _overviewEditTarget.KktSerial == kkt.KktSerial)
                     DisposeOverviewLmEditor();
                 _guidedCatalog.MarkInstallPlanned();
-                _statusLabel.Text = "Выбор сохранён. При автоматической настройке установим новый ЛМ на этом ПК.";
+                _statusLabel.Text = "Новый ЛМ запланирован до закрытия MultiKKT. Запустите автонастройку.";
                 return Task.FromResult(0);
             }, "Сохраняем выбор ЛМ…");
         }

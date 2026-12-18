@@ -311,7 +311,31 @@ namespace EsmTspiot.WinForms.Shared
                     _mode == Page.Address && !CanUseSelectedModule ? "Проверить ещё раз" : "Выбрать ЛМ и продолжить";
                 enabled = !_loading && (item.RequiresCredentials || CanUseSelectedModule || _mode == Page.Address);
             }
-            _decision.ForeColor = _mode == Page.Install && _later.Checked && _planned ? OperatorTheme.Green : OperatorTheme.Ink;
+            bool warning = false;
+            if (_mode == Page.Found && item != null && !_loading)
+            {
+                var other = Entries.FirstOrDefault(e => e.Endpoint != item.Endpoint && e.IsAvailable &&
+                    e.Inn == _inn && (e.ApiState == "initialization" || e.ApiState == "ready"));
+                if (item.IsAvailable && !string.IsNullOrEmpty(item.Inn) && item.Inn != _inn)
+                {
+                    title = "Другой ИНН · " + item.Endpoint;
+                    hint = "Касса " + _inn + " · ЛМ " + item.Inn + ". Для этой кассы модуль не подходит.";
+                    warning = true;
+                }
+                else if (item.IsUnconfigured && other != null)
+                {
+                    title = "Для ИНН кассы уже есть ЛМ " + other.Endpoint;
+                    hint = State(other) + ". ЛМ " + item.Endpoint + " ещё не инициализирован.";
+                    warning = true;
+                }
+                else if (item.ApiState == "initialization" && item.IsAvailable)
+                {
+                    title = "Идёт инициализация ЛМ " + item.Endpoint;
+                    hint = "Дождитесь готовности. Повторно запускать инициализацию не нужно.";
+                }
+            }
+            _decision.ForeColor = warning ? OperatorTheme.Error :
+                _mode == Page.Install && _later.Checked && _planned ? OperatorTheme.Green : OperatorTheme.Ink;
             _decision.Text = title;
             _hint.Text = hint;
             _use.Text = action;

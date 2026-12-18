@@ -7,9 +7,11 @@ using EsmTspiot.Shared.Models;
 
 namespace EsmTspiot.Shared.Services
 {
-    // One file per Windows profile. The old INN-only file remains a read-only hint.
+    // Operator choices are valid only until MultiKKT closes. Explicit file stores remain independent.
     public sealed class KktLmStore
     {
+        private static readonly object SessionLock = new object();
+        private static Dictionary<string, Choice> _session = new Dictionary<string, Choice>(StringComparer.Ordinal);
         private readonly string _path;
         private readonly string _destination;
 
@@ -26,16 +28,19 @@ namespace EsmTspiot.Shared.Services
             [DataMember(EmitDefaultValue = false)] public bool NewModule;
         }
 
-        public KktLmStore(string path, string destination)
+        public KktLmStore(string path, string destination) : this(destination)
         {
             _path = Path.GetFullPath(path);
+        }
+
+        private KktLmStore(string destination)
+        {
             _destination = new Uri(destination.Trim(), UriKind.Absolute).GetLeftPart(UriPartial.Authority);
         }
 
         public static KktLmStore CreateDefault(string destination)
         {
-            return new KktLmStore(Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "EsmTspiotTool", "kkt-lm.json"), destination);
+            return new KktLmStore(destination);
         }
 
         public static string Key(LmGatewayKkt kkt)
@@ -116,26 +121,22 @@ namespace EsmTspiot.Shared.Services
         public void Save(IEnumerable<LmGatewayKkt> kkts, IDictionary<string, string> choices,
             IDictionary<string, string> moduleIds = null, ISet<string> newModules = null)
         {
+            if (_path == null)
+            {
+                lock (SessionLock)
+                {
+                    var current = new Dictionary<string, Choice>(_session, StringComparer.Ordinal);
+                    Update(current, kkts, choices, moduleIds, newModules);
+                    _session = current;
+                }
+                return;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(_path));
             using (new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite,
                 FileShare.None, 1, FileOptions.DeleteOnClose))
             {
                 var saved = Load();
-                foreach (var kkt in kkts)
-                {
-                    string endpoint = Normalize(choices[Key(kkt)]);
-                    string id = null;
-                    bool supplied = moduleIds != null && moduleIds.TryGetValue(endpoint, out id);
-                    string key = _destination + "\n" + kkt.KktSerial;
-                    Choice previous;
-                    if (!supplied && saved.TryGetValue(key, out previous) && previous.Endpoint == endpoint &&
-                        previous.Inn == kkt.KktInn && previous.Fn == (kkt.FnSerial ?? "") && previous.Instance == (kkt.InstanceId ?? ""))
-                        id = previous.ModuleId;
-                    saved[key] = new Choice { Destination = _destination, Serial = kkt.KktSerial,
-                        Inn = kkt.KktInn, Fn = kkt.FnSerial ?? "", Instance = kkt.InstanceId ?? "",
-                        Endpoint = endpoint, ModuleId = id, NewModule = newModules != null && newModules.Contains(Key(kkt)) };
-                }
-                Validate(saved.Values);
+                Update(saved, kkts, choices, moduleIds, newModules);
                 string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
@@ -148,8 +149,30 @@ namespace EsmTspiot.Shared.Services
             }
         }
 
+        private void Update(Dictionary<string, Choice> saved, IEnumerable<LmGatewayKkt> kkts,
+            IDictionary<string, string> choices, IDictionary<string, string> moduleIds, ISet<string> newModules)
+        {
+            foreach (var kkt in kkts)
+            {
+                string endpoint = Normalize(choices[Key(kkt)]);
+                string id = null;
+                bool supplied = moduleIds != null && moduleIds.TryGetValue(endpoint, out id);
+                string key = _destination + "\n" + kkt.KktSerial;
+                Choice previous;
+                if (!supplied && saved.TryGetValue(key, out previous) && previous.Endpoint == endpoint &&
+                    previous.Inn == kkt.KktInn && previous.Fn == (kkt.FnSerial ?? "") && previous.Instance == (kkt.InstanceId ?? ""))
+                    id = previous.ModuleId;
+                saved[key] = new Choice { Destination = _destination, Serial = kkt.KktSerial,
+                    Inn = kkt.KktInn, Fn = kkt.FnSerial ?? "", Instance = kkt.InstanceId ?? "",
+                    Endpoint = endpoint, ModuleId = id, NewModule = newModules != null && newModules.Contains(Key(kkt)) };
+            }
+            Validate(saved.Values);
+        }
+
         private Dictionary<string, Choice> Load()
         {
+            if (_path == null)
+                lock (SessionLock) return _session;
             var result = new Dictionary<string, Choice>(StringComparer.Ordinal);
             List<Choice> items;
             try
@@ -179,7 +202,7 @@ namespace EsmTspiot.Shared.Services
                 if (item == null || string.IsNullOrWhiteSpace(item.Serial) || string.IsNullOrEmpty(item.Destination) ||
                     !LocalModuleMsiIdentity.IsInn(item.Inn) || item.Fn == null || item.Instance == null)
                     throw new InvalidDataException("Некорректная запись назначения ЛМ.");
-                item.Endpoint = Normalize(item.Endpoint);
+                if (item.Endpoint != Normalize(item.Endpoint)) throw new InvalidDataException("Проверьте адрес ЛМ.");
                 if (item.Endpoint.Length == 0) continue;
                 if (item.NewModule) throw new InvalidDataException("Для нового ЛМ адрес назначается при установке.");
                 string key = item.Destination + "\n" + item.Endpoint;

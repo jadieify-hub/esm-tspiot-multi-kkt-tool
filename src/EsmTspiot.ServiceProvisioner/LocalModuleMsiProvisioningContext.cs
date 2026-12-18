@@ -31,16 +31,13 @@ namespace EsmTspiot.ServiceProvisioner
         internal WindowsServiceStartMode DatabaseStartMode { get; set; }
         internal string ConflictMessage { get; set; }
 
-        internal bool IsExactReady
+        internal bool IsExactReady(bool requireFirewall)
         {
-            get
-            {
-                return ProductPresent && ProductMatches &&
-                    ConfigurationMatches && ServicesPresent && ServicesMatch &&
-                    FirewallPresent && FirewallMatches && AutomaticStart &&
-                    Running && Ready &&
-                    string.IsNullOrEmpty(ConflictMessage);
-            }
+            return ProductPresent && ProductMatches &&
+                ConfigurationMatches && ServicesPresent && ServicesMatch &&
+                (FirewallPresent ? FirewallMatches : !requireFirewall) &&
+                AutomaticStart && Running && Ready &&
+                string.IsNullOrEmpty(ConflictMessage);
         }
     }
 

@@ -2371,6 +2371,10 @@ namespace EsmTspiot.Shared.Tests
                 var first = new LmGatewayKkt { KktInn = "7707083893", KktSerial = "00105700000001", FnSerial = "7300000000000001", InstanceId = "00105700000001" };
                 var second = new LmGatewayKkt { KktInn = first.KktInn, KktSerial = "00105700000002", FnSerial = "7300000000000002", InstanceId = "2" };
                 var legacy = new Dictionary<string, string> { { first.KktInn, "old:5995" } };
+                var session = KktLmStore.CreateDefault("http://localhost:51077/");
+                session.Save(new[] { first }, new Dictionary<string, string> { { KktLmStore.Key(first), "localhost:6995" } });
+                AssertEqual("127.0.0.1:6995", KktLmStore.CreateDefault("http://localhost:51077").Resolve(
+                    new[] { first }, legacy)[KktLmStore.Key(first)], "Use this session's choice until exit");
                 var store = new KktLmStore(path, "http://localhost:51077/");
                 store.Save(new[] { first, second }, new Dictionary<string, string> {
                     { KktLmStore.Key(first), "localhost:6995" }, { KktLmStore.Key(second), "server:7995" } });
