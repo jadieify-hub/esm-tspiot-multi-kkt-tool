@@ -26,7 +26,19 @@ namespace EsmTspiot.WinForms.Shared
 
     public sealed partial class LmGatewayPage
     {
-        private async Task<GuidedControllerProof> ReadGuidedProofAsync(
+        internal Func<LmGatewayKkt, CancellationToken, bool, LmGatewayReadbackObservation, Task<GuidedControllerProof>>
+            GuidedProofReader { get; set; }
+
+        private Task<GuidedControllerProof> ReadGuidedProofAsync(
+            LmGatewayKkt kkt, CancellationToken cancellation, bool checkDriver = true,
+            LmGatewayReadbackObservation identity = null)
+        {
+            if (GuidedProofReader != null)
+                return GuidedProofReader(kkt, cancellation, checkDriver, identity);
+            return ReadGuidedProofCoreAsync(kkt, cancellation, checkDriver, identity);
+        }
+
+        private async Task<GuidedControllerProof> ReadGuidedProofCoreAsync(
             LmGatewayKkt kkt, CancellationToken cancellation, bool checkDriver = true,
             LmGatewayReadbackObservation identity = null)
         {

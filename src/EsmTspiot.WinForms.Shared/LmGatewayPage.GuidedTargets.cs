@@ -77,7 +77,18 @@ namespace EsmTspiot.WinForms.Shared
             return entry;
         }
 
-        private static async Task<LmCatalogEntry> ReadDirectModuleAsync(LmGatewayKkt kkt, string endpoint,
+        internal Func<LmGatewayKkt, string, LmGatewayCredentials, CancellationToken, Task<LmCatalogEntry>>
+            DirectModuleReader { get; set; }
+
+        private Task<LmCatalogEntry> ReadDirectModuleAsync(LmGatewayKkt kkt, string endpoint,
+            LmGatewayCredentials credentials, CancellationToken cancellation)
+        {
+            if (DirectModuleReader != null)
+                return DirectModuleReader(kkt, endpoint, credentials, cancellation);
+            return ReadDirectModuleCoreAsync(kkt, endpoint, credentials, cancellation);
+        }
+
+        private static async Task<LmCatalogEntry> ReadDirectModuleCoreAsync(LmGatewayKkt kkt, string endpoint,
             LmGatewayCredentials credentials, CancellationToken cancellation)
         {
             var link = new LmCatalogReference { Endpoint = endpoint, KktSerial = kkt.KktSerial, Inn = kkt.KktInn };

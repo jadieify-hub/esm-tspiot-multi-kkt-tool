@@ -90,6 +90,10 @@ try {
             "/restore", "/t:Rebuild", "/p:Configuration=$Configuration",
             "/p:LangVersion=5", "/m", "/v:minimal"
         ) "Legacy C# 5 build failed."
+        Invoke-Checked "powershell.exe" @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            "scripts\verify_automatic_finish.ps1", "-Configuration", $Configuration
+        ) "Automatic finish checks failed."
 
         Invoke-Checked "powershell.exe" @(
             "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",

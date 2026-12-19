@@ -135,6 +135,22 @@ namespace EsmTspiot.WinForms.Shared
     {
         private readonly Dictionary<string, LocalModuleMsiProvisioningItemResult> _lastMsiItemResults =
             new Dictionary<string, LocalModuleMsiProvisioningItemResult>(StringComparer.Ordinal);
+
+        internal Func<TimeSpan> AutomaticWaitElapsed { get; set; }
+        internal Func<TimeSpan, CancellationToken, Task> AutomaticWaitDelay { get; set; }
+
+        private TimeSpan ReadAutomaticWaitElapsed(System.Diagnostics.Stopwatch startup)
+        {
+            return AutomaticWaitElapsed == null ? startup.Elapsed : AutomaticWaitElapsed();
+        }
+
+        private Task WaitAutomaticModuleAsync(TimeSpan delay, CancellationToken cancellation)
+        {
+            return AutomaticWaitDelay == null
+                ? Task.Delay(delay, cancellation)
+                : AutomaticWaitDelay(delay, cancellation);
+        }
+
         private bool HasOwnedComponentsForRemoval()
         {
             return (_localModuleMsiInventory != null &&
@@ -703,16 +719,23 @@ namespace EsmTspiot.WinForms.Shared
             }
 
             var startup = System.Diagnostics.Stopwatch.StartNew();
+            var waitStarts = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kkt in kkts)
             {
                 cancellation.ThrowIfCancellationRequested();
                 string target = routes[kkt.KktSerial];
+                TimeSpan startedAt;
+                if (!waitStarts.TryGetValue(target, out startedAt))
+                {
+                    startedAt = ReadAutomaticWaitElapsed(startup);
+                    waitStarts.Add(target, startedAt);
+                }
                 string result;
                 try
                 {
                     _statusLabel.Text = "ККТ " + kkt.KktSerial + " · проверяем привязку и состояние ЛМ " + target + "…";
-                    result = await FinishAutomaticModuleAsync(kkt, kkts, routes, startup, attempted, cancellation);
+                    result = await FinishAutomaticModuleAsync(kkt, kkts, routes, startup, startedAt, attempted, cancellation);
                     if (result == "Идёт инициализация") outcome.EsmLocalModulePendingCount++;
                 }
                 catch (Exception ex)
@@ -752,8 +775,8 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task<string> FinishAutomaticModuleAsync(LmGatewayKkt kkt, IList<LmGatewayKkt> kkts,
-            IDictionary<string, string> routes, System.Diagnostics.Stopwatch startup, ISet<string> attempted,
-            CancellationToken cancellation)
+            IDictionary<string, string> routes, System.Diagnostics.Stopwatch startup, TimeSpan startedAt,
+            ISet<string> attempted, CancellationToken cancellation)
         {
             string target = routes[kkt.KktSerial];
             string url = _baseUrlProvider();
@@ -783,9 +806,20 @@ namespace EsmTspiot.WinForms.Shared
                     reason = await CheckOtherLmRoutesAsync(url, kkt, target, kkts, routes, cancellation);
                     if (reason == null)
                     {
+                        var checkElapsed = ReadAutomaticWaitElapsed(startup) - startedAt;
+                        if (checkElapsed < TimeSpan.Zero) checkElapsed = TimeSpan.Zero;
+                        if (limit - checkElapsed <= TimeSpan.Zero)
+                            throw new InvalidOperationException(
+                                "За 3 минуты не удалось подтвердить готовность к инициализации. " +
+                                (lastReason ?? ("ЛМ " + target + " не готов к инициализации.")));
                         if (!retry2035 && !attempted.Add(target))
                             throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
-                        string result = await TryInitializeAutomaticModuleAsync(url, kkt, target, cancellation);
+                        string result = await TryInitializeAutomaticModuleAsync(
+                            url, kkt, target, cancellation, delegate
+                            {
+                                var current = ReadAutomaticWaitElapsed(startup) - startedAt;
+                                return current < limit;
+                            });
                         if (result != null) return result;
                         retry2035 = true;
                         reason = "ЕСМ 2035 · клиент не инициализирован. Повторно проверяем ЛМ " + target;
@@ -797,11 +831,14 @@ namespace EsmTspiot.WinForms.Shared
                     Log("ККТ " + kkt.KktSerial + " · " + reason + " (до 3 минут)." + Environment.NewLine);
                     lastReason = reason;
                 }
-                var remaining = limit - startup.Elapsed;
+                var elapsed = ReadAutomaticWaitElapsed(startup) - startedAt;
+                if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+                var remaining = limit - elapsed;
                 if (remaining <= TimeSpan.Zero)
                     throw new InvalidOperationException("За 3 минуты не удалось подтвердить готовность к инициализации. " + reason);
-                _statusLabel.Text = reason + " · " + (int)startup.Elapsed.TotalSeconds + " из 180 с.";
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(remaining.TotalSeconds, retry2035 ? 15 : 5)), cancellation);
+                _statusLabel.Text = reason + " · " + (int)elapsed.TotalSeconds + " из 180 с.";
+                await WaitAutomaticModuleAsync(
+                    TimeSpan.FromSeconds(Math.Min(remaining.TotalSeconds, retry2035 ? 15 : 5)), cancellation);
             }
         }
 
@@ -814,7 +851,7 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task<string> TryInitializeAutomaticModuleAsync(string url, LmGatewayKkt kkt,
-            string target, CancellationToken cancellation)
+            string target, CancellationToken cancellation, Func<bool> budgetAvailable = null)
         {
             return await WithConnectedKktAsync(url, kkt, cancellation, async fresh =>
             {
@@ -823,6 +860,9 @@ namespace EsmTspiot.WinForms.Shared
                     throw new InvalidOperationException("Для запуска инициализации нужен ЕСМ 1.6.4.3 или новее. Проверьте версию ЕСМ.");
                 await RequireUnconfiguredLmAsync(url, fresh, target, cancellation);
                 cancellation.ThrowIfCancellationRequested();
+                if (budgetAvailable != null && !budgetAvailable())
+                    throw new InvalidOperationException(
+                        "За 3 минуты не удалось подтвердить готовность к инициализации. ЛМ " + target + " не инициализирован.");
                 _statusLabel.Text = "ККТ " + kkt.KktSerial + " · запускаем инициализацию ЛМ " + target + "…";
                 var response = await _apiClient.InitializeLmAsync(url, fresh.InstanceId, cancellation);
                 // Only an explicit rejection permits retry after another KKT, route and LM check.
