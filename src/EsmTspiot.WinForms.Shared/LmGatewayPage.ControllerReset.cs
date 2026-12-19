@@ -41,10 +41,12 @@ namespace EsmTspiot.WinForms.Shared
             }
             if (tracked.Count == 0 && services.Count == 0)
             {
+                TraceDecision("Сброс контроллеров: нечего сбрасывать — назначений и дополнительных служб нет.");
                 MessageBox.Show(this, "Дополнительные контроллеры и назначения MultiKKT не найдены.",
                     "Сбросить контроллеры", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            TraceEnvironmentOnce();
             var text = new StringBuilder("Будут сняты назначения и удалены дополнительные контроллеры:\r\n\r\n");
             foreach (var item in tracked)
                 text.AppendLine(DirectControllerIdentity.ServiceNameForOrdinal(item.Ordinal) +
@@ -54,11 +56,20 @@ namespace EsmTspiot.WinForms.Shared
                 "регистрации ККТ в ЕСМ сохранятся. Старые профили ЛМ не удаляются. " +
                 "Службы, принадлежность которых не подтвердится, будут оставлены с объяснением в журнале. Продолжить?");
             if (MessageBox.Show(this, text.ToString(), "Сбросить контроллеры",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                TraceDecision("Сброс контроллеров: отменён оператором.");
+                return;
+            }
+            TraceDecision("Сброс контроллеров: старт; назначений " + tracked.Count +
+                ", дополнительных служб " + services.Count + ".");
             var result = await WithHeartbeatAsync("Сброс контроллеров",
                 _serviceProvisioner.ResetControllersAsync(tracked, services, cancellation));
             var statuses = new List<LmServiceProvisioningStatus>();
             foreach (var item in result.Items) { statuses.Add(item.Status); Log(item.FormatLogLine() + "\r\n"); }
+            TraceDecision("Сброс контроллеров: итог; элементов " + statuses.Count +
+                " · статусы " + string.Join(", ", statuses.ConvertAll(delegate(LmServiceProvisioningStatus status)
+                { return status.ToString(); }).ToArray()) + ".");
             await RefreshCoreAsync(CancellationToken.None);
             _statusLabel.Text = LocalModuleRemovalMessagePolicy.BuildRemoveEverythingSummary(statuses, false) +
                 " ЛМ ЧЗ и регистрации ЕСМ сохранены.";

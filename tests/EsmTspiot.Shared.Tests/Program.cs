@@ -23,8 +23,19 @@ namespace EsmTspiot.Shared.Tests
     {
         private static int _failures;
 
-        private static int Main()
+        private static int Main(string[] args)
         {
+            if (args != null && args.Length > 0)
+            {
+                if (args.Length == 2 && string.Equals(args[0], "--field-diag", StringComparison.Ordinal))
+                {
+                    return FieldDiagnosticsTests.RunFieldDiag(args[1]);
+                }
+
+                Console.WriteLine("Usage: --field-diag <new-folder>");
+                return 2;
+            }
+
             Run("Update checker compares official stable releases", ReleaseUpdateTests.Run);
             Run("Valid input passes validation", ValidInputPassesValidation);
             Run("Serials must be digits", SerialsMustBeDigits);
@@ -260,6 +271,19 @@ namespace EsmTspiot.Shared.Tests
             Run("LM cleanup workflow locks the displayed managed stack fingerprint", LmCleanupWorkflowLocksDisplayedManagedStackFingerprint);
             Run("LM removal workflow blocks batch and official removal", LmRemovalWorkflowBlocksBatchAndOfficialRemoval);
             Run("LM removal outcome warns that ESM binding remains", LmRemovalOutcomeWarnsThatEsmBindingRemains);
+            Run("Field trace decision writes timestamped main log only", FieldDiagnosticsTests.FieldTraceDecisionWritesTimestampedMainLogOnly);
+            Run("Field trace mask preserves fiscal ids and hides secrets", FieldDiagnosticsTests.FieldTraceMaskPreservesFiscalIdsAndHidesSecrets);
+            Run("Field trace HTTP logs GET settings and POST", FieldDiagnosticsTests.FieldTraceHttpLogsGetSettingsAndPost);
+            Run("Field trace HTTP logs error bodies", FieldDiagnosticsTests.FieldTraceHttpLogsErrorBodies);
+            Run("Field trace HTTP logs 204 without body", FieldDiagnosticsTests.FieldTraceHttpLogsNoContentWithoutBody);
+            Run("Field trace HTTP logs cancellation and loss", FieldDiagnosticsTests.FieldTraceHttpLogsCancellationAndLoss);
+            Run("Field trace HTTP logs parallel requests", FieldDiagnosticsTests.FieldTraceHttpLogsParallelRequests);
+            Run("Field trace write failure does not change HTTP response", FieldDiagnosticsTests.FieldTraceWriteFailureDoesNotChangeHttpResponse);
+            Run("Diagnostic bundle reads full journal from both logs", FieldDiagnosticsTests.DiagnosticBundleReadsFullJournalFromBothLogs);
+            Run("Diagnostic bundle creates readable masked ZIP", FieldDiagnosticsTests.DiagnosticBundleCreatesReadableMaskedZip);
+            Run("Diagnostic bundle includes controller profiles and tolerates rotations", FieldDiagnosticsTests.DiagnosticBundleIncludesControllerProfilesAndToleratesRotations);
+            Run("Field trace Initialize LM hides short password and preserves context", FieldDiagnosticsTests.FieldTraceInitializeLmShortCredentials);
+            Run("Diagnostic bundle full journal handles missing files", FieldDiagnosticsTests.DiagnosticBundleFullJournalHandlesMissingFiles);
 
             if (_failures == 0)
             {

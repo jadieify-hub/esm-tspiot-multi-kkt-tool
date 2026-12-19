@@ -344,6 +344,11 @@ namespace EsmTspiot.WinForms.Shared
         {
             if (IsDisposed || Disposing) throw new OperationCanceledException();
             _connectedKkts.Add(lease.Identity.KktSerial, lease);
+            TraceDecision("VCOM удержан: ККТ " + (lease.Identity.KktSerial ?? string.Empty) +
+                " · ИНН " + (lease.Identity.OrganizationInn ?? string.Empty) +
+                " · COM " + (lease.Identity.PortName ?? string.Empty) +
+                " · модель " + (lease.Identity.ModelName ?? string.Empty) +
+                " · прошивка " + (lease.Identity.FirmwareVersion ?? string.Empty) + ".");
         }
 
         internal void ReleaseKktConnections()
@@ -426,6 +431,7 @@ namespace EsmTspiot.WinForms.Shared
                 if (!IsDisposed && !Disposing)
                 {
                     _statusLabel.Text = "Операция отменена.";
+                    TraceDecision("Операция отменена: " + (startMessage ?? string.Empty));
                     Log("Операция на вкладке ЛМ ЧЗ отменена.\r\n\r\n");
                 }
             }
@@ -434,6 +440,8 @@ namespace EsmTspiot.WinForms.Shared
                 if (!IsDisposed && !Disposing)
                 {
                     string message = SensitiveDataMasker.Mask(ex.Message);
+                    TraceDecision("Операция завершилась ошибкой: " + (startMessage ?? string.Empty) +
+                        "; причина: " + message);
                     _statusLabel.Text = "Ошибка: " + message;
                     Log("Ошибка на вкладке ЛМ ЧЗ: " + message + "\r\n\r\n");
                     if (DetailLogger != null)
@@ -483,6 +491,8 @@ namespace EsmTspiot.WinForms.Shared
             if (missing.Count == 0) return;
 
             _statusLabel.Text = "Проверяем ККТ через драйвер АТОЛ…";
+            TraceDecision("VCOM-проверка недоступных ККТ (2003): " +
+                string.Join(", ", new List<string>(missing.Keys).ToArray()));
             var coordinator = new SequentialKktRegistrationCoordinator(_apiClient, KktConnections);
             var scan = await coordinator.DiscoverAsync(url, null, cancellation, async device =>
             {
@@ -497,7 +507,12 @@ namespace EsmTspiot.WinForms.Shared
                 discovery.Items.Add(item);
                 Log("ККТ " + device.KktSerial + " · регистрация подтверждена ЕСМ через VCOM.\r\n");
             });
-            if (!scan.IsValid) Log("Проверка VCOM: " + SensitiveDataMasker.Mask(scan.ErrorMessage) + "\r\n");
+            if (!scan.IsValid)
+            {
+                TraceDecision("VCOM-проверка не подтвердила ККТ: " +
+                    SensitiveDataMasker.Mask(scan.ErrorMessage));
+                Log("Проверка VCOM: " + SensitiveDataMasker.Mask(scan.ErrorMessage) + "\r\n");
+            }
         }
 
         private Task RefreshCoreAsync(CancellationToken cancellationToken)
@@ -996,6 +1011,77 @@ namespace EsmTspiot.WinForms.Shared
             {
                 _logger(SensitiveDataMasker.Mask(text));
             }
+        }
+
+        private static int _traceEnvironmentState;
+
+        private static void TraceDecision(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                FieldTrace.Decision(text);
+            }
+            catch
+            {
+            }
+        }
+
+        private static string TraceKktBasic(LmGatewayKkt kkt)
+        {
+            if (kkt == null) return "ККТ не указана";
+            return "ККТ " + (kkt.KktSerial ?? string.Empty) +
+                " · ИНН " + (kkt.KktInn ?? string.Empty) +
+                " · порт ПО " + (kkt.SoftPort ?? string.Empty) +
+                " · порт ЕСМ " + (kkt.Port ?? string.Empty);
+        }
+
+        private string TraceKktCom(LmGatewayKkt kkt)
+        {
+            string com = "не удерживается";
+            if (kkt != null && !string.IsNullOrEmpty(kkt.KktSerial))
+            {
+                IKktConnectionLease lease;
+                if (_connectedKkts.TryGetValue(kkt.KktSerial, out lease) &&
+                    lease != null && lease.Identity != null &&
+                    !string.IsNullOrWhiteSpace(lease.Identity.PortName))
+                {
+                    com = lease.Identity.PortName.Trim();
+                }
+            }
+            return TraceKktBasic(kkt) + " · COM " + com;
+        }
+
+        private static void TraceEnvironmentOnce()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _traceEnvironmentState, 1) != 0) return;
+            string app = string.Empty;
+            try { app = Application.ProductVersion; }
+            catch { }
+            string os = Environment.OSVersion == null ? string.Empty : Environment.OSVersion.VersionString;
+            string runtime = Environment.Version == null ? string.Empty : Environment.Version.ToString();
+            TraceDecision("Среда: MultiKKT " + app + ", ОС " + os + ", .NET " + runtime +
+                ", " + (IntPtr.Size == 8 ? "x64" : "x86") + ".");
+        }
+
+        private string TraceMsiSelection()
+        {
+            if (_localModuleInstallerSelection == null) return "MSI не выбран";
+            return "MSI " + (_localModuleInstallerSelection.FileName ?? string.Empty) +
+                " версии " + (_localModuleInstallerSelection.ProductVersion ?? string.Empty);
+        }
+
+        private static string TraceCatalogEntry(LmCatalogEntry entry)
+        {
+            if (entry == null) return "ЛМ без данных";
+            return (entry.Endpoint ?? string.Empty) +
+                " (служба " + (entry.ServiceName ?? string.Empty) +
+                ", ИНН ЛМ " + (entry.Inn ?? string.Empty) +
+                ", ИНН учёта " + (entry.InventoryInn ?? string.Empty) +
+                ", состояние " + (entry.ApiState ?? string.Empty) +
+                ", версия " + (entry.Version ?? string.Empty) +
+                ", доступен " + (entry.IsAvailable ? "да" : "нет") +
+                (string.IsNullOrEmpty(entry.CheckIssue) ? string.Empty : ", причина " + entry.CheckIssue) + ")";
         }
 
         /// <summary>

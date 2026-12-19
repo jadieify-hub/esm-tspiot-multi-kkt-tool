@@ -174,6 +174,8 @@ namespace EsmTspiot.WinForms.Shared
             }
             catch (Exception ex)
             {
+                TraceDecision("Выбор MSI ЛМ ЧЗ: ошибка проверки — " + ex.GetType().Name +
+                    ": " + SensitiveDataMasker.Mask(ex.Message));
                 MessageBox.Show(
                     owner ?? this,
                     SensitiveDataMasker.Mask(ex.Message),
@@ -187,6 +189,7 @@ namespace EsmTspiot.WinForms.Shared
             SaveInstallerPaths();
             RaiseInstallerSelectionChanged();
             UpdateActionState();
+            TraceDecision("Выбран MSI ЛМ ЧЗ: " + TraceMsiSelection() + ".");
             return true;
         }
 
@@ -208,12 +211,18 @@ namespace EsmTspiot.WinForms.Shared
             LocalModuleInstallerSelection selected =
                 LocalModuleInstallerPicker.ConfirmForInstallation(
                     owner ?? this, _localModuleInstallerSelection, planText);
-            if (selected == null) return false;
+            if (selected == null)
+            {
+                TraceDecision("Подтверждение MSI ЛМ ЧЗ для установки: отменено оператором; " +
+                    TraceMsiSelection() + ".");
+                return false;
+            }
             _localModuleInstallerSelection = selected;
             ApplyLocalModuleInstallerSelection();
             SaveInstallerPaths();
             RaiseInstallerSelectionChanged();
             UpdateActionState();
+            TraceDecision("Подтверждение MSI ЛМ ЧЗ для установки: " + TraceMsiSelection() + ".");
             return true;
         }
 
@@ -786,9 +795,13 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Confirmation == null)
                 {
+                    TraceDecision("Удаление комплекта ЛМ ЧЗ: отменено оператором; ККТ " +
+                        (item.KktSerial ?? string.Empty) + ".");
                     return;
                 }
                 LmRemovalConfirmation confirmation = dialog.Confirmation;
+                TraceDecision("Удаление комплекта ЛМ ЧЗ: старт; ККТ " + (item.KktSerial ?? string.Empty) +
+                    " · служба " + (item.ServiceName ?? string.Empty) + ".");
                 string operationId = Guid.NewGuid().ToString("N");
                 string hash = ComputeRemovalHash(confirmation, operationId);
                 await RunOperationAsync(
@@ -809,6 +822,10 @@ namespace EsmTspiot.WinForms.Shared
         {
             LmGatewayLifecycleResult result = await _removalWorkflow.RemoveAsync(
                 new[] { item }, confirmation, operationId, hash, cancellation);
+            TraceDecision("Удаление комплекта ЛМ ЧЗ: итог; ККТ " + (item.KktSerial ?? string.Empty) +
+                " · статус " + result.Status + " · служба " + result.ServiceStatus +
+                " · привязка " + result.BindingStatus +
+                " · " + SensitiveDataMasker.Mask(result.Details));
             _statusLabel.Text = result.Details;
             Log(item.KktSerial + ": " + result.Details + "\r\n");
             if (result.Status == LmGatewayLifecycleStatus.RemovedLocalArtifactsBindingRetained)
@@ -989,6 +1006,8 @@ namespace EsmTspiot.WinForms.Shared
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
+                TraceDecision("Завершение очистки комплекта: отменено оператором; ККТ " +
+                    (item.KktSerial ?? string.Empty) + ".");
                 return Task.FromResult(0);
             }
             LmCleanupConfirmation confirmation = new LmCleanupConfirmation
@@ -1017,6 +1036,8 @@ namespace EsmTspiot.WinForms.Shared
         {
             LmGatewayLifecycleResult result = await _removalWorkflow.CleanupAsync(
                 new[] { item }, confirmation, operationId, hash, cancellation);
+            TraceDecision("Завершение очистки комплекта: итог; ККТ " + (item.KktSerial ?? string.Empty) +
+                " · статус " + result.Status + " · " + SensitiveDataMasker.Mask(result.Details));
             _statusLabel.Text = result.Details;
             Log(item.KktSerial + ": " + result.Details + "\r\n");
             await RefreshCoreAsync(CancellationToken.None);

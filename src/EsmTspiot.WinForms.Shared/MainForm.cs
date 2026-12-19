@@ -44,6 +44,8 @@ namespace EsmTspiot.WinForms.Shared
         private readonly Button _refreshInstancesButton = new Button();
         private readonly Button _refreshManualInstancesButton = new Button();
         private readonly Button _copyDiagnosticsButton = new Button();
+        private readonly Button _copyFullJournalButton = new Button();
+        private readonly Button _collectDiagnosticsButton = new Button();
         private readonly Button _openLogFolderButton = new Button();
         private readonly DataGridView _instancesGrid = new DataGridView();
         private readonly DataGridView _manualInstancesGrid = new DataGridView();
@@ -67,6 +69,8 @@ namespace EsmTspiot.WinForms.Shared
         private readonly IList<Button> _actionButtons = new List<Button>();
         private string _lastControlModulePath = string.Empty;
         private bool _fileLogErrorShown;
+        private bool _diagnosticsCollecting;
+        private bool _copyingFullJournal;
         private bool _busy;
         private bool _frontolWriteInProgress;
         private System.Threading.CancellationTokenSource _automaticCancellation;
@@ -84,6 +88,7 @@ namespace EsmTspiot.WinForms.Shared
 
         public MainForm(TspiotApiClient client, IKktConnectionProvider connections)
         {
+            FieldTrace.Start(_fileLogSink);
             _lmGatewayTab = _instancesTab;
             if (client == null) throw new ArgumentNullException("client");
             if (connections == null) throw new ArgumentNullException("connections");
@@ -514,16 +519,17 @@ namespace EsmTspiot.WinForms.Shared
             table.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
             FlowLayoutPanel toolbar = new FlowLayoutPanel();
-            toolbar.Dock = DockStyle.Top;
+            toolbar.Dock = DockStyle.Fill;
             toolbar.AutoSize = true;
+            toolbar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             toolbar.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
             toolbar.WrapContents = true;
 
-            _copyDiagnosticsButton.Text = "Скопировать диагностику";
+            _copyDiagnosticsButton.Text = "Копировать без реквизитов";
             OperatorTheme.Button(_copyDiagnosticsButton, false);
             _copyDiagnosticsButton.AutoSize = true;
             _copyDiagnosticsButton.Height = 29;
-            _copyDiagnosticsButton.Margin = Padding.Empty;
+            _copyDiagnosticsButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
             _copyDiagnosticsButton.Click += CopyMaskedDiagnostics;
             ToolTip diagnosticsTip = new ToolTip();
             diagnosticsTip.SetToolTip(_copyDiagnosticsButton, "Копирует журнал с замаскированными ИНН, ФН и серийными номерами.");
@@ -532,10 +538,35 @@ namespace EsmTspiot.WinForms.Shared
             OperatorTheme.Button(_openLogFolderButton, false);
             _openLogFolderButton.AutoSize = true;
             _openLogFolderButton.Height = 29;
-            _openLogFolderButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 0);
+            _openLogFolderButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
             _openLogFolderButton.Click += delegate { OpenLogFolder(); };
-            toolbar.Controls.Add(_openLogFolderButton);
+
+            _copyFullJournalButton.Text = "Копировать весь журнал";
+            _copyFullJournalButton.Name = "copy-full-journal-button";
+            _copyFullJournalButton.AccessibleName = "Копировать весь журнал";
+            OperatorTheme.Button(_copyFullJournalButton, false);
+            _copyFullJournalButton.AutoSize = true;
+            _copyFullJournalButton.Height = 29;
+            _copyFullJournalButton.Margin = Padding.Empty;
+            _copyFullJournalButton.Click += async delegate { await CopyFullJournalAsync(); };
+            diagnosticsTip.SetToolTip(_copyFullJournalButton,
+                "Копирует целиком журналы MultiKKT и HTTP текущего запуска с заголовками. Секреты скрыты, ИНН и серийные номера сохранены.");
+
+            _collectDiagnosticsButton.Text = "Собрать диагностику";
+            _collectDiagnosticsButton.Name = "collect-diagnostics-button";
+            _collectDiagnosticsButton.AccessibleName = "Собрать диагностику";
+            OperatorTheme.Button(_collectDiagnosticsButton, false);
+            _collectDiagnosticsButton.AutoSize = true;
+            _collectDiagnosticsButton.Height = 29;
+            _collectDiagnosticsButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
+            _collectDiagnosticsButton.Click += async delegate { await CollectDiagnosticsAsync(); };
+            diagnosticsTip.SetToolTip(_collectDiagnosticsButton,
+                "Собирает один локальный ZIP с журналами и очищенными конфигами. Данные никуда не отправляются.");
+
+            toolbar.Controls.Add(_copyFullJournalButton);
+            toolbar.Controls.Add(_collectDiagnosticsButton);
             toolbar.Controls.Add(_copyDiagnosticsButton);
+            toolbar.Controls.Add(_openLogFolderButton);
 
             _logTextBox.Dock = DockStyle.Fill;
             _logTextBox.Margin = Padding.Empty;
@@ -552,6 +583,13 @@ namespace EsmTspiot.WinForms.Shared
 
             table.Controls.Add(toolbar, 0, 0);
             table.Controls.Add(_logTextBox, 0, 1);
+            table.SizeChanged += delegate
+            {
+                if (table.ClientSize.Width > 0)
+                {
+                    toolbar.MaximumSize = new Size(table.ClientSize.Width, 0);
+                }
+            };
             return table;
         }
 
@@ -1931,6 +1969,203 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
+        private async Task CopyFullJournalAsync()
+        {
+            if (_copyingFullJournal) return;
+            _copyingFullJournal = true;
+            _copyFullJournalButton.Enabled = false;
+            try
+            {
+                string mainPath = _fileLogSink.LogFilePath;
+                string httpPath = FieldTrace.HttpLogPath;
+                string text;
+                bool partial = false;
+                string notice = string.Empty;
+                try
+                {
+                    text = await Task.Run(delegate
+                    {
+                        bool isPartial;
+                        string partialNotice;
+                        string journal = DiagnosticBundle.ReadFullJournal(mainPath, httpPath,
+                            out isPartial, out partialNotice);
+                        partial = isPartial;
+                        notice = partialNotice;
+                        return journal;
+                    });
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed && !Disposing)
+                    {
+                        ShowJournalMessage(
+                            "Не удалось прочитать полный журнал: " + ex.Message +
+                            "\r\nБуфер обмена не изменён.",
+                            "Копировать весь журнал", MessageBoxIcon.Error);
+                    }
+                    return;
+                }
+                if (IsDisposed || Disposing) return;
+                bool copied = false;
+                for (int attempt = 0; attempt < 3 && !copied; attempt++)
+                {
+                    try
+                    {
+                        Clipboard.SetText(text, TextDataFormat.UnicodeText);
+                        copied = true;
+                    }
+                    catch (System.Runtime.InteropServices.ExternalException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!IsDisposed && !Disposing)
+                        {
+                            ShowJournalMessage(
+                                "Не удалось скопировать полный журнал в буфер обмена: " + ex.Message,
+                                "Копировать весь журнал", MessageBoxIcon.Error);
+                        }
+                        return;
+                    }
+                    if (!copied && attempt < 2) await Task.Delay(60);
+                }
+                if (IsDisposed || Disposing) return;
+                if (!copied)
+                {
+                    ShowJournalMessage(
+                        "Буфер обмена занят другим приложением. Полный журнал не скопирован; повторите попытку.",
+                        "Копировать весь журнал", MessageBoxIcon.Warning);
+                    return;
+                }
+                if (partial)
+                {
+                    string warning = "Скопирован неполный журнал: " + notice +
+                        " Пометка добавлена в текст скопированного журнала.";
+                    AppendLog(warning + "\r\n\r\n");
+                    ShowJournalMessage(warning, "Копировать весь журнал", MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    AppendLog("Полный журнал текущего запуска скопирован в буфер обмена. Секреты скрыты, ИНН и серийные номера сохранены.\r\n\r\n");
+                }
+            }
+            finally
+            {
+                _copyingFullJournal = false;
+                if (!IsDisposed && !Disposing) _copyFullJournalButton.Enabled = true;
+            }
+        }
+
+        private void ShowJournalMessage(string text, string title, MessageBoxIcon icon)
+        {
+            IWin32Window owner = _journalWindow != null && _journalWindow.Visible
+                ? (IWin32Window)_journalWindow : this;
+            MessageBox.Show(owner, text, title, MessageBoxButtons.OK, icon);
+        }
+
+        private async Task CollectDiagnosticsAsync()
+        {
+            if (_diagnosticsCollecting) return;
+            string destination;
+            using (SaveFileDialog dialog = new SaveFileDialog())
+            {
+                dialog.Title = "Собрать диагностику";
+                dialog.Filter = "ZIP-архив диагностики (*.zip)|*.zip";
+                dialog.DefaultExt = "zip";
+                dialog.AddExtension = true;
+                dialog.OverwritePrompt = true;
+                dialog.FileName = "MultiKKT-diagnostics_" +
+                    DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip";
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (!string.IsNullOrEmpty(desktop)) dialog.InitialDirectory = desktop;
+                IWin32Window owner = _journalWindow != null && _journalWindow.Visible
+                    ? (IWin32Window)_journalWindow : this;
+                if (dialog.ShowDialog(owner) != DialogResult.OK) return;
+                destination = dialog.FileName;
+            }
+            if (string.IsNullOrWhiteSpace(destination)) return;
+            _diagnosticsCollecting = true;
+            _collectDiagnosticsButton.Enabled = false;
+            try
+            {
+                DiagnosticBundleOptions options = DiagnosticBundleOptions.CreateDefault(
+                    _fileLogSink.LogFilePath,
+                    FieldTrace.HttpLogPath,
+                    GetApplicationVersion());
+                DiagnosticBundleResult result = await Task.Run(delegate
+                {
+                    return DiagnosticBundle.Create(destination, options);
+                });
+                if (IsDisposed || Disposing) return;
+                string message = FormatDiagnosticBundleMessage(result);
+                AppendLog("Диагностика сохранена: " + result.ZipPath + "\r\n\r\n");
+                ShowJournalMessage(message, "Собрать диагностику",
+                    result.IsComplete ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    ShowJournalMessage(
+                        "Не удалось собрать диагностику: " + ex.Message,
+                        "Собрать диагностику", MessageBoxIcon.Error);
+                }
+            }
+            finally
+            {
+                _diagnosticsCollecting = false;
+                if (!IsDisposed && !Disposing) _collectDiagnosticsButton.Enabled = true;
+            }
+        }
+
+        private static string GetApplicationVersion()
+        {
+            try
+            {
+                var version = (System.Reflection.AssemblyInformationalVersionAttribute)
+                    Attribute.GetCustomAttribute(typeof(MainForm).Assembly,
+                        typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+                if (version != null && !string.IsNullOrWhiteSpace(version.InformationalVersion))
+                    return version.InformationalVersion;
+                Version assemblyVersion = typeof(MainForm).Assembly.GetName().Version;
+                return assemblyVersion != null ? assemblyVersion.ToString() : string.Empty;
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string FormatDiagnosticBundleMessage(DiagnosticBundleResult result)
+        {
+            StringBuilder builder = new StringBuilder();
+            builder.AppendLine(result.IsComplete
+                ? "Диагностика собрана."
+                : "Диагностика собрана частично: набор неполный.");
+            builder.AppendLine("ZIP: " + result.ZipPath);
+            builder.AppendLine("Файлов: " + result.Entries.Count.ToString() +
+                ", объём: " + result.TotalCollectedBytes.ToString() + " байт" +
+                ", внешние данные: " + result.ExternalBytes.ToString() + " байт.");
+            if (result.Missing.Count > 0)
+            {
+                builder.AppendLine("Не найдено: " + result.Missing.Count.ToString());
+                for (int i = 0; i < result.Missing.Count && i < 6; i++)
+                    builder.AppendLine("  - " + result.Missing[i].ToString());
+                if (result.Missing.Count > 6)
+                    builder.AppendLine("  ... ещё " + (result.Missing.Count - 6).ToString());
+            }
+            if (result.Skipped.Count > 0)
+            {
+                builder.AppendLine("Пропущено: " + result.Skipped.Count.ToString());
+                for (int i = 0; i < result.Skipped.Count && i < 6; i++)
+                    builder.AppendLine("  - " + result.Skipped[i].ToString());
+                if (result.Skipped.Count > 6)
+                    builder.AppendLine("  ... ещё " + (result.Skipped.Count - 6).ToString());
+            }
+            builder.Append("Подробная сводка: " + result.SummaryArchivePath + " внутри архива.");
+            return builder.ToString();
+        }
+
         private void OpenLogFolder()
         {
             try
@@ -2430,7 +2665,7 @@ namespace EsmTspiot.WinForms.Shared
             _logTextBox.Select(_logTextBox.TextLength, 0);
             _logTextBox.ScrollToCaret();
 
-            if (!_fileLogSink.TryAppend(value) && !_fileLogErrorShown)
+            if (!_fileLogSink.TryAppend(FieldTrace.Mask(value)) && !_fileLogErrorShown)
             {
                 _fileLogErrorShown = true;
                 _logTextBox.AppendText("Не удалось записать файловый журнал. Работа программы продолжена.\r\n\r\n");
@@ -2442,7 +2677,7 @@ namespace EsmTspiot.WinForms.Shared
         // маскированием, что и остальная диагностика.
         private void AppendDetailToFile(string text)
         {
-            _fileLogSink.TryAppend(DiagnosticMasker.Mask(text));
+            _fileLogSink.TryAppend(FieldTrace.Mask(DiagnosticMasker.Mask(text)));
         }
 
         internal static Rectangle StartupBounds(Rectangle area, int dpi)

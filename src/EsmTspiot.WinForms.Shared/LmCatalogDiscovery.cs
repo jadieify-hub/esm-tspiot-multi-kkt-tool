@@ -15,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
+using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
 
@@ -287,31 +288,86 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     using (var request = new HttpRequestMessage(HttpMethod.Get, "http://" + item.Endpoint + path))
                     {
+                        string basic = null;
                         if (credentials != null && !string.IsNullOrEmpty(credentials.Login))
                         {
-                            string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                            basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
                                 credentials.Login + ":" + credentials.Password));
                             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
                         }
-                        using (HttpResponseMessage reply = await StatusClient.SendAsync(request, cancellation).ConfigureAwait(false))
+                        long traceId = FieldTrace.BeginHttp("LmCatalog.Status",
+                            item.InstanceId ?? item.InventoryInn, "GET",
+                            request.RequestUri.AbsoluteUri, null,
+                            basic == null ? null : new[] { basic });
+                        int statusCode = 0;
+                        string reasonPhrase = null;
+                        string responseBody = null;
+                        string outcome = "completed";
+                        Exception traceError = null;
+                        try
                         {
-                            if (reply.StatusCode == HttpStatusCode.NotFound ||
-                                reply.StatusCode == HttpStatusCode.MethodNotAllowed)
-                                continue;
-                            if (reply.StatusCode == HttpStatusCode.Unauthorized || reply.StatusCode == HttpStatusCode.Forbidden)
+                            using (HttpResponseMessage reply = await StatusClient.SendAsync(request, cancellation).ConfigureAwait(false))
                             {
-                                item.RequiresCredentials = true;
-                                item.CheckIssue = "Требуются учётные данные ЛМ";
+                                statusCode = (int)reply.StatusCode;
+                                reasonPhrase = reply.ReasonPhrase;
+                                if (reply.StatusCode == HttpStatusCode.NotFound ||
+                                    reply.StatusCode == HttpStatusCode.MethodNotAllowed)
+                                {
+                                    if (traceId != 0)
+                                        responseBody = await TryReadTraceBodyAsync(reply).ConfigureAwait(false);
+                                    continue;
+                                }
+                                if (reply.StatusCode == HttpStatusCode.Unauthorized || reply.StatusCode == HttpStatusCode.Forbidden)
+                                {
+                                    if (traceId != 0)
+                                        responseBody = await TryReadTraceBodyAsync(reply).ConfigureAwait(false);
+                                    item.RequiresCredentials = true;
+                                    item.CheckIssue = "Требуются учётные данные ЛМ";
+                                }
+                                else if (!reply.IsSuccessStatusCode)
+                                {
+                                    if (traceId != 0)
+                                        responseBody = await TryReadTraceBodyAsync(reply).ConfigureAwait(false);
+                                    item.CheckIssue = "API вернул HTTP " + (int)reply.StatusCode;
+                                }
+                                else if (traceId == 0)
+                                {
+                                    using (Stream stream = await reply.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                        if (!ReadStatus(stream, item))
+                                            item.CheckIssue = "Ответ API не соответствует статусу ЛМ";
+                                }
+                                else
+                                {
+                                    byte[] payload = await reply.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                                    responseBody = Encoding.UTF8.GetString(payload);
+                                    using (Stream stream = new MemoryStream(payload))
+                                        if (!ReadStatus(stream, item))
+                                            item.CheckIssue = "Ответ API не соответствует статусу ЛМ";
+                                }
+                                return;
                             }
-                            else if (!reply.IsSuccessStatusCode)
-                                item.CheckIssue = "API вернул HTTP " + (int)reply.StatusCode;
-                            else
+                        }
+                        catch (OperationCanceledException ex)
+                        {
+                            outcome = cancellation.IsCancellationRequested ? "cancelled" : "timeout";
+                            traceError = ex;
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            outcome = "exception";
+                            traceError = ex;
+                            throw;
+                        }
+                        finally
+                        {
+                            if (traceId != 0)
                             {
-                                using (Stream stream = await reply.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                                    if (!ReadStatus(stream, item))
-                                        item.CheckIssue = "Ответ API не соответствует статусу ЛМ";
+                                string unavailable = responseBody != null ? null :
+                                    (statusCode == 0 ? "ответ не получен" : "тело ответа недоступно");
+                                FieldTrace.EndHttp(traceId, statusCode, reasonPhrase, responseBody,
+                                    outcome, traceError, unavailable);
                             }
-                            return;
                         }
                     }
                 }
@@ -330,6 +386,20 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (!IsSourceError(ex)) throw;
                 item.CheckIssue = "Не удалось прочитать статус ЛМ";
+            }
+        }
+
+        private static async Task<string> TryReadTraceBodyAsync(HttpResponseMessage reply)
+        {
+            try
+            {
+                if (reply == null || reply.Content == null) return string.Empty;
+                byte[] payload = await reply.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                return Encoding.UTF8.GetString(payload);
+            }
+            catch
+            {
+                return null;
             }
         }
 

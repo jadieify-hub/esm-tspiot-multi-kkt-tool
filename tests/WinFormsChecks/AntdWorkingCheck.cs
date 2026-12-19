@@ -2,7 +2,9 @@ using System;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
+using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Services;
 using EsmTspiot.WinForms.Shared;
 
@@ -20,9 +22,15 @@ public static class AntdWorkingCheck
             typeof(MainForm).GetMethod("ShowJournal", flags).Invoke(form, null);
             var journal = (Form)typeof(MainForm).GetField("_journalWindow", flags).GetValue(form);
             Application.DoEvents();
-            if (copy.Bottom > copy.Parent.ClientSize.Height ||
-                copy.RectangleToScreen(copy.ClientRectangle).IntersectsWith(log.RectangleToScreen(log.ClientRectangle)))
-                throw new Exception("Log toolbar buttons must fit above the log without overlap.");
+            var copyFull = FindControl(journal, "copy-full-journal-button");
+            var collect = FindControl(journal, "collect-diagnostics-button");
+            CheckJournalLayout(journal, log, copy, copyFull, collect);
+            journal.Size = journal.MinimumSize;
+            journal.PerformLayout();
+            Application.DoEvents();
+            CheckJournalLayout(journal, log, copy, copyFull, collect);
+            if (IsGitHubHostedCi())
+                CheckFullJournalCopy(copyFull);
             journal.Close();
             FieldInfo modeField = typeof(MainForm).GetField("_navigation", flags);
             if (modeField == null || !(modeField.GetValue(form) is AntdUI.Segmented))
@@ -60,6 +68,79 @@ public static class AntdWorkingCheck
                 throw new Exception("Workflow-driven navigation must update the visible selector too.");
         }
         CheckScaledSteps();
+    }
+
+    private static Control FindControl(Control parent, string name)
+    {
+        Control[] matches = parent.Controls.Find(name, true);
+        if (matches.Length != 1)
+            throw new Exception("Journal control is missing: " + name);
+        return matches[0];
+    }
+
+    private static void CheckJournalLayout(Form journal, TextBox log, Control copy,
+        Control copyFull, Control collect)
+    {
+        if (copy.Bottom > copy.Parent.ClientSize.Height ||
+            copy.RectangleToScreen(copy.ClientRectangle).IntersectsWith(log.RectangleToScreen(log.ClientRectangle)))
+            throw new Exception("Log toolbar buttons must fit above the log without overlap.");
+        AssertJournalButtonVisible(journal, log, copyFull);
+        AssertJournalButtonVisible(journal, log, collect);
+    }
+
+    private static void AssertJournalButtonVisible(Form journal, TextBox log, Control button)
+    {
+        if (!button.Visible)
+            throw new Exception("Journal button must be visible: " + button.Name);
+        System.Drawing.Rectangle screen = button.RectangleToScreen(button.ClientRectangle);
+        if (!journal.RectangleToScreen(journal.ClientRectangle).Contains(screen))
+            throw new Exception("Journal button is clipped by the journal: " + button.Name);
+        for (Control parent = button.Parent; parent != null; parent = parent.Parent)
+            if (!parent.RectangleToScreen(parent.ClientRectangle).Contains(screen))
+                throw new Exception("Journal button is clipped by its container: " + button.Name);
+        if (screen.IntersectsWith(log.RectangleToScreen(log.ClientRectangle)))
+            throw new Exception("Journal button must not overlap the log: " + button.Name);
+        foreach (Control sibling in button.Parent.Controls)
+            if (sibling != button && sibling.Visible && sibling.Bounds.IntersectsWith(button.Bounds))
+                throw new Exception("Journal buttons must not overlap: " + button.Name);
+    }
+
+    private static bool IsGitHubHostedCi()
+    {
+        return string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true",
+                StringComparison.Ordinal) &&
+            string.Equals(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT"), "github-hosted",
+                StringComparison.Ordinal);
+    }
+
+    private static void CheckFullJournalCopy(Control button)
+    {
+        string marker = "UI-JOURNAL-MARKER-" + Guid.NewGuid().ToString("N");
+        FieldTrace.Decision(marker);
+        string httpMarker = "UI-HTTP-MARKER-" + Guid.NewGuid().ToString("N");
+        long requestId = FieldTrace.BeginHttp("ui-journal-copy", null, "GET",
+            "http://127.0.0.1/" + httpMarker, null);
+        FieldTrace.EndHttp(requestId, 200, "OK",
+            "{\"marker\":\"" + httpMarker + "\"}", "ok");
+        ((AntdUI.Button)button).PerformClick();
+        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+        string text = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            Application.DoEvents();
+            try { text = Clipboard.GetText(); }
+            catch (ExternalException) { text = null; }
+            if (text != null &&
+                text.IndexOf(marker, StringComparison.Ordinal) >= 0 &&
+                text.IndexOf("===== HTTP-журнал =====", StringComparison.Ordinal) >= 0 &&
+                text.IndexOf(httpMarker, StringComparison.Ordinal) >= 0)
+            {
+                Console.WriteLine("FULL_JOURNAL_CLIPBOARD_OK");
+                return;
+            }
+            Thread.Sleep(50);
+        }
+        throw new Exception("Copy full journal must put the log marker and HTTP heading into the clipboard.");
     }
 
     private static void CheckScaledSteps()

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
 
@@ -51,7 +52,27 @@ namespace EsmTspiot.WinForms.Shared
 
         public IList<KktConnectionPort> EnumeratePorts()
         {
-            return _ports.EnumeratePorts();
+            IList<KktConnectionPort> ports = _ports.EnumeratePorts();
+            var names = new List<string>();
+            for (int index = 0; index < ports.Count; index++)
+            {
+                if (ports[index] != null && !string.IsNullOrWhiteSpace(ports[index].PortName))
+                    names.Add(ports[index].PortName.Trim());
+            }
+            Trace("VCOM найдено портов: " + names.Count + (names.Count == 0 ? "." : ": " + string.Join(", ", names.ToArray()) + "."));
+            return ports;
+        }
+
+        private static void Trace(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                FieldTrace.Decision(text);
+            }
+            catch
+            {
+            }
         }
 
         public Task<IKktConnectionLease> OpenAsync(
@@ -65,6 +86,7 @@ namespace EsmTspiot.WinForms.Shared
                 cancellationToken.ThrowIfCancellationRequested();
                 IAtolFptrRuntime runtime = null;
                 bool opened = false;
+                Trace("VCOM открытие: " + portName + " — запуск драйвера АТОЛ.");
                 try
                 {
                     AtolDriverRuntime driverRuntime = _runtimeLocator.Resolve();
@@ -72,24 +94,32 @@ namespace EsmTspiot.WinForms.Shared
                     runtime.Configure(portName, false);
                     runtime.Open();
                     opened = true;
+                    Trace("VCOM " + portName + ": ККТ открыта драйвером.");
                     cancellationToken.ThrowIfCancellationRequested();
                     KktConnectionIdentity identity = runtime.ReadIdentity();
                     if (identity == null || string.IsNullOrWhiteSpace(identity.KktSerial))
                     {
+                        Trace("VCOM " + portName + ": ошибка — драйвер АТОЛ не вернул серийный номер ККТ.");
                         throw new InvalidOperationException(
                             "Драйвер АТОЛ не вернул серийный номер ККТ.");
                     }
                     identity.PortName = portName;
+                    Trace("VCOM " + portName + ": открыта ККТ " + identity.KktSerial +
+                        " · ИНН " + (identity.OrganizationInn ?? string.Empty) +
+                        " · модель " + (identity.ModelName ?? string.Empty) +
+                        " · прошивка " + (identity.FirmwareVersion ?? string.Empty) + ".");
                     return new AtolFptrConnectionLease(runtime, identity);
                 }
                 catch (OperationCanceledException)
                 {
-                    Release(runtime, opened);
+                    Trace("VCOM " + portName + ": открытие отменено.");
+                    Release(runtime, opened, portName, string.Empty, string.Empty);
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    Release(runtime, opened);
+                    Trace("VCOM " + portName + ": ошибка открытия/чтения — " + SafeMessage(ex));
+                    Release(runtime, opened, portName, string.Empty, string.Empty);
                     throw new InvalidOperationException(
                         "Не удалось открыть ККТ через " + portName + ". " +
                         SafeMessage(ex), ex);
@@ -110,16 +140,28 @@ namespace EsmTspiot.WinForms.Shared
             return "COM" + number;
         }
 
-        private static void Release(IAtolFptrRuntime runtime, bool opened)
+        private static void Release(IAtolFptrRuntime runtime, bool opened, string portName,
+            string serial, string inn)
         {
             if (runtime == null) return;
             if (opened)
             {
-                try { runtime.Close(); }
-                catch { }
+                try
+                {
+                    runtime.Close();
+                    Trace("VCOM " + portName + ": ККТ закрыта" +
+                        (string.IsNullOrEmpty(serial) ? string.Empty : " (ККТ " + serial + ", ИНН " + inn + ")") + ".");
+                }
+                catch (Exception ex)
+                {
+                    Trace("VCOM " + portName + ": ошибка закрытия — " + SafeMessage(ex));
+                }
             }
             try { runtime.Destroy(); }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace("VCOM " + portName + ": ошибка освобождения драйвера — " + SafeMessage(ex));
+            }
         }
 
         private static string SafeMessage(Exception exception)
@@ -150,10 +192,25 @@ namespace EsmTspiot.WinForms.Shared
             {
                 IAtolFptrRuntime runtime = Interlocked.Exchange(ref _runtime, null);
                 if (runtime == null) return;
-                try { runtime.Close(); }
-                catch { }
+                KktConnectionIdentity identity = Identity;
+                string portName = identity == null ? string.Empty : (identity.PortName ?? string.Empty);
+                string serial = identity == null ? string.Empty : (identity.KktSerial ?? string.Empty);
+                string inn = identity == null ? string.Empty : (identity.OrganizationInn ?? string.Empty);
+                try
+                {
+                    runtime.Close();
+                    Trace("VCOM " + portName + ": ККТ закрыта" +
+                        (string.IsNullOrEmpty(serial) ? string.Empty : " (ККТ " + serial + ", ИНН " + inn + ")") + ".");
+                }
+                catch (Exception ex)
+                {
+                    Trace("VCOM " + portName + ": ошибка закрытия — " + SafeMessage(ex));
+                }
                 try { runtime.Destroy(); }
-                catch { }
+                catch (Exception ex)
+                {
+                    Trace("VCOM " + portName + ": ошибка освобождения драйвера — " + SafeMessage(ex));
+                }
             }
         }
     }

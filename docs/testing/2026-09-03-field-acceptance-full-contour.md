@@ -1,6 +1,6 @@
-# Полевая приёмка MultiKKT 11.3.71.0: полный кассовый контур
+# Полевая приёмка MultiKKT 11.3.72.0: полный кассовый контур
 
-**Версия программы:** 11.3.71.0 (коммит `33d374d`, выпуск 18.12.2026).
+**Версия программы:** 11.3.72.0 (коммит `33d374d`, выпуск 18.12.2026).
 
 **Статус:** план испытаний, а не отчёт о прохождении. Ни один пункт не считается пройденным до фактического выполнения на стенде и записи результата в форме в конце документа.
 
@@ -8,7 +8,7 @@
 
 Главный принцип приёмки: **успешная установка, подтверждённая привязка, готовность ЛМ и фактическая возможность продажи маркированного товара — четыре разных результата.** Один результат не заменяет другой. Успешная автоматическая сборка или ответ диагностики сами по себе не доказывают работоспособность кассового контура.
 
-Ориентиры по этой версии: [инструкция оператора](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/INSTRUCTION_FOR_DUMMIES.md), [изменения 11.3.71.0](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/docs/releases/11.3.71.0.md). Поведение ниже сверено с исходным кодом версии 11.3.71.0: [GuidedTargets.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.GuidedTargets.cs), [GuidedProof.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.GuidedProof.cs), [MsiLocalModules.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.MsiLocalModules.cs), [FrontolDatabase.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/src/EsmTspiot.WinForms.Shared/FrontolDatabase.cs).
+Ориентиры по этой версии: [инструкция оператора](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/INSTRUCTION_FOR_DUMMIES.md), [изменения 11.3.72.0](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/docs/releases/11.3.72.0.md). Поведение ниже сверено с исходным кодом версии 11.3.72.0: [GuidedTargets.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.GuidedTargets.cs), [GuidedProof.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.GuidedProof.cs), [MsiLocalModules.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/src/EsmTspiot.WinForms.Shared/LmGatewayPage.MsiLocalModules.cs), [FrontolDatabase.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/src/EsmTspiot.WinForms.Shared/FrontolDatabase.cs).
 
 ---
 
@@ -49,7 +49,7 @@
 
 Действия:
 
-1. Скачать ZIP версии 11.3.71.0 из официального релиза.
+1. Скачать ZIP версии 11.3.72.0 из официального релиза.
 2. Проверить SHA-256 архива по файлу контрольных сумм `SHA256SUMS`.
 3. Распаковать архив целиком в новую пустую папку (например, в Downloads); `EsmTspiot.Shared.dll` и папка `Provisioner` должны лежать рядом с EXE.
 4. Запустить `MultiKKT-ESM-TSPioT.exe`.
@@ -133,7 +133,7 @@ Get-NetTCPConnection -State Listen |
 
 ### FA-04. Ложный порт `/api/v2/info` и фактические привязки 5995/6995
 
-**Приоритет: P0. Ключевой регрессионный сценарий версии 11.3.71.0.**
+**Приоритет: P0. Ключевой регрессионный сценарий версии 11.3.72.0.**
 
 Для каждой кассы независимо проверить три источника:
 
@@ -535,7 +535,7 @@ Get-NetTCPConnection -State Listen |
 
 Ниже — ориентиры для разбора журналов, а не универсальные гарантии для любой версии ЕСМ и не доказательство приёмки.
 
-1. **Адрес ЛМ в ЕСМ.** `/api/v2/info` может возвращать `lm.ip`/`lm.port` = `127.0.0.1:5995` для каждой ККТ, включая ту, чей ИНН обслуживает клон на `6995`. В экземплярной конфигурации ЕСМ (`C:\ProgramData\ESP\ESM\um\config_<серийник>.yml`) порта ЛМ может вообще не быть — там только `settings.ldbControl` с портами контроллера; фактическую связку ЕСМ ведёт через контроллер, и его собственное окно показывает ЛМ «Готов к работе». В 11.3.71.0 значение ЕСМ сохраняется для диагностики, но маршрут подтверждается по контроллеру и прямому ответу ЛМ (см. FA-04). Не считайте строку `/api/v2/info` адресом ЛМ и не игнорируйте реальные расхождения контроллера.
+1. **Адрес ЛМ в ЕСМ.** `/api/v2/info` может возвращать `lm.ip`/`lm.port` = `127.0.0.1:5995` для каждой ККТ, включая ту, чей ИНН обслуживает клон на `6995`. В экземплярной конфигурации ЕСМ (`C:\ProgramData\ESP\ESM\um\config_<серийник>.yml`) порта ЛМ может вообще не быть — там только `settings.ldbControl` с портами контроллера; фактическую связку ЕСМ ведёт через контроллер, и его собственное окно показывает ЛМ «Готов к работе». В 11.3.72.0 значение ЕСМ сохраняется для диагностики, но маршрут подтверждается по контроллеру и прямому ответу ЛМ (см. FA-04). Не считайте строку `/api/v2/info` адресом ЛМ и не игнорируйте реальные расхождения контроллера.
 2. **`error 3007: Сервер ЛМ ЧЗ недоступен` в журнале контроллера** вместе с `POST .../api/v2/cis/outCheck ... context canceled`. Это может быть штатная гонка: ЕСМ проверяет марку в режиме `PARALLEL` — одновременно у ГИС МТ (`cdn02.crpt.ru`, таймаут 1,5 с) и у локального ЛМ (2 с). При живом интернете облако отвечает за десятки миллисекунд, ЕСМ берёт его ответ и отменяет локальный запрос; в журнале ЕСМ рядом стоит `ГИС успешно ответил ... отдаем его`. Тревожиться стоит, только если в журнале ЕСМ облако не ответило, а локальная проверка тоже не удалась.
 3. **`connection refused` на порт ЛМ до его запуска.** Во время установки или перезагрузки это может быть временным состоянием. Если оно сохраняется после запуска ЛМ, проверьте службу, фактический порт и повторите настройку контроллера; не считайте такой отказ автоматически безвредным и не объявляйте ЛМ готовым.
 
@@ -568,13 +568,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_release_matrix
 | Automatic finish checks — AT-01..AT-28 (`scripts/verify_automatic_finish.ps1`) | Да |
 | Компактный ZIP и контракт безопасности | Да |
 
-Источники: [run_release_matrix.ps1](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/scripts/run_release_matrix.ps1), [CI Workflow](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/.github/workflows/ci.yml). Не пропускайте UI Checks и упаковку при приёмочном прогоне.
+Источники: [run_release_matrix.ps1](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/scripts/run_release_matrix.ps1), [CI Workflow](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/.github/workflows/ci.yml). Не пропускайте UI Checks и упаковку при приёмочном прогоне.
 
 В текущем рабочем дереве `scripts/verify_automatic_finish.ps1` запускается в текущих CI и `run_release_matrix.ps1` и выполняет автоматические сценарии AT-01..AT-28, включая обязательный AT-16 с постоянной ошибкой 2035. В опубликованном теге `v11.3.68.5` этот скрипт и его запуск в CI/матрице отсутствуют; ссылки на тег выше описывают базовую версию.
 
 ### 12.2. MSI sandbox
 
-На отдельной подготовленной Windows-машине после сборки Release-тестов helper запустить elevated-скрипт [verify_local_module_msi_sandbox.ps1](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/scripts/verify_local_module_msi_sandbox.ps1):
+На отдельной подготовленной Windows-машине после сборки Release-тестов helper запустить elevated-скрипт [verify_local_module_msi_sandbox.ps1](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/scripts/verify_local_module_msi_sandbox.ps1):
 
 ```powershell
 .\scripts\verify_local_module_msi_sandbox.ps1 -MsiPath "C:\Test\LocalModule.msi"
@@ -629,7 +629,7 @@ dotnet run --project tests\EsmTspiot.Operator.Tests\EsmTspiot.Operator.Tests.csp
 
 Граница AT-08: изолированная проверка вызывает `FinishAutomaticModulesAsync` напрямую и подтверждает проброс `OperationCanceledException` из ожидания при сохранении уже подтверждённых результатов и запланированных компонентов; отрисовка UI в неё не входит. Вызывающий код `MainForm.RegisterForAutomaticSetupAsync` перехватывает `OperationCanceledException`, переводит автоматическую настройку в остановленное состояние и сообщает о сохранении выполненных шагов, поэтому проброс исключения на этой границе не является дефектом.
 
-В Shared Tests есть отдельные тесты оркестратора с отложенной инициализацией (`FullAutomaticSetupKeepsLmInitializationDeferred`, `FullAutomaticSetupEndsAfterApplyingSettings`, `LmBindingDoesNotPollReadinessAfterAcceptedSettings`). Они проверяют низкоуровневый этап установки/привязки и не доказывают корректность полного автоматического сценария 11.3.71.0 с финальной фазой инициализации в WinForms; не считайте их заменой AT-01..AT-12 и полевым проверкам. См. также [LmCatalogCheck.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/tests/WinFormsChecks/LmCatalogCheck.cs), [DirectRouteTests.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/tests/EsmTspiot.Shared.Tests/DirectRouteTests.cs), [тесты ServiceProvisioner](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.71.0/tests/EsmTspiot.ServiceProvisioner.Tests/Program.cs).
+В Shared Tests есть отдельные тесты оркестратора с отложенной инициализацией (`FullAutomaticSetupKeepsLmInitializationDeferred`, `FullAutomaticSetupEndsAfterApplyingSettings`, `LmBindingDoesNotPollReadinessAfterAcceptedSettings`). Они проверяют низкоуровневый этап установки/привязки и не доказывают корректность полного автоматического сценария 11.3.72.0 с финальной фазой инициализации в WinForms; не считайте их заменой AT-01..AT-12 и полевым проверкам. См. также [LmCatalogCheck.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/tests/WinFormsChecks/LmCatalogCheck.cs), [DirectRouteTests.cs](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/tests/EsmTspiot.Shared.Tests/DirectRouteTests.cs), [тесты ServiceProvisioner](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/blob/v11.3.72.0/tests/EsmTspiot.ServiceProvisioner.Tests/Program.cs).
 
 ---
 
@@ -658,7 +658,7 @@ dotnet run --project tests\EsmTspiot.Operator.Tests\EsmTspiot.Operator.Tests.csp
 
 | Параметр | Фактическое значение |
 | --- | --- |
-| Версия MultiKKT | 11.3.71.0 |
+| Версия MultiKKT | 11.3.72.0 |
 | Коммит | 33d374d |
 | Версия Windows | |
 | Версия ЕСМ | |

@@ -33,6 +33,11 @@ internal static class LmAutomaticFinishCheck
 
     private static int Main(string[] args)
     {
+        string logDir = Environment.GetEnvironmentVariable("MULTIKKT_TEST_LOG_DIR");
+        if (!string.IsNullOrEmpty(logDir))
+            EsmTspiot.Shared.Logging.FieldTrace.Start(
+                new EsmTspiot.Shared.Logging.FileLogSink(logDir, "decisions.log"));
+
         SynchronizationContext.SetSynchronizationContext(new IsolatedSynchronizationContext());
         string scenario = "all";
         string targetsText = "2,5,10";

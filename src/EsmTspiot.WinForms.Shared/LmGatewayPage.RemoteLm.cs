@@ -35,7 +35,11 @@ namespace EsmTspiot.WinForms.Shared
             SortedDictionary<string, string> stored = ReadRemoteLocalModulesStrict();
             using (LmSetupDialog dialog = new LmSetupDialog(
                 kkts, stored, GetLmCredentialsForEndpoint, SaveLmSetup))
-                return dialog.ShowDialog(owner) == DialogResult.OK;
+            {
+                bool accepted = dialog.ShowDialog(owner) == DialogResult.OK;
+                TraceDecision("Размещение ЛМ ЧЗ: диалог " + (accepted ? "подтверждён." : "отменён оператором."));
+                return accepted;
+            }
         }
 
         public void ShowRemoteLocalModules(IWin32Window owner)
@@ -88,6 +92,9 @@ namespace EsmTspiot.WinForms.Shared
                 _guidedChecks.Remove(kkt.KktSerial);
                 bool create = newModules != null && newModules.Contains(key);
                 if (KktTargetSaved != null) KktTargetSaved(kkt, choices[key], create);
+                TraceDecision("Сохранён выбор ЛМ: " + TraceKktCom(kkt) + " → " +
+                    (create ? "новый ЛМ на этом ПК" : choices[key].Length == 0 ? "автоматически" : choices[key]) +
+                    (create ? " (запланирована установка)" : string.Empty) + ".");
                 Log("Сохранён выбор ЛМ для ККТ " + kkt.KktSerial + ": " +
                     (create ? "новый ЛМ на этом ПК" : choices[key].Length == 0 ? "автоматически" : choices[key]) + ".\r\n");
             }
@@ -106,6 +113,11 @@ namespace EsmTspiot.WinForms.Shared
                 _lmSetupCredentials[LmCredentialKey(pair.Key, pair.Value)] =
                     new LmGatewayCredentials { Login = value.Login, Password = value.Password };
             }
+            var traceChoices = new List<string>();
+            foreach (KeyValuePair<string, string> pair in choices)
+                traceChoices.Add(pair.Key + " → " + (string.IsNullOrEmpty(pair.Value) ? "автоматически" : pair.Value));
+            TraceDecision("Размещение ЛМ ЧЗ сохранено: " + string.Join("; ", traceChoices.ToArray()) +
+                "; настройка компонентов ещё не выполнена.");
             Log("Размещение ЛМ ЧЗ сохранено для ИНН: " +
                 string.Join(", ", new List<string>(choices.Keys).ToArray()) +
                 ". Настройка компонентов ещё не выполнена.\r\n");

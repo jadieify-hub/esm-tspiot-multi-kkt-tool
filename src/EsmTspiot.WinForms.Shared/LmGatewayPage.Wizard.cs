@@ -207,12 +207,16 @@ namespace EsmTspiot.WinForms.Shared
                     if (!string.Equals(destination, ValidateAndReadBaseUrl(), StringComparison.Ordinal))
                         throw new InvalidOperationException("Адрес ЕСМ изменён. Обновите список ККТ.");
                     var create = _overviewLmEditor.NewModule ? new HashSet<string> { key } : null;
+                    TraceDecision("Изменение ЛМ в обзоре: " + TraceKktCom(expected) +
+                        " · " + (apply ? "сохранить и применить" : "сохранить без установки") +
+                        " · " + (create != null ? "новый ЛМ на этом ПК" :
+                            string.IsNullOrEmpty(endpoints[key]) ? "автоматически" : endpoints[key]) + ".");
                     SaveKktTargets(new[] { expected }, endpoints, credentials, newModules: create);
                     DisposeOverviewLmEditor();
                     _statusLabel.Text = "ККТ " + expected.KktSerial + " · выбор ЛМ сохранён до закрытия MultiKKT.";
                     _selectionReport.Record(expected.KktSerial, "Выбор ЛМ", "Выбор сохранён до закрытия MultiKKT",
                         "ККТ " + expected.KktSerial + " · " + (create != null ? "Новый ЛМ на этом ПК"
-                            : endpoints[key].Length == 0 ? "Авто" : endpoints[key]));
+                            : string.IsNullOrEmpty(endpoints[key]) ? "Авто" : endpoints[key]));
                     if (!apply) return;
                     LmGatewayKkt actual = await ReadDiagnosticKktAsync(destination, expected.KktSerial, cancellation);
                     if (!SameRegisteredKkt(expected, actual))
@@ -259,9 +263,24 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
                 LmGatewayTarget expected;
                 _appliedLmTargets.TryGetValue(serial, out expected);
+                string expectedTarget = expected == null ? GuidedTarget(selected)
+                    : LocalModuleTargetAddress.Key(expected.Address, expected.Port);
+                TraceEnvironmentOnce();
+                TraceDecision("Диагностика ККТ: старт; " + TraceKktCom(selected) +
+                    " · ЕСМ " + (selected.EsmVersion ?? string.Empty) +
+                    " · ожидаемый ЛМ " + expectedTarget + ".");
                 LmGatewayReadbackObservation observation = await ReadDisplayedModuleAsync(baseUrl, selected,
-                    expected == null ? GuidedTarget(selected) : LocalModuleTargetAddress.Key(expected.Address, expected.Port),
+                    expectedTarget,
                     cancellation);
+                TraceDecision("Диагностика ККТ: итог; " + TraceKktCom(selected) +
+                    " · ожидался ЛМ " + expectedTarget +
+                    " · фактически ЛМ " + (observation.LmAddress ?? string.Empty) + ":" + (observation.LmPort ?? string.Empty) +
+                    " · состояние " + ObservedModuleState(observation) +
+                    (string.IsNullOrEmpty(observation.LmVersion) ? string.Empty : " · версия " + observation.LmVersion) +
+                    " · ответ ЕСМ доступен=" + observation.IsAvailable +
+                    " · личность совпала=" + observation.IdentityMatches +
+                    " · конфигурация ЛМ=" + observation.HasLmConfiguration +
+                    " · " + SensitiveDataMasker.Mask(observation.Details));
                 var text = new StringBuilder();
                 text.AppendLine("ККТ " + serial + " · ИНН " + selected.KktInn);
                 text.AppendLine("ЕСМ доступен. ККТ зарегистрирована.");
@@ -365,6 +384,9 @@ namespace EsmTspiot.WinForms.Shared
             if (!string.IsNullOrEmpty(address))
                 return RunOperationAsync(async delegate(CancellationToken cancellation)
                 {
+                    TraceEnvironmentOnce();
+                    TraceDecision("Прямая проверка ЛМ: старт; ККТ " + (issue.InstanceId ?? string.Empty) +
+                        " · адрес " + address + ".");
                     var link = new LmCatalogReference { KktSerial = issue.InstanceId, Endpoint = address };
                     var result = await new LmCatalogDiscovery().DiscoverAsync(new[] { link },
                         ep => _guidedCatalog == null ? null : _guidedCatalog.GetCredentials(ep),
@@ -379,6 +401,9 @@ namespace EsmTspiot.WinForms.Shared
                             if (issue.LastKnown != null && !string.IsNullOrEmpty(item.Inn) && item.Inn != issue.LastKnown.Inn)
                                 state += " · отличается от сохранённого ИНН ККТ";
                         }
+                    TraceDecision("Прямая проверка ЛМ: итог; ККТ " + (issue.InstanceId ?? string.Empty) +
+                        " · адрес " + address + " · состояние " + SensitiveDataMasker.Mask(state) +
+                        " · привязка через ЕСМ не проверялась.");
                     string report = "API ЛМ " + address + " · " + state + ". Привязка через ЕСМ не проверялась.";
                     _selectionReport.Record(issue.InstanceId, "Прямая проверка ЛМ", report, report);
                     _statusLabel.Text = report;
@@ -408,11 +433,20 @@ namespace EsmTspiot.WinForms.Shared
                     LmCatalog.Normalize(link.Endpoint) == target)
                     related.Add(link.KktSerial);
             string affected = related.Count > 0 ? "\r\nДругие кассы с этим ЛМ — " + string.Join(", ", related) : "";
+            TraceEnvironmentOnce();
             if (MessageBox.Show(this,
                 "Запустить инициализацию ЛМ ЧЗ через ЕСМ кассы " + kkt.KktSerial +
                 " (ИНН " + kkt.KktInn + ")?" + affected,
                 title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                TraceDecision("Ручная инициализация ЛМ: отменена оператором; " + TraceKktCom(kkt) +
+                    " · ЛМ " + (target ?? string.Empty) + ".");
+                return;
+            }
+            TraceDecision("Ручная инициализация ЛМ: старт; " + TraceKktCom(kkt) +
+                " · ЛМ " + (target ?? string.Empty) +
+                " · ЕСМ " + (kkt.EsmVersion ?? string.Empty) + ".");
 
             ++_guidedRevision;
             ApiResponse initResponse = null;
@@ -429,8 +463,15 @@ namespace EsmTspiot.WinForms.Shared
                         throw new InvalidOperationException("Не подтверждён адрес ЛМ для этой кассы. Проверьте привязку к ЕСМ.");
                     string conflict = await CheckOtherLmRoutesAsync(baseUrl, selected, target,
                         CopyRegisteredSessionKkts(), null, cancellation);
-                    if (conflict != null) throw new InvalidOperationException("Инициализация остановлена. " + conflict);
+                    if (conflict != null)
+                    {
+                        TraceDecision("Ручная инициализация ЛМ остановлена: " + TraceKktCom(selected) +
+                            " · ЛМ " + target + " · " + SensitiveDataMasker.Mask(conflict));
+                        throw new InvalidOperationException("Инициализация остановлена. " + conflict);
+                    }
                     await RequireUnconfiguredLmAsync(baseUrl, selected, target, cancellation);
+                    TraceDecision("Ручная инициализация ЛМ: предусловия пройдены; " + TraceKktCom(selected) +
+                        " · ЛМ " + target + " ненастроен; отправка запроса в ЕСМ.");
                     initResponse = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
                     LmGatewayReadbackObservation observation = null;
                     string message = await _readbackWorkflow.ReadInitializationResultAsync(
@@ -444,6 +485,15 @@ namespace EsmTspiot.WinForms.Shared
                         RecordGuidedCheck(selected, observation);
                         message = "ЕСМ принял запрос. " + observation.Details;
                     }
+                    TraceDecision("Ручная инициализация ЛМ: ответ ЕСМ; " + TraceKktCom(selected) +
+                        " · ЛМ " + target +
+                        " · HTTP " + (initResponse == null ? "нет ответа" : initResponse.StatusCode.ToString()) +
+                        " · " + InitializationSummary(initResponse) +
+                        " · фактически ЛМ " + (observation == null ? "не прочитан" :
+                            (observation.LmAddress ?? string.Empty) + ":" + (observation.LmPort ?? string.Empty) +
+                            " " + ObservedModuleState(observation) +
+                            (string.IsNullOrEmpty(observation.LmVersion) ? string.Empty : " версия " + observation.LmVersion)) +
+                        " · " + SensitiveDataMasker.Mask(message) + ".");
                     return message;
                 });
                 string report = title + " · ККТ " + kkt.KktSerial + Environment.NewLine + result;
@@ -465,6 +515,13 @@ namespace EsmTspiot.WinForms.Shared
                     (check.Observation == null || !check.Observation.IdentityMatches ||
                      string.Equals(check.Observation.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase));
             }
+            if (!IsDisposed && !Disposing)
+            {
+                TraceDecision("Ручная инициализация ЛМ: завершение; " + TraceKktCom(kkt) +
+                    " · ЛМ " + (target ?? string.Empty) +
+                    " · " + (summary ?? "статус: " + SensitiveDataMasker.Mask(_statusLabel.Text)) +
+                    " · " + (_statusLabel.Text ?? string.Empty) + ".");
+            }
         }
 
         private static string InitializationSummary(ApiResponse response)
@@ -482,6 +539,9 @@ namespace EsmTspiot.WinForms.Shared
         {
             ++_guidedRevision;
             string serial = selected.KktSerial;
+            TraceEnvironmentOnce();
+            TraceDecision("Проверка марки: старт; " + TraceKktCom(selected) +
+                " · ЕСМ " + (selected.EsmVersion ?? string.Empty) + ".");
             return RunOperationAsync(async delegate(CancellationToken cancellation)
             {
                 string baseUrl = ValidateAndReadBaseUrl();
@@ -498,8 +558,17 @@ namespace EsmTspiot.WinForms.Shared
                 catch (InvalidOperationException ex)
                 {
                     result = "Проверка не выполнена. " + SensitiveDataMasker.Mask(ex.Message);
+                    TraceDecision("Проверка марки: ошибка подключения/выполнения; " + TraceKktCom(selected) +
+                        " · " + SensitiveDataMasker.Mask(ex.Message));
                 }
                 string report = "Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result;
+                TraceDecision("Проверка марки: итог; " + TraceKktCom(selected) +
+                    " · " + (result.StartsWith("ЕСМ вернул онлайн-ответ ГИС МТ.", StringComparison.Ordinal)
+                        ? "получен онлайн-ответ ГИС МТ"
+                        : result.Contains("(514)") ? "нет ответа (514)"
+                        : result.Contains("(офлайн)") ? "ответил только ЛМ"
+                        : "связь не подтверждена") +
+                    " · " + SensitiveDataMasker.Mask(result) + ".");
                 GuidedCheck check;
                 if (_guidedChecks.TryGetValue(serial, out check) && SameRegisteredKkt(selected, check.Kkt))
                 {
@@ -531,12 +600,24 @@ namespace EsmTspiot.WinForms.Shared
                     var matches = new List<DkktDeviceInfo>(devices).FindAll(d => d.KktSerial == selected.KktSerial);
                     if (matches.Count > 1)
                         throw new InvalidOperationException("ДККТ вернул несколько касс с одним заводским номером.");
-                    if (matches.Count == 1) ValidateConnectedKkt(selected, matches[0]);
-                    else connected = false;
+                    if (matches.Count == 1)
+                    {
+                        ValidateConnectedKkt(selected, matches[0]);
+                        TraceDecision("VCOM: ККТ уже удерживается и подтверждена через dkktList; " +
+                            TraceKktCom(selected) + ".");
+                    }
+                    else
+                    {
+                        connected = false;
+                        TraceDecision("VCOM: удерживаемая ККТ не найдена в dkktList; " +
+                            TraceKktCom(selected) + " · требуется повторное подключение.");
+                    }
                 }
                 if (!connected)
                 {
                     ReleaseKktConnections();
+                    TraceDecision("VCOM: ККТ не удерживается — поиск через драйвер АТОЛ; " +
+                        TraceKktCom(selected) + ".");
                     _statusLabel.Text = "Подключаем ККТ " + selected.KktSerial + " через драйвер АТОЛ…";
                     var coordinator = new SequentialKktRegistrationCoordinator(_apiClient, KktConnections);
                     var scan = await coordinator.DiscoverAsync(baseUrl, progress =>
@@ -548,7 +629,12 @@ namespace EsmTspiot.WinForms.Shared
                         ValidateConnectedKkt(selected, device);
                         fresh = await ConfirmConnectedKktAsync(baseUrl, selected, cancellation);
                     }, selected.KktSerial, KeepKktConnected);
-                    if (!scan.IsValid) throw new InvalidOperationException(scan.ErrorMessage);
+                    if (!scan.IsValid)
+                    {
+                        TraceDecision("VCOM: не удалось подключить ККТ " + selected.KktSerial +
+                            " · " + SensitiveDataMasker.Mask(scan.ErrorMessage));
+                        throw new InvalidOperationException(scan.ErrorMessage);
+                    }
                 }
             }
 

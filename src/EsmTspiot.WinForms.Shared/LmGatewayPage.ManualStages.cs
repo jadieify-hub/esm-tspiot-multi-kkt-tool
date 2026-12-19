@@ -108,9 +108,12 @@ namespace EsmTspiot.WinForms.Shared
         {
             if (FmuApiMode && stage != ManualContourStage.LocalModules)
             {
+                TraceDecision("Ручной шаг " + ((int)stage).ToString(CultureInfo.InvariantCulture) +
+                    ": не применим в режиме FMU-API.");
                 _statusLabel.Text = FmuControllerNotApplicable;
                 return;
             }
+            TraceEnvironmentOnce();
             await RunOperationAsync(
                 async delegate(CancellationToken cancellation)
                 {
@@ -131,6 +134,18 @@ namespace EsmTspiot.WinForms.Shared
                         inventory.BaseInventory,
                         null,
                         inventory.Listeners, ReservedExistingLocalApiPorts());
+                    var traceKkts = new StringBuilder();
+                    for (int index = 0; index < kkts.Count; index++)
+                    {
+                        if (index > 0) traceKkts.Append(" | ");
+                        traceKkts.Append(TraceKktCom(kkts[index]));
+                    }
+                    TraceDecision("Ручной шаг " + ((int)stage).ToString(CultureInfo.InvariantCulture) +
+                        " «" + DescribeManualStage(stage) + "»: старт; ККТ " + kkts.Count +
+                        " · локальных ККТ " + localLmKkts.Count +
+                        " · план ЛМ " + (plan != null && plan.IsValid ? "построен" : "не построен") +
+                        " · назначений MSI " + (plan == null ? 0 : plan.Assignments.Count) +
+                        " · ККТ: " + traceKkts.ToString() + ".");
                     Log("=== Ручной шаг " +
                         ((int)stage).ToString(CultureInfo.InvariantCulture) +
                         ": " + DescribeManualStage(stage) + " ===\r\n");
@@ -148,6 +163,12 @@ namespace EsmTspiot.WinForms.Shared
                             kkts, plan, inventory, cancellation).ConfigureAwait(true);
                 },
                 "Ручной режим: " + DescribeManualStage(stage) + "...");
+            if (!IsDisposed && !Disposing)
+            {
+                TraceDecision("Ручной шаг " + ((int)stage).ToString(CultureInfo.InvariantCulture) +
+                    " «" + DescribeManualStage(stage) + "»: завершение; статус: " +
+                    SensitiveDataMasker.Mask(_statusLabel.Text));
+            }
         }
 
         private void ConfirmManualControllerScope(string title, IList<DirectControllerAssignment> targets)
@@ -208,6 +229,7 @@ namespace EsmTspiot.WinForms.Shared
             RequireUsableLocalModulePlan(plan);
             if (plan.Assignments.Count == 0)
             {
+                TraceDecision("Ручной шаг 1: установка ЛМ пропущена — для всех ИНН указаны готовые ЛМ.");
                 await RefreshAfterManualStageAsync(
                     "Для всех ИНН указаны готовые ЛМ; установка пропущена.",
                     cancellation).ConfigureAwait(true);
@@ -231,12 +253,15 @@ namespace EsmTspiot.WinForms.Shared
                 : RequireLocalModuleInstaller(_serviceOperationsWindow);
             if (!installerReady)
             {
+                TraceDecision("Ручной шаг 1: подготовка ЛМ отложена — MSI не выбран/не подтверждён; " +
+                    TraceMsiSelection() + ".");
                 _statusLabel.Text = "Подготовка ЛМ отложена.";
                 return;
             }
             cancellation.ThrowIfCancellationRequested();
             _lastAutomaticLocalModuleLines.Clear();
             bool ready = await EnsureMsiLocalModulesAsync(plan, inventory, cancellation, installationApproved).ConfigureAwait(true);
+            TraceDecision("Ручной шаг 1: подготовка ЛМ " + (ready ? "завершена." : "не завершена."));
             string summary = ready ? "Подготовка ЛМ завершена."
                 : "Подготовка ЛМ не завершена. Результат по каждому ИНН указан в журнале.";
             await RefreshAfterManualStageAsync(summary, cancellation)
@@ -352,6 +377,13 @@ namespace EsmTspiot.WinForms.Shared
                 outcome,
                 cancellation).ConfigureAwait(true) &&
                 expected.FailedCount == 0 && modulesMissing == 0;
+            TraceDecision("Ручной шаг 4, контрольное чтение: " +
+                (confirmed ? "контур подтверждён" : "контур подтверждён не полностью") +
+                "; подтверждено " + outcome.EsmVerifiedCount +
+                ", ждёт инициализации " + outcome.EsmLocalModulePendingCount +
+                ", требуется внимание " + outcome.EsmAttentionCount +
+                ", контроллеров не создано " + expected.FailedCount +
+                ", ЛМ не установлен " + modulesMissing + ".");
             _statusLabel.Text = (confirmed
                 ? "ЕСМ подтвердил контур: подтверждено "
                 : "ЕСМ не подтвердил контур полностью: подтверждено ") +

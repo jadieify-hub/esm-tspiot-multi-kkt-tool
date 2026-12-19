@@ -17,6 +17,7 @@ namespace EsmTspiot.WinForms.Shared
         private async Task<string> InstallGuidedModuleAsync(LmGatewayKkt kkt,
             IEnumerable<LmCatalogEntry> known, CancellationToken cancellation, bool automatic = false)
         {
+            TraceEnvironmentOnce();
             IWin32Window owner = (IWin32Window)FindForm() ?? this;
             string[] addresses = known.Where(item => !string.IsNullOrEmpty(item.Endpoint))
                 .Select(item => item.Endpoint).Distinct(StringComparer.Ordinal).ToArray();
@@ -24,13 +25,23 @@ namespace EsmTspiot.WinForms.Shared
             LocalModuleMsiPlan plan;
             string systemVolume = LocalModuleInstallRootPolicy.GetSystemVolumeRoot();
             string selectedVolume = automatic ? systemVolume : SelectGuidedInstallVolume(owner, systemVolume);
-            if (selectedVolume == null) return null;
+            if (selectedVolume == null)
+            {
+                TraceDecision("Установка ЛМ отменена оператором: " + TraceKktCom(kkt) +
+                    " · диск установки не выбран.");
+                return null;
+            }
             selectedVolume = LocalModuleInstallRootPolicy.ResolveVolumeRoot(selectedVolume, systemVolume);
 
             cancellation.ThrowIfCancellationRequested();
             plan = ReadGuidedInstallPlan(kkt.KktInn, selectedVolume, addresses, out inventory);
             LocalModuleMsiAssignment module = plan.Assignments[0];
             string endpoint = LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, module.ApiPort);
+            TraceDecision("Установка ЛМ: старт; " + TraceKktCom(kkt) +
+                " · " + TraceMsiSelection() +
+                " · ЛМ " + endpoint + " (порт БД " + module.DatabasePort +
+                ", клон " + module.CloneOrdinal + ", диск " + selectedVolume + ")" +
+                " · режим " + (automatic ? "автоматический" : "ручной") + ".");
             RequireGuidedInstallSpace(module, systemVolume);
             if (automatic ? !RequireLocalModuleInstaller(owner) : !ConfirmLocalModuleInstallerForInstallation(owner,
                 "Новый ЛМ ЧЗ для ККТ " + kkt.KktSerial + " (ИНН " + kkt.KktInn + ")." + Environment.NewLine +
@@ -38,7 +49,11 @@ namespace EsmTspiot.WinForms.Shared
                 "Порт базы  " + module.DatabasePort + Environment.NewLine +
                 "Диск установки  " + selectedVolume + Environment.NewLine +
                 "Для локальной кассы открывать порт в брандмауэре не требуется."))
+            {
+                TraceDecision("Установка ЛМ не запущена: " + TraceKktCom(kkt) +
+                    " · MSI не подтверждён оператором.");
                 return null;
+            }
 
             cancellation.ThrowIfCancellationRequested();
             OfferProgramDataAclRepair();
@@ -55,9 +70,19 @@ namespace EsmTspiot.WinForms.Shared
                 _localModuleMsiProvisioner.RunEnsureAsync(request, cancellation));
             LocalModuleMsiProvisioningItemResult installed = result.LocalModuleMsiItems.SingleOrDefault();
             if (installed == null)
+            {
+                TraceDecision("Установка ЛМ: " + TraceKktCom(kkt) + " · ЛМ " + endpoint +
+                    " · помощник не вернул результат.");
                 throw new InvalidOperationException("Помощник не вернул результат установки ЛМ ЧЗ.");
-            if (installed.Status == LmServiceProvisioningStatus.Cancelled) return null;
+            }
+            if (installed.Status == LmServiceProvisioningStatus.Cancelled)
+            {
+                TraceDecision("Установка ЛМ отменена: " + TraceKktCom(kkt) + " · ЛМ " + endpoint + ".");
+                return null;
+            }
             string message = SensitiveDataMasker.Mask(installed.Message ?? string.Empty);
+            TraceDecision("Установка ЛМ: итог; " + TraceKktCom(kkt) + " · ЛМ " + endpoint +
+                " · статус " + installed.Status + " · " + message);
             Log("ККТ " + kkt.KktSerial + " · ЛМ " + endpoint + " · " + message + Environment.NewLine);
             if (installed.Status != LmServiceProvisioningStatus.Succeeded ||
                 installed.Inn != confirmed.Inn || installed.CloneOrdinal != confirmed.CloneOrdinal ||

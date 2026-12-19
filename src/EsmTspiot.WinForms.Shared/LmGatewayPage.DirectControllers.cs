@@ -91,6 +91,9 @@ namespace EsmTspiot.WinForms.Shared
             if (!plan.IsValid)
             {
                 outcome.FailedCount = plan.ValidationMessages.Count;
+                TraceDecision("Контроллеры: отказ — план не построен (" +
+                    plan.ValidationMessages.Count + " сообщений): " +
+                    SensitiveDataMasker.Mask(plan.ValidationMessages.Count == 0 ? string.Empty : plan.ValidationMessages[0]));
                 for (int index = 0; index < plan.ValidationMessages.Count; index++)
                 {
                     outcome.Messages.Add(plan.ValidationMessages[index]);
@@ -101,6 +104,9 @@ namespace EsmTspiot.WinForms.Shared
                 return outcome;
             }
 
+            TraceEnvironmentOnce();
+            TraceDecision("Контроллеры: старт; целей " + plan.Assignments.Count +
+                " · подтверждение вручную=" + confirmManualScope + ".");
             if (confirmManualScope)
                 ConfirmManualControllerScope("Настройка контроллеров", plan.Assignments);
             List<DirectControllerProvisioningItemRequest> requests =
@@ -150,17 +156,32 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     outcome.ReadyAssignments[item.KktSerial] = assignment;
                     outcome.ReadyCount++;
+                    TraceDecision("Контроллер: готов; ККТ " + item.KktSerial +
+                        " · ИНН " + (assignment.KktInn ?? string.Empty) +
+                        " · служба " + (assignment.ServiceName ?? string.Empty) +
+                        " · gRPC " + assignment.GrpcPort +
+                        " → ЛМ " + LocalModuleTargetAddress.Key(
+                            assignment.TargetLocalModuleAddress, assignment.TargetLocalModulePort) +
+                        " · " + SensitiveDataMasker.Mask(item.Message ?? string.Empty));
                 }
                 else if (item.Status == LmServiceProvisioningStatus.Cancelled)
                 {
                     outcome.Cancelled = true;
                     outcome.WarningCount++;
+                    TraceDecision("Контроллер: отменён; ККТ " + item.KktSerial +
+                        " · " + SensitiveDataMasker.Mask(item.Message ?? string.Empty));
                 }
                 else
                 {
                     outcome.FailedCount++;
                     outcome.FailedSerials.Add(item.KktSerial);
                     outcome.Messages.Add(item.FormatLogLine());
+                    TraceDecision("Контроллер: отказ; ККТ " + item.KktSerial +
+                        " · " + (assignment == null ? string.Empty : "служба " +
+                            (assignment.ServiceName ?? string.Empty) + " gRPC " + assignment.GrpcPort +
+                            " → ЛМ " + LocalModuleTargetAddress.Key(
+                                assignment.TargetLocalModuleAddress, assignment.TargetLocalModulePort) + " · ") +
+                        "статус " + item.Status + " · " + SensitiveDataMasker.Mask(item.Message ?? string.Empty));
                 }
             }
 
@@ -176,6 +197,11 @@ namespace EsmTspiot.WinForms.Shared
             if (outcome == null) throw new ArgumentNullException("outcome");
             if (registeredKkts == null) throw new ArgumentNullException(
                 "registeredKkts");
+            if (outcome.ReadyAssignments.Count == 0 || cancellation.IsCancellationRequested)
+            {
+                TraceDecision("Привязка к ЕСМ: пропущена; готовых контроллеров " +
+                    outcome.ReadyAssignments.Count + ", отмена=" + cancellation.IsCancellationRequested + ".");
+            }
             if (outcome.ReadyAssignments.Count > 0 &&
                 !cancellation.IsCancellationRequested)
             {
@@ -200,6 +226,19 @@ namespace EsmTspiot.WinForms.Shared
                 }
                 LmGatewayBindingPlan bindingPlan =
                     LmGatewayBindingPlanner.Build(discovery, inputs);
+                for (int index = 0; index < bindingPlan.Items.Count; index++)
+                {
+                    LmGatewayBindingItem traceItem = bindingPlan.Items[index];
+                    if (traceItem == null) continue;
+                    TraceDecision("Привязка ЕСМ: план; " + TraceKktCom(traceItem.Kkt) +
+                        " · контроллер " + (traceItem.Input == null ? string.Empty :
+                            (traceItem.Input.ControllerAddress ?? string.Empty) + ":" +
+                            (traceItem.Input.ControllerGrpcPort ?? string.Empty)) +
+                        " → ЛМ " + (traceItem.Input == null ? string.Empty :
+                            (traceItem.Input.ExpectedLmAddress ?? string.Empty) + ":" +
+                            (traceItem.Input.ExpectedLmPort ?? string.Empty)) +
+                        " · план " + (traceItem.IsValid ? "корректен" : "некорректен") + ".");
+                }
                 if (confirmManualScope)
                 {
                     var targets = new List<DirectControllerAssignment>();
@@ -257,6 +296,10 @@ namespace EsmTspiot.WinForms.Shared
                     bool lmNotReady =
                         DirectControllerSetupPolicy.IsDeferredLocalModuleWarning(
                             result.Details);
+                    TraceDecision("Привязка ЕСМ: итог; ККТ " + (result.KktSerial ?? string.Empty) +
+                        " · ИНН " + (result.KktInn ?? string.Empty) +
+                        " · статус " + result.Status +
+                        " · " + SensitiveDataMasker.Mask(result.Details));
                     if (accepted)
                     {
                         continue;

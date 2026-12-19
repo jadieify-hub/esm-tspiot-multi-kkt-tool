@@ -33,6 +33,8 @@ namespace EsmTspiot.WinForms.Shared
                 if (_overviewEditTarget != null && _overviewEditTarget.KktSerial == kkt.KktSerial)
                     DisposeOverviewLmEditor();
                 _guidedCatalog.MarkInstallPlanned();
+                TraceDecision("Шаг 3: " + TraceKktCom(kkt) +
+                    " · запланирован новый ЛМ на этом ПК до закрытия MultiKKT.");
                 _statusLabel.Text = "Новый ЛМ запланирован до закрытия MultiKKT. Запустите автонастройку.";
                 return Task.FromResult(0);
             }, "Сохраняем выбор ЛМ…");
@@ -49,6 +51,11 @@ namespace EsmTspiot.WinForms.Shared
             var selected = _guidedCatalog.SelectedModule;
             int next = 0;
             ++_guidedRevision;
+            TraceEnvironmentOnce();
+            TraceDecision("Действие шага " + step + ": " + TraceKktCom(kkt) +
+                " · " + (step == 3 ? (install ? "установить новый ЛМ" : "выбрать ЛМ " +
+                    (selected == null ? string.Empty : (selected.Endpoint ?? string.Empty)))
+                    : (step == 4 ? "настроить контроллер" : "привязать к ЕСМ")) + ".");
             if (GuidedNoticeChanged != null) GuidedNoticeChanged(null);
             _guidedActions[step].Enabled = _guidedCatalog.Enabled = false;
             await RunOperationAsync(async delegate(CancellationToken cancellation)
@@ -89,10 +96,21 @@ namespace EsmTspiot.WinForms.Shared
                         value = _guidedCatalog.GetCredentials(endpoint) ?? GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
                         var entry = await CheckGuidedTargetAsync(kkt, endpoint, selected.ApiInstanceId, value, cancellation);
                         id = entry.ApiInstanceId;
-                        if (entry.IsUnconfigured && MessageBox.Show(FindForm(),
-                            "ЛМ " + endpoint + " ещё не инициализирован. Выбрать его для ИНН " + kkt.KktInn +
-                            " и продолжить настройку?", "Подготовка ЛМ", MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Question) != DialogResult.Yes) throw new OperationCanceledException();
+                        if (entry.IsUnconfigured)
+                        {
+                            TraceDecision("Проверка ЛМ для выбора: " + TraceKktCom(kkt) +
+                                " · ЛМ " + endpoint + " не инициализирован (состояние " +
+                                (entry.ApiState ?? string.Empty) + ", версия " + (entry.Version ?? string.Empty) + ").");
+                            if (MessageBox.Show(FindForm(),
+                                "ЛМ " + endpoint + " ещё не инициализирован. Выбрать его для ИНН " + kkt.KktInn +
+                                " и продолжить настройку?", "Подготовка ЛМ", MessageBoxButtons.YesNo,
+                                MessageBoxIcon.Question) != DialogResult.Yes)
+                            {
+                                TraceDecision("Отказ оператора: " + TraceKktCom(kkt) +
+                                    " · неинициализированный ЛМ " + endpoint + " не выбран.");
+                                throw new OperationCanceledException();
+                            }
+                        }
                     }
                     cancellation.ThrowIfCancellationRequested();
                     RequireCurrentSelection(kkt, destination);
@@ -102,6 +120,10 @@ namespace EsmTspiot.WinForms.Shared
                         new Dictionary<string, LmGatewayCredentials> { { key, value } },
                         new Dictionary<string, string> { { endpoint, id } });
                     _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, Target = endpoint };
+                    TraceDecision("Шаг 3, выбор сохранён: " + TraceKktCom(kkt) +
+                        " · ЛМ " + endpoint +
+                        (install ? " (новый, установлен)" : " (существующий)") +
+                        " · следующий шаг " + (FmuApiMode ? 6 : 4) + ".");
                     _statusLabel.Text = "ККТ " + kkt.KktSerial + " · выбран ЛМ " + endpoint;
                     next = FmuApiMode ? 6 : 4;
                     return;
@@ -115,6 +137,11 @@ namespace EsmTspiot.WinForms.Shared
                 if (configured && (step == 4 || proof.ExpectedController == proof.EsmController))
                 {
                     next = step + 1;
+                    TraceDecision("Шаг " + step + " уже подтверждён: " + TraceKktCom(kkt) +
+                        " · контроллер " + (proof.ExpectedController ?? string.Empty) +
+                        " · ЛМ в контроллере " + (proof.ControllerTarget ?? string.Empty) +
+                        " · контроллер в ЕСМ " + (proof.EsmController ?? string.Empty) +
+                        " · переход на шаг " + next + ".");
                     _statusLabel.Text = "Параметры подтверждены.";
                     return;
                 }
@@ -150,6 +177,14 @@ namespace EsmTspiot.WinForms.Shared
                         item => GetLmCredentialsForEndpoint(item.KktInn, target));
                 }
                 FinalizeDirectControllerOutcome(outcome);
+                TraceDecision("Шаг " + step + ", итог: " + TraceKktCom(kkt) +
+                    " · ожидаемый контроллер " + (proof.ExpectedController ?? string.Empty) +
+                    " · ЛМ в контроллере " + (proof.ControllerTarget ?? string.Empty) +
+                    " · контроллер в ЕСМ " + (proof.EsmController ?? string.Empty) +
+                    " · ЛМ " + target +
+                    " · готово " + outcome.ReadyCount + ", ошибок " + outcome.FailedCount +
+                    ", отменено " + outcome.Cancelled + " · " +
+                    (outcome.Complete ? "переход на шаг " + (step + 1) : "требуется проверка") + ".");
                 if (outcome.Complete) next = step + 1;
                 else _statusLabel.Text += " " + string.Join(" ", outcome.Messages);
             }, "Проверка ККТ " + kkt.KktSerial + "…");

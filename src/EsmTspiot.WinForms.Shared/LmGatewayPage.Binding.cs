@@ -29,6 +29,8 @@ namespace EsmTspiot.WinForms.Shared
                 inventory.Role != LmServiceRole.Managed ||
                 !inventory.IsRunning || !inventory.IsReady)
             {
+                TraceDecision("Ручная привязка: отказ — выбранная ККТ не имеет запущенного и проверенного управляемого контроллера" +
+                    (row == null || row.Kkt == null ? string.Empty : " (" + TraceKktCom(row.Kkt) + ")") + ".");
                 MessageBox.Show(
                     this,
                     "Выберите ККТ с запущенным и проверенным управляемым контроллером.",
@@ -45,6 +47,7 @@ namespace EsmTspiot.WinForms.Shared
                 string details = plan.Items.Count == 1 && plan.Items[0].Validation != null
                     ? plan.Items[0].Validation.JoinMessages()
                     : "Не удалось построить однозначный план для выбранной ККТ.";
+                TraceDecision("Ручная привязка: отказ — " + SensitiveDataMasker.Mask(details));
                 MessageBox.Show(
                     this,
                     details,
@@ -63,6 +66,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK)
                 {
+                    TraceDecision("Ручная привязка: отменена оператором; " + TraceKktCom(item.Kkt) + ".");
                     return;
                 }
                 credentials = dialog.Credentials;
@@ -96,6 +100,14 @@ namespace EsmTspiot.WinForms.Shared
         {
             string baseUrl = ValidateAndReadBaseUrl();
             string serial = plan.Items[0].Kkt.KktSerial;
+            TraceEnvironmentOnce();
+            TraceDecision("Ручная привязка: старт; " + TraceKktCom(plan.Items[0].Kkt) +
+                " · контроллер " + (plan.Items[0].Input == null ? string.Empty :
+                    (plan.Items[0].Input.ControllerAddress ?? string.Empty) + ":" +
+                    (plan.Items[0].Input.ControllerGrpcPort ?? string.Empty)) +
+                " → ЛМ " + (plan.Items[0].Input == null ? string.Empty :
+                    (plan.Items[0].Input.ExpectedLmAddress ?? string.Empty) + ":" +
+                    (plan.Items[0].Input.ExpectedLmPort ?? string.Empty)) + ".");
             Log("=== Привязка ККТ " + serial + " к ЕСМ ===\r\n");
             LmGatewayBindingOutcome outcome = await _bindingWorkflow.ExecuteAsync(
                 baseUrl,
@@ -123,6 +135,9 @@ namespace EsmTspiot.WinForms.Shared
             _statusLabel.Text = result == null
                 ? "ЕСМ не вернул результат привязки."
                 : GetBindingResultText(result);
+            TraceDecision("Ручная привязка: итог; ККТ " + serial +
+                " · " + (result == null ? "результат отсутствует" :
+                    "статус " + result.Status + " · " + SensitiveDataMasker.Mask(result.Details)) + ".");
             Log(_statusLabel.Text + "\r\n\r\n");
         }
 

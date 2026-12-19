@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Runtime.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using EsmTspiot.Shared.Logging;
 
 namespace EsmTspiot.Shared.Services
 {
@@ -28,19 +29,81 @@ namespace EsmTspiot.Shared.Services
             {
                 request.Headers.UserAgent.ParseAdd("MultiKKT/" + installed.ToString());
                 request.Headers.Accept.ParseAdd("application/vnd.github+json");
-                using (var response = await _client.SendAsync(request, cancellation).ConfigureAwait(false))
+                long traceId = FieldTrace.BeginHttp("ReleaseUpdate.GetAvailableVersion", null,
+                    "GET", LatestReleaseApi, null, null);
+                int statusCode = 0;
+                string reasonPhrase = null;
+                string responseBody = null;
+                string outcome = "completed";
+                Exception traceError = null;
+                try
                 {
-                    if (response.StatusCode == HttpStatusCode.NotFound) return null;
-                    response.EnsureSuccessStatusCode();
-                    if (response.StatusCode != HttpStatusCode.OK || response.Content == null) return null;
-                    string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    cancellation.ThrowIfCancellationRequested();
-                    var release = JsonHelper.Deserialize<Release>(json);
-                    Version latest;
-                    if (release == null || release.Draft || release.Prerelease || !TryVersion(release.Tag, out latest)) return null;
-                    return latest > installed || (latest == installed && installedParts.Length > 1)
-                        ? release.Tag : null;
+                    using (var response = await _client.SendAsync(request, cancellation).ConfigureAwait(false))
+                    {
+                        statusCode = (int)response.StatusCode;
+                        reasonPhrase = response.ReasonPhrase;
+                        if (response.StatusCode == HttpStatusCode.NotFound)
+                        {
+                            if (traceId != 0)
+                                responseBody = await TryReadTraceBodyAsync(response).ConfigureAwait(false);
+                            return null;
+                        }
+                        if (!response.IsSuccessStatusCode && traceId != 0)
+                            responseBody = await TryReadTraceBodyAsync(response).ConfigureAwait(false);
+                        response.EnsureSuccessStatusCode();
+                        if (response.StatusCode != HttpStatusCode.OK || response.Content == null)
+                        {
+                            if (traceId != 0)
+                                responseBody = response.Content == null
+                                    ? string.Empty
+                                    : await TryReadTraceBodyAsync(response).ConfigureAwait(false);
+                            return null;
+                        }
+                        string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        responseBody = json;
+                        cancellation.ThrowIfCancellationRequested();
+                        var release = JsonHelper.Deserialize<Release>(json);
+                        Version latest;
+                        if (release == null || release.Draft || release.Prerelease || !TryVersion(release.Tag, out latest)) return null;
+                        return latest > installed || (latest == installed && installedParts.Length > 1)
+                            ? release.Tag : null;
+                    }
                 }
+                catch (OperationCanceledException ex)
+                {
+                    outcome = cancellation.IsCancellationRequested ? "cancelled" : "timeout";
+                    traceError = ex;
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    outcome = "exception";
+                    traceError = ex;
+                    throw;
+                }
+                finally
+                {
+                    if (traceId != 0)
+                    {
+                        string unavailable = responseBody != null ? null :
+                            (statusCode == 0 ? "ответ не получен" : "тело ответа недоступно");
+                        FieldTrace.EndHttp(traceId, statusCode, reasonPhrase, responseBody,
+                            outcome, traceError, unavailable);
+                    }
+                }
+            }
+        }
+
+        private static async Task<string> TryReadTraceBodyAsync(HttpResponseMessage response)
+        {
+            try
+            {
+                if (response == null || response.Content == null) return string.Empty;
+                return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                return null;
             }
         }
 

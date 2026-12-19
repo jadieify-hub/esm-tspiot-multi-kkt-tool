@@ -23,7 +23,9 @@ namespace EsmTspiot.Shared.Logging
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "EsmTspiotTool",
                 "Logs");
-            string fileName = "esm_tspiot_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".log";
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+            string shortId = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string fileName = "esm_tspiot_" + stamp + "_" + shortId + ".log";
             FileLogSink sink = new FileLogSink(directory, fileName);
             sink.TryDeleteOldLogs(TimeSpan.FromDays(14));
             return sink;

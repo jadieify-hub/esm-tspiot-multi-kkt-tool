@@ -48,14 +48,16 @@ try {
         $sharedSources += (Resolve-Path `
             "tests\EsmTspiot.Shared.Tests\ReleaseUpdateTests.cs").Path
         $sharedSources += (Resolve-Path "tests\EsmTspiot.Shared.Tests\DirectRouteTests.cs").Path
+        $sharedSources += (Resolve-Path "tests\EsmTspiot.Shared.Tests\FieldDiagnosticsTests.cs").Path
         $sharedNet48Exe = Join-Path $temporaryRoot "SharedTests-net48.exe"
         $cscArguments = @(
             "/nologo",
             "/define:NETFRAMEWORK",
             "/out:$sharedNet48Exe",
-            "/r:System.Net.Http.dll",
-            "/r:System.Web.Extensions.dll",
-            "/r:System.Runtime.Serialization.dll"
+            "/reference:System.Net.Http.dll",
+            "/reference:System.Web.Extensions.dll",
+            "/reference:System.Runtime.Serialization.dll",
+            "/reference:System.IO.Compression.dll"
         ) + $sharedSources
         Invoke-Checked $csc $cscArguments "Shared net48 compilation failed."
         Invoke-Checked $sharedNet48Exe @() "Shared net48 tests failed."

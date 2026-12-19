@@ -66,7 +66,8 @@ namespace EsmTspiot.Shared.Services
 
         public Task<ApiResponse> GetInstancesAsync(string baseUrl, CancellationToken cancellationToken)
         {
-            return SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.InstancesInfoPath), null, null, cancellationToken);
+            return SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.InstancesInfoPath), null, null,
+                cancellationToken, operation: "GetInstances");
         }
 
         public Task<ApiResponse> GetDkktListAsync(string baseUrl)
@@ -76,19 +77,22 @@ namespace EsmTspiot.Shared.Services
 
         public Task<ApiResponse> GetDkktListAsync(string baseUrl, CancellationToken cancellationToken)
         {
-            return SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.DkktListPath), null, null, cancellationToken);
+            return SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.DkktListPath), null, null,
+                cancellationToken, operation: "GetDkktList");
         }
 
         public Task<ApiResponse> GetInstanceAsync(string baseUrl, string id, CancellationToken cancellationToken)
         {
             string path = TspiotDefaults.InstancesInfoPath + "/" + Uri.EscapeDataString((id ?? string.Empty).Trim());
-            return SendAsync("GET", BuildUrl(baseUrl, path), null, null, cancellationToken);
+            return SendAsync("GET", BuildUrl(baseUrl, path), null, null, cancellationToken,
+                operation: "GetInstance", kktId: id);
         }
 
         public Task<ApiResponse> GetSettingsAsync(string baseUrl, string id, CancellationToken cancellationToken)
         {
             string path = TspiotDefaults.SettingsPath + "/" + Uri.EscapeDataString((id ?? string.Empty).Trim());
-            return SendAsync("GET", BuildUrl(baseUrl, path), null, null, cancellationToken);
+            return SendAsync("GET", BuildUrl(baseUrl, path), null, null, cancellationToken,
+                operation: "GetSettings", kktId: id);
         }
 
         public Task<ApiResponse> AddInstanceAsync(string baseUrl, AddTspiotRequest request)
@@ -104,7 +108,9 @@ namespace EsmTspiot.Shared.Services
                 BuildUrl(baseUrl, TspiotDefaults.TspiotPath),
                 requestBody,
                 requestBody,
-                cancellationToken);
+                cancellationToken,
+                operation: "AddInstance",
+                kktId: request == null ? null : request.Id);
         }
 
         public Task<ApiResponse> RegisterInstanceAsync(string baseUrl, RegisterTspiotRequest request)
@@ -120,13 +126,16 @@ namespace EsmTspiot.Shared.Services
                 BuildUrl(baseUrl, TspiotDefaults.TspiotPath),
                 requestBody,
                 requestBody,
-                cancellationToken);
+                cancellationToken,
+                operation: "RegisterInstance",
+                kktId: request == null ? null : (string.IsNullOrEmpty(request.Id) ? request.KktSerial : request.Id));
         }
 
         public Task<ApiResponse> DeleteInstanceAsync(string baseUrl, string id, CancellationToken cancellationToken)
         {
             string path = TspiotDefaults.TspiotPath + "/" + Uri.EscapeDataString((id ?? string.Empty).Trim());
-            return SendAsync("DELETE", BuildUrl(baseUrl, path), null, null, cancellationToken);
+            return SendAsync("DELETE", BuildUrl(baseUrl, path), null, null, cancellationToken,
+                operation: "DeleteInstance", kktId: id);
         }
 
         public Task<ApiResponse> ConfigureLmGatewayAsync(
@@ -146,7 +155,9 @@ namespace EsmTspiot.Shared.Services
                 cancellationToken,
                 false,
                 request == null ? null : new[] { request.Login, request.Password },
-                transport: _noRedirectClient);
+                transport: _noRedirectClient,
+                operation: "ConfigureLmGateway",
+                kktId: id);
         }
 
         public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
@@ -164,7 +175,7 @@ namespace EsmTspiot.Shared.Services
             {
                 readback = await SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.LmSettingsPath + "/" + pathId),
                     null, null, preRequestCancellationToken, acceptJson: true,
-                    transport: _noRedirectClient).ConfigureAwait(false);
+                    transport: _noRedirectClient, operation: "InitializeLm.GetSettings", kktId: id).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -195,7 +206,7 @@ namespace EsmTspiot.Shared.Services
             // shortcut: используем параметры подключения из примера ЕСП, пока POST не проверен на кассе.
             return await SendAsync("POST", BuildUrl(baseUrl, path), JsonHelper.Serialize(settings), null,
                 cancellationToken, acceptJson: true, sensitiveValues: new[] { settings.Login, settings.Password },
-                transport: _noRedirectClient).ConfigureAwait(false);
+                transport: _noRedirectClient, operation: "InitializeLm.Post", kktId: id).ConfigureAwait(false);
         }
 
         public async Task<ApiResponse> GetLmInfoAsync(
@@ -210,7 +221,8 @@ namespace EsmTspiot.Shared.Services
                 null,
                 null,
                 cancellationToken,
-                true).ConfigureAwait(false);
+                true,
+                operation: "GetLmInfo").ConfigureAwait(false);
 
             response.ReasonPhrase = SensitiveDataMasker.Mask(response.ReasonPhrase);
             response.ResponseBody = SensitiveDataMasker.Mask(response.ResponseBody);
@@ -225,7 +237,8 @@ namespace EsmTspiot.Shared.Services
             destination.Path = "/api/v1/codes/check";
             ApiResponse response = await SendAsync("POST", destination.Uri.AbsoluteUri,
                 GismtConnectionCheck.CreateRequest(clientChecksum), null, cancellationToken,
-                true, null, TimeSpan.FromSeconds(10), _noRedirectClient).ConfigureAwait(false);
+                true, null, TimeSpan.FromSeconds(10), _noRedirectClient,
+                operation: "CheckGismt").ConfigureAwait(false);
             return GismtConnectionCheck.Describe(response);
         }
 
@@ -284,7 +297,9 @@ namespace EsmTspiot.Shared.Services
             bool acceptJson = false,
             string[] sensitiveValues = null,
             TimeSpan? timeout = null,
-            HttpClient transport = null)
+            HttpClient transport = null,
+            string operation = null,
+            string kktId = null)
         {
             ApiResponse result = new ApiResponse
             {
@@ -292,6 +307,14 @@ namespace EsmTspiot.Shared.Services
                 Url = url,
                 RequestBody = requestBodyForLog ?? string.Empty
             };
+
+            long traceId = FieldTrace.BeginHttp(operation ?? method, kktId, method, url,
+                requestBody, sensitiveValues);
+            int? observedStatus = null;
+            string observedReason = null;
+            string observedBody = null;
+            string traceOutcome = "completed";
+            Exception traceError = null;
 
             try
             {
@@ -314,19 +337,25 @@ namespace EsmTspiot.Shared.Services
                     using (HttpResponseMessage response = await (transport ?? _httpClient)
                         .SendAsync(request, deadline.Token).ConfigureAwait(false))
                     {
+                        observedStatus = (int)response.StatusCode;
+                        observedReason = response.ReasonPhrase;
                         result.StatusCode = (int)response.StatusCode;
                         result.ReasonPhrase = response.ReasonPhrase;
                         result.ResponseBody = response.Content == null
                             ? string.Empty
                             : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        observedBody = result.ResponseBody;
                         result.IsSuccess = response.IsSuccessStatusCode;
                         result.DecodedMessage = TspiotErrorDecoder.Decode(result.StatusCode, result.ResponseBody);
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                if (cancellationToken.IsCancellationRequested)
+                bool callerCancelled = cancellationToken.IsCancellationRequested;
+                traceOutcome = callerCancelled ? "cancelled" : "timeout";
+                traceError = ex;
+                if (callerCancelled)
                 {
                     throw;
                 }
@@ -339,12 +368,24 @@ namespace EsmTspiot.Shared.Services
             }
             catch (Exception ex)
             {
+                traceOutcome = "exception";
+                traceError = ex;
                 result.StatusCode = 0;
                 result.IsSuccess = false;
                 result.IsConnectionFailure = true;
                 result.IsTlsCertificateFailure = IsTlsCertificateFailure(ex);
                 result.ResponseBody = ex.Message;
                 result.DecodedMessage = TspiotErrorDecoder.DecodeConnectionFailure();
+            }
+            finally
+            {
+                if (traceId != 0)
+                {
+                    string unavailable = observedBody != null ? null :
+                        (observedStatus.HasValue ? "тело ответа недоступно" : "ответ не получен");
+                    FieldTrace.EndHttp(traceId, observedStatus ?? 0, observedReason, observedBody,
+                        traceOutcome, traceError, unavailable);
+                }
             }
 
             if (sensitiveValues != null)

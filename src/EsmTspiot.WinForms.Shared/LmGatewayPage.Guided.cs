@@ -25,6 +25,7 @@ namespace EsmTspiot.WinForms.Shared
             internal bool InitPending, MarkFailed;
             internal string InitError;
             internal string InitNote, InitDetails, Mark, MarkDetails;
+            internal string TraceKey;
         }
 
         private readonly Dictionary<string, GuidedCheck> _guidedChecks = new Dictionary<string, GuidedCheck>();
@@ -304,6 +305,26 @@ namespace EsmTspiot.WinForms.Shared
             _guidedReports[step].Present(kkt.KktSerial + "|" + target, title, hint, tone, time,
                 SensitiveDataMasker.Mask(details), target.Length > 0 ? target : "Не выбран",
                 controller, binding, module, check.Mark ?? "Не проверялась");
+            string traceKey = step + "|" + target + "|" + title + "|" + controller + "|" + binding + "|" +
+                module + "|" + (proof.ExpectedController ?? "") + "|" + (proof.EsmController ?? "") + "|" +
+                (proof.ControllerTarget ?? "") + "|" + (observed.LmStatus ?? "") + "|" +
+                (observed.LmVersion ?? "") + "|" + (check.Mark ?? "");
+            if (!string.Equals(check.TraceKey, traceKey, StringComparison.Ordinal))
+            {
+                check.TraceKey = traceKey;
+                TraceDecision("Пошаговая проверка, шаг " + step + ": " + TraceKktCom(kkt) +
+                    " · ЕСМ " + (kkt.EsmVersion ?? string.Empty) +
+                    " · выбран ЛМ " + (target.Length > 0 ? target : "не выбран") +
+                    " · ожидаемый контроллер " + (proof.ExpectedController ?? "не найден") +
+                    " · ЛМ в контроллере " + (proof.ControllerTarget ?? "нет данных") +
+                    " · контроллер в ЕСМ " + (proof.EsmController ?? "не подтверждён") +
+                    " · ЛМ в ответе " + (received.Length > 0 ? received : "нет адреса") +
+                    " (" + (observed.IdentityMatches ? (observed.LmStatus ?? string.Empty) : "нет подтверждения") +
+                    (string.IsNullOrEmpty(observed.LmVersion) ? string.Empty : ", версия " + observed.LmVersion) + ")" +
+                    " · служба " + (proof.ServiceState ?? "нет данных") +
+                    " · итог: " + title +
+                    (string.IsNullOrEmpty(check.Mark) ? string.Empty : " · марка: " + check.Mark) + ".");
+            }
             if (step == 6) _guidedReports[step].Emphasize(module == "Готов" ? OperatorTheme.Green :
                 status == "initialization" || check.InitPending ? OperatorTheme.Blue : OperatorTheme.Warning,
                 check.Mark == null ? OperatorTheme.Muted : check.MarkFailed ? OperatorTheme.Error : OperatorTheme.Green);
@@ -412,6 +433,8 @@ namespace EsmTspiot.WinForms.Shared
                     _guidedActions[step].Enabled = true;
                 }
                 else _guidedCatalog.ShowUnavailable(error);
+                TraceDecision("Пошаговая проверка, шаг " + step + ": " + TraceKktCom(kkt) +
+                    " · ошибка: " + error);
                 Log("Проверка ЛМ: " + error + "\r\n");
             }
         }

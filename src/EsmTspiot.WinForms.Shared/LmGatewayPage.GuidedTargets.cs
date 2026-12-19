@@ -55,18 +55,40 @@ namespace EsmTspiot.WinForms.Shared
         internal static void RequireGuidedTarget(LmGatewayKkt kkt, LmCatalogEntry entry, string expectedId)
         {
             if (entry == null || !entry.IsAvailable)
+            {
+                TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · ЛМ " +
+                    (entry == null ? "нет ответа" : (entry.Endpoint ?? string.Empty) +
+                    " недоступен" + (string.IsNullOrEmpty(entry.CheckIssue) ? string.Empty : " (" + entry.CheckIssue + ")")) +
+                    (string.IsNullOrEmpty(expectedId) ? string.Empty : ", ожидался экземпляр " + expectedId) + ".");
                 throw new InvalidDataException("ЛМ недоступен. Проверьте адрес, службу и реквизиты на шаге 3.");
+            }
             if (!string.IsNullOrEmpty(expectedId) && entry.ApiInstanceId != expectedId)
+            {
+                TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · ЛМ " + (entry.Endpoint ?? string.Empty) +
+                    " · экземпляр " + (entry.ApiInstanceId ?? string.Empty) + " не совпал с ожидаемым " + expectedId + ".");
                 throw new InvalidDataException("Не подтверждён прежний экземпляр ЛМ. Выберите модуль заново на шаге 3.");
+            }
             if (!string.IsNullOrEmpty(entry.Inn) && entry.Inn != kkt.KktInn)
+            {
+                TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · конфликт ИНН: " +
+                    (entry.Endpoint ?? string.Empty) + " сообщает " + entry.Inn + ".");
                 throw new InvalidDataException("Конфликт ИНН. ЛМ сообщает " + entry.Inn + ", у кассы " + kkt.KktInn +
                     ". Инициализация остановлена.");
+            }
             if (!entry.CanUseFor(kkt.KktInn) && !entry.IsUnconfigured &&
                 !(entry.ApiState == "initialization" && (entry.Inn == kkt.KktInn ||
                     string.IsNullOrEmpty(entry.Inn) && entry.InventoryInn == kkt.KktInn)))
+            {
+                TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · " + TraceCatalogEntry(entry) +
+                    " не готов или ИНН не совпадает.");
                 throw new InvalidDataException("ЛМ не готов или ИНН не совпадает. Проверьте модуль на шаге 3.");
+            }
             if (entry.IsUnconfigured && LmCatalog.IsRealInn(entry.InventoryInn) && entry.InventoryInn != kkt.KktInn)
+            {
+                TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · " + TraceCatalogEntry(entry) +
+                    " выделен другому ИНН.");
                 throw new InvalidDataException("Неинициализированный ЛМ выделен другому ИНН.");
+            }
         }
 
         private async Task<LmCatalogEntry> CheckGuidedTargetAsync(LmGatewayKkt kkt, string endpoint,
@@ -133,13 +155,23 @@ namespace EsmTspiot.WinForms.Shared
             proof = proof ?? await ReadGuidedProofAsync(kkt, cancellation, checkDriver: false, identity: esm);
             if (string.IsNullOrEmpty(target)) target = LmCatalog.Normalize(proof.ControllerTarget);
             if (!string.IsNullOrEmpty(proof.ControllerTarget) && LmCatalog.Normalize(proof.ControllerTarget) != target)
+            {
+                TraceDecision("Отказ маршрута: " + TraceKktCom(kkt) +
+                    " · контроллер " + (proof.ExpectedController ?? "не найден") +
+                    " направлен на " + proof.ControllerTarget + ", ожидается " + target + ".");
                 throw new InvalidDataException("ККТ " + kkt.KktSerial + " · контроллер направлен на " +
                     proof.ControllerTarget + ", ожидается " + target + ".");
+            }
             RequireBoundRouteIdentity(kkt, target, esm, proof);
             var module = await ReadDirectModuleAsync(kkt, target, GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
             if (module == null || !module.IsAvailable)
+            {
+                TraceDecision("ЛМ недоступен: " + TraceKktCom(kkt) + " · контроллер " +
+                    (proof.ExpectedController ?? "не найден") + " → ЛМ " + target +
+                    (module == null ? string.Empty : " · причина: " + (module.CheckIssue ?? string.Empty)) + ".");
                 return new LmGatewayReadbackObservation { Details = "ЛМ " + target + " недоступен. " +
                     (module == null ? "" : module.CheckIssue) };
+            }
             try
             {
                 return BoundModuleState(kkt, target, proof, esm, module, KktLmStore.CreateDefault(url).ModuleId(kkt, target));
@@ -154,11 +186,23 @@ namespace EsmTspiot.WinForms.Shared
             LmGatewayReadbackObservation esm, GuidedControllerProof proof)
         {
             if (!esm.IdentityMatches)
+            {
+                TraceDecision("Отказ маршрута: " + TraceKktBasic(kkt) +
+                    " · ЕСМ вернул данные другой кассы или ИНН; ожидался ЛМ " + target + ".");
                 throw new InvalidDataException("ЕСМ вернул данные другой кассы или ИНН вместо ККТ " + kkt.KktSerial + ".");
+            }
             if (!ControllerMatches(proof, target) || proof.ExpectedController != proof.EsmController)
+            {
+                TraceDecision("Отказ маршрута: " + TraceKktBasic(kkt) +
+                    " · ожидаемая цепочка: контроллер " + (proof.ExpectedController ?? "не найден") +
+                    " → ЛМ " + target + "; фактически: служба " + (proof.ServiceState ?? "нет данных") +
+                    ", ЛМ в контроллере " + (proof.ControllerTarget ?? "нет данных") +
+                    ", контроллер в ЕСМ " + (proof.EsmController ?? "нет данных") +
+                    (string.IsNullOrEmpty(proof.Note) ? string.Empty : "; " + proof.Note) + ".");
                 throw new InvalidDataException("ККТ " + kkt.KktSerial + " · привязка не подтверждена. Контроллер " +
                     (proof.ExpectedController ?? "не найден") + ", в ЕСМ " + (proof.EsmController ?? "нет данных") +
                     ". " + proof.Note);
+            }
         }
 
         internal string AutomaticIssueSerial { get; private set; }
@@ -185,12 +229,20 @@ namespace EsmTspiot.WinForms.Shared
             if (module != null)
             {
                 reservations.Add(new LmCatalogReference { Endpoint = module.Endpoint, Inn = inn });
+                TraceDecision("Автовыбор ЛМ для ИНН " + inn + ": назначен " + module.Endpoint +
+                    " (" + (module.IsUnconfigured ? "неинициализированный" : "в инициализации") +
+                    ", " + TraceCatalogEntry(module) + ").");
                 return module.Endpoint;
             }
             var unknown = local.FirstOrDefault(e => !e.IsAvailable || string.IsNullOrEmpty(e.Inn) || e.ApiState != "ready");
             if (unknown != null)
+            {
+                TraceDecision("Отказ автовыбора ЛМ для ИНН " + inn + ": " + TraceCatalogEntry(unknown) +
+                    " — состояние не подтверждено.");
                 throw new InvalidOperationException("ЛМ " + unknown.Endpoint + " · " +
                     (unknown.CheckIssue ?? "не удалось подтвердить состояние модуля") + ". Повторите проверку.");
+            }
+            TraceDecision("Автовыбор ЛМ для ИНН " + inn + ": подходящих свободных ЛМ нет.");
             return "";
         }
 
@@ -222,6 +274,13 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayCredentials value;
                 return auth.TryGetValue(address, out value) ? value : null;
             }, cancellation);
+            TraceEnvironmentOnce();
+            var foundModules = new List<string>();
+            for (int index = 0; index < catalog.Entries.Count; index++)
+                foundModules.Add(TraceCatalogEntry(catalog.Entries[index]));
+            TraceDecision("Обнаружено ЛМ: " + catalog.Entries.Count +
+                (foundModules.Count == 0 ? "." : ": " + string.Join("; ", foundModules.ToArray()) + ".") +
+                (catalog.IsIncomplete ? " Поиск неполный: " + string.Join("; ", catalog.Issues.ToArray()) + "." : string.Empty));
             foreach (var module in catalog.Entries)
             {
                 string host;
@@ -262,11 +321,25 @@ namespace EsmTspiot.WinForms.Shared
                 if (create)
                 {
                     if (catalog.IsIncomplete)
+                    {
+                        TraceDecision("Отказ: " + TraceKktCom(kkt) +
+                            " · новый ЛМ не назначен: поиск ЛМ неполный (" +
+                            string.Join("; ", catalog.Issues.ToArray()) + ").");
                         throw new InvalidOperationException(prefix + "не удалось проверить занятые адреса ЛМ. Обновите список.");
+                    }
                     if (!RequireDotNetForLocalModule(this))
+                    {
+                        TraceDecision("Отказ: " + TraceKktCom(kkt) +
+                            " · новый ЛМ не назначен: не установлен .NET Framework 4.8.");
                         throw new InvalidOperationException("Для установки ЛМ нужен .NET Framework 4.8.");
+                    }
                     endpoint = await InstallGuidedModuleAsync(kkt, catalog.Entries, cancellation, automatic);
-                    if (endpoint == null) throw new OperationCanceledException();
+                    if (endpoint == null)
+                    {
+                        TraceDecision("Отказ/отмена: " + TraceKktCom(kkt) +
+                            " · установка нового ЛМ не выполнена.");
+                        throw new OperationCanceledException();
+                    }
                     choices[key] = targets[key] = endpoint;
                     credentials[key] = LmGatewayCredentialDefaults.Create();
                     // Keep the installed address even if the next API request or binding fails.
@@ -276,16 +349,32 @@ namespace EsmTspiot.WinForms.Shared
                 if (endpoint.Length == 0)
                 {
                     if (catalog.IsIncomplete)
+                    {
+                        TraceDecision("Отказ: " + TraceKktCom(kkt) +
+                            " · поиск ЛМ неполный (" + string.Join("; ", catalog.Issues.ToArray()) + ").");
                         throw new InvalidOperationException(prefix + "поиск ЛМ неполный. Повторите проверку на шаге 3.");
+                    }
                     var matches = catalog.Entries.Where(e => e.CanUseFor(kkt.KktInn)).ToList();
                     if (actual.Length == 0 && matches.Count > 1)
+                    {
+                        TraceDecision("Отказ: " + TraceKktCom(kkt) +
+                            " · найдено несколько подходящих ЛМ: " +
+                            string.Join("; ", matches.Select(e => e.Endpoint ?? string.Empty).ToArray()) + ".");
                         throw new InvalidOperationException(prefix + "найдено несколько ЛМ. Выберите один на шаге 3.");
+                    }
                     string proposal = actual.Length > 0 ? actual : matches.Count == 1 ? matches[0].Endpoint : "";
+                    string proposalReason = actual.Length > 0 ? "ЛМ из настроек контроллера" :
+                        matches.Count == 1 ? "единственный подходящий по ИНН" : "";
                     if (proposal.Length == 0 && automatic)
                     {
                         try { proposal = SelectLocalModuleForAuto(catalog.Entries, kkt.KktInn, reservations); }
-                        catch (InvalidOperationException ex) { throw new InvalidOperationException(prefix + ex.Message, ex); }
+                        catch (InvalidOperationException ex)
+                        {
+                            TraceDecision("Отказ автовыбора: " + TraceKktCom(kkt) + " · " + ex.Message);
+                            throw new InvalidOperationException(prefix + ex.Message, ex);
+                        }
                         if (proposal.Length == 0) continue;
+                        proposalReason = "свободный установленный ЛМ для ИНН";
                         Log(prefix + "выбран установленный ЛМ " + proposal + Environment.NewLine);
                     }
                     if (proposal.Length == 0)
@@ -293,13 +382,35 @@ namespace EsmTspiot.WinForms.Shared
                         if (catalog.Entries.Any(e => !string.IsNullOrEmpty(e.ServiceName) &&
                             (e.InventoryInn == kkt.KktInn || string.IsNullOrEmpty(e.InventoryInn)) &&
                             (!e.IsAvailable || string.IsNullOrEmpty(e.Inn) || e.ApiState != "ready")))
+                        {
+                            TraceDecision("Отказ: " + TraceKktCom(kkt) +
+                                " · обнаружен ЛМ без подтверждённой готовности; выбор не сделан.");
                             throw new InvalidOperationException(prefix + "обнаружен ЛМ без подтверждённой готовности. Проверьте его на шаге 3.");
+                        }
+                        TraceDecision("Отказ/ожидание: " + TraceKktCom(kkt) +
+                            " · подходящий ЛМ не назначен (маршрут не подтверждён).");
                         continue;
                     }
-                    if (choices == null || !automatic && MessageBox.Show(FindForm(), prefix + "использовать " +
+                    if (choices == null)
+                    {
+                        TraceDecision("Отказ: " + TraceKktCom(kkt) + " · выбор ЛМ " + proposal + " не сохранён.");
+                        throw new OperationCanceledException();
+                    }
+                    if (!automatic && MessageBox.Show(FindForm(), prefix + "использовать " +
                         (actual.Length > 0 ? "ЛМ из настроек контроллера " : "найденный ЛМ ") + proposal +
                         "?\r\nДля другого выбора откройте шаг 3.", "Выбор ЛМ", MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question) != DialogResult.Yes) throw new OperationCanceledException();
+                        MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        TraceDecision("Отказ оператора: " + TraceKktCom(kkt) +
+                            " · ЛМ " + proposal + " не выбран.");
+                        throw new OperationCanceledException();
+                    }
+                    if (!automatic)
+                        TraceDecision("Оператор подтвердил выбор ЛМ: " + TraceKktCom(kkt) +
+                            " · " + proposal + " (" + proposalReason + ").");
+                    else
+                        TraceDecision("Назначение ЛМ: " + TraceKktCom(kkt) +
+                            " · " + proposal + " (" + proposalReason + ").");
                     endpoint = proposal;
                     choices[key] = targets[key] = endpoint;
                     if (credentials != null) credentials[key] = GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
@@ -312,17 +423,42 @@ namespace EsmTspiot.WinForms.Shared
                             GetLmCredentialsForEndpoint(kkt.KktInn, endpoint), cancellation);
                     else RequireGuidedTarget(kkt, entry, store.ModuleId(kkt, endpoint));
                 }
-                catch (InvalidDataException ex) { throw new InvalidOperationException(prefix + endpoint + ". " + ex.Message); }
+                catch (InvalidDataException ex)
+                {
+                    TraceDecision("Отказ по ЛМ: " + TraceKktCom(kkt) + " · " + endpoint + " · " + ex.Message);
+                    throw new InvalidOperationException(prefix + endpoint + ". " + ex.Message);
+                }
                 if (automatic && entry.IsUnconfigured && reservations.Any(r => r.Endpoint == endpoint && r.Inn != kkt.KktInn))
+                {
+                    TraceDecision("Отказ: " + TraceKktCom(kkt) + " · ЛМ " + endpoint +
+                        " уже выбран для другого ИНН.");
                     throw new InvalidOperationException(prefix + "ЛМ " + endpoint + " уже выбран для другого ИНН.");
+                }
                 if (!string.IsNullOrEmpty(entry.ApiInstanceId)) moduleIds[endpoint] = entry.ApiInstanceId;
                 if (!FmuApiMode && (actual.Length == 0 && (_appliedLmTargets.ContainsKey(kkt.KktSerial) ||
                     proof.ExpectedController != null) || actual.Length > 0 && proof.EsmController == null))
+                {
+                    TraceDecision("Отказ: " + TraceKktCom(kkt) + " · ЛМ " + endpoint +
+                        " · прежняя привязка не подтверждена (контроллер " +
+                        (proof.ExpectedController ?? "не найден") + ", в ЕСМ " +
+                        (proof.EsmController ?? "нет данных") + ", ЛМ в контроллере " +
+                        (proof.ControllerTarget ?? "нет данных") + ").");
                     throw new InvalidOperationException(prefix + "прежняя привязка не подтверждена. Проверьте шаги 4 и 5.");
-                if (!automatic && actual.Length > 0 && actual != endpoint && MessageBox.Show(FindForm(), prefix +
-                    "контроллер направлен на " + actual + ". Изменить на " + endpoint + "?",
-                    "Смена ЛМ", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
-                    != DialogResult.Yes) throw new OperationCanceledException();
+                }
+                if (!automatic && actual.Length > 0 && actual != endpoint)
+                {
+                    if (MessageBox.Show(FindForm(), prefix +
+                        "контроллер направлен на " + actual + ". Изменить на " + endpoint + "?",
+                        "Смена ЛМ", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+                        != DialogResult.Yes)
+                    {
+                        TraceDecision("Отказ оператора: " + TraceKktCom(kkt) +
+                            " · смена ЛМ с " + actual + " на " + endpoint + " отклонена.");
+                        throw new OperationCanceledException();
+                    }
+                    TraceDecision("Оператор подтвердил смену ЛМ: " + TraceKktCom(kkt) +
+                        " · " + actual + " → " + endpoint + ".");
+                }
                 if (ControllerMatches(proof, endpoint) && proof.EsmController == proof.ExpectedController &&
                     entry.CanUseFor(kkt.KktInn))
                 {
@@ -331,11 +467,27 @@ namespace EsmTspiot.WinForms.Shared
                     var observation = BoundModuleState(kkt, endpoint, proof, esm, entry, store.ModuleId(kkt, endpoint));
                     _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, Target = endpoint, Proof = proof };
                     RecordGuidedCheck(kkt, observation);
-                    if (VerifiedRoute(proof, observation, endpoint)) verified.Add(kkt.KktSerial);
+                    if (VerifiedRoute(proof, observation, endpoint))
+                    {
+                        verified.Add(kkt.KktSerial);
+                        TraceDecision("Цепочка подтверждена: " + TraceKktCom(kkt) +
+                            " · контроллер " + (proof.ExpectedController ?? string.Empty) +
+                            " → ЛМ " + endpoint + " · ЕСМ " + (kkt.EsmVersion ?? string.Empty) +
+                            " · ЛМ " + (observation.LmStatus ?? string.Empty) +
+                            (string.IsNullOrEmpty(observation.LmVersion) ? string.Empty : " версии " + observation.LmVersion) +
+                            " · повторная настройка пропущена.");
+                    }
                     else
                     {
                         string received = observation.IdentityMatches
                             ? LmCatalog.Normalize(observation.LmAddress + ":" + observation.LmPort) : "";
+                        TraceDecision("Отказ маршрута: " + TraceKktCom(kkt) +
+                            " · ожидалось: контроллер " + (proof.ExpectedController ?? "не найден") +
+                            " → ЛМ " + endpoint + "; фактически: контроллер в ЕСМ " +
+                            (proof.EsmController ?? "нет данных") + ", ЛМ в контроллере " +
+                            (proof.ControllerTarget ?? "нет данных") + ", ЛМ в ответе " +
+                            (received.Length == 0 ? "нет подтверждения" : received) +
+                            " (" + (observation.LmStatus ?? string.Empty) + ").");
                         throw new InvalidOperationException(prefix + "в контроллере " + endpoint + ", в ответе ЕСМ " +
                             (received.Length == 0 ? "нет подтверждения" : received) + " (" + DateTime.Now.ToString("HH:mm:ss") +
                             "). Проверьте маршрут на шаге 5. Повторная настройка не запускалась.");

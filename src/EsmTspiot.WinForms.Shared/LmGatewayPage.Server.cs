@@ -298,10 +298,14 @@ namespace EsmTspiot.WinForms.Shared
             int target,
             CancellationToken cancellation)
         {
+            TraceEnvironmentOnce();
             LocalModuleMsiOperatorInventorySnapshot inventory =
                 await Task.Run(() => CreateLocalModuleInventoryReader().Read(), cancellation);
             List<LocalModuleMsiInventoryItem> current =
                 SelectServerLocalModules(inventory);
+            TraceDecision("Сервер ЛМ ЧЗ: старт; целевое число " + target +
+                " · текущих ЛМ сервера " + current.Count +
+                " · " + TraceMsiSelection() + ".");
             IList<LmGatewayKkt> input = LocalModuleServerKey.CreatePlanInput(target,
                 current.Select(item => item.Inn));
             var retained = new HashSet<string>(input.Select(kkt => kkt.KktInn), StringComparer.Ordinal);
@@ -333,8 +337,10 @@ namespace EsmTspiot.WinForms.Shared
                         MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 {
+                    TraceDecision("Сервер ЛМ ЧЗ: удаление лишних ЛМ отменено оператором (" + extraNames + ").");
                     return "Удаление ЛМ отменено.";
                 }
+                TraceDecision("Сервер ЛМ ЧЗ: удаление лишних ЛМ; " + extraNames + ".");
                 LmServiceProvisioningBatchResult removed =
                     await WithHeartbeatAsync(
                         "Удаление ЛМ сервера",
@@ -343,7 +349,9 @@ namespace EsmTspiot.WinForms.Shared
                                 LmServiceOperation.RemoveAllMsiLocalModules,
                                 CreateMsiRemovalItems(extra)),
                             cancellation)).ConfigureAwait(true);
-                return ServerOperationSummary(removed, "удаление");
+                string removedSummary = ServerOperationSummary(removed, "удаление");
+                TraceDecision("Сервер ЛМ ЧЗ: итог удаления — " + SensitiveDataMasker.Mask(removedSummary));
+                return removedSummary;
             }
 
             if (target == 0) return "ЛМ сервера не найдены.";
@@ -366,16 +374,21 @@ namespace EsmTspiot.WinForms.Shared
                 : RequireLocalModuleInstaller(owner);
             if (!installerConfirmed)
             {
+                TraceDecision("Сервер ЛМ ЧЗ: установка отложена — MSI не подтверждён; " + TraceMsiSelection() + ".");
                 return "Установка ЛМ сервера отложена.";
             }
             cancellation.ThrowIfCancellationRequested();
+            TraceDecision("Сервер ЛМ ЧЗ: установка/проверка; назначений " + plan.Assignments.Count +
+                " · установка требуется=" + installationApproved + ".");
             LmServiceProvisioningBatchResult result =
                 await WithHeartbeatAsync(
                     "ЛМ сервера",
                     _localModuleMsiProvisioner.RunEnsureAsync(
                         CreateMsiEnsureRequest(plan, inventory, installationApproved),
                         cancellation)).ConfigureAwait(true);
-            return ServerOperationSummary(result, "установка");
+            string summary = ServerOperationSummary(result, "установка");
+            TraceDecision("Сервер ЛМ ЧЗ: итог установки — " + SensitiveDataMasker.Mask(summary));
+            return summary;
         }
 
         private string ServerOperationSummary(LmServiceProvisioningBatchResult result, string action)
