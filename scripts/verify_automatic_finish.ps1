@@ -1,3 +1,31 @@
+<#
+.SYNOPSIS
+    Runs isolated WinForms automatic-finish checks with a fake ESM/LM API and virtual clock.
+.DESCRIPTION
+    Default scenario all runs AT-01..AT-23. AT-16 (persistent HTTP 500/2035 until the
+    180-second budget expires) is always included in all. Use -Scenario AT-13..AT-23
+    to run one check in isolation. -Json emits one JSON line per PASS/FAIL and one
+    metrics line per completed check with request counts, virtual time and LM states
+    by target address.
+.PARAMETER Configuration
+    Build configuration used for the temporary check executable (default Release).
+.PARAMETER Build
+    Rebuild the Legacy WinForms project before copying it into the temporary folder.
+.PARAMETER Scenario
+    all (default) or an individual check from AT-01 to AT-23.
+.PARAMETER Targets
+    Comma-separated target counts for AT-09 and AT-14 (default 2,5,10).
+.PARAMETER ReadyAfter
+    Seconds after its own first check when a target becomes ready in AT-09 (default 175).
+.PARAMETER TimeoutTargets
+    Number of leading targets that time out in AT-09 (default 1).
+.PARAMETER Init2035Count
+    Number of explicit 2035 responses before a retry succeeds in AT-05 (default 1).
+.PARAMETER Always2035
+    Run the AT-05 wait as persistent 2035. AT-16 always runs this mode regardless of the switch.
+.PARAMETER Json
+    Emit machine-readable JSON result and metrics lines.
+#>
 [CmdletBinding()]
 param(
     [string]$Configuration = "Release",

@@ -135,12 +135,7 @@ namespace EsmTspiot.WinForms.Shared
             if (!string.IsNullOrEmpty(proof.ControllerTarget) && LmCatalog.Normalize(proof.ControllerTarget) != target)
                 throw new InvalidDataException("ККТ " + kkt.KktSerial + " · контроллер направлен на " +
                     proof.ControllerTarget + ", ожидается " + target + ".");
-            if (!ControllerMatches(proof, target) || proof.ExpectedController != proof.EsmController)
-                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · привязка не подтверждена. Контроллер " +
-                    (proof.ExpectedController ?? "не найден") + ", в ЕСМ " + (proof.EsmController ?? "нет данных") +
-                    ". " + proof.Note);
-            if (!esm.IdentityMatches)
-                throw new InvalidDataException("ЕСМ вернул данные другой кассы или ИНН вместо ККТ " + kkt.KktSerial + ".");
+            RequireBoundRouteIdentity(kkt, target, esm, proof);
             var module = await ReadDirectModuleAsync(kkt, target, GetLmCredentialsForEndpoint(kkt.KktInn, target), cancellation);
             if (module == null || !module.IsAvailable)
                 return new LmGatewayReadbackObservation { Details = "ЛМ " + target + " недоступен. " +
@@ -153,6 +148,17 @@ namespace EsmTspiot.WinForms.Shared
             {
                 throw new InvalidDataException("ККТ " + kkt.KktSerial + " · ЛМ " + target + ". " + ex.Message, ex);
             }
+        }
+
+        private static void RequireBoundRouteIdentity(LmGatewayKkt kkt, string target,
+            LmGatewayReadbackObservation esm, GuidedControllerProof proof)
+        {
+            if (!esm.IdentityMatches)
+                throw new InvalidDataException("ЕСМ вернул данные другой кассы или ИНН вместо ККТ " + kkt.KktSerial + ".");
+            if (!ControllerMatches(proof, target) || proof.ExpectedController != proof.EsmController)
+                throw new InvalidDataException("ККТ " + kkt.KktSerial + " · привязка не подтверждена. Контроллер " +
+                    (proof.ExpectedController ?? "не найден") + ", в ЕСМ " + (proof.EsmController ?? "нет данных") +
+                    ". " + proof.Note);
         }
 
         internal string AutomaticIssueSerial { get; private set; }

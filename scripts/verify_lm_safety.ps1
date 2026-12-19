@@ -210,7 +210,9 @@ function Test-AllowedSecretHit {
     }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmGatewayPage.MsiLocalModules.cs") {
         # Copies are scoped to this verified binding and never added to the package request.
-        return $text -match '^\s*return new LmGatewayCredentials \{ Login = approved\.Login, Password = approved\.Password \};\s*$'
+        # The budget CTS token is only handed to the bounded automatic-wait delegate.
+        return $text -match '^\s*return new LmGatewayCredentials \{ Login = approved\.Login, Password = approved\.Password \};\s*$' -or
+            $text.Trim() -ceq 'return await action(budget.Token).ConfigureAwait(true);'
     }
     if ($relative -eq "src/EsmTspiot.WinForms.Shared/LmSetupEditor.cs") {
         # Reviewed input, masking and disposal of session-only credentials.

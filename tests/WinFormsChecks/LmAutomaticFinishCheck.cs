@@ -16,8 +16,22 @@ internal static class LmAutomaticFinishCheck
     private static bool _json;
     private static bool _failed;
 
+    private sealed class IsolatedSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object state)
+        {
+            ThreadPool.QueueUserWorkItem(delegate { callback(state); });
+        }
+
+        public override SynchronizationContext CreateCopy()
+        {
+            return new IsolatedSynchronizationContext();
+        }
+    }
+
     private static int Main(string[] args)
     {
+        SynchronizationContext.SetSynchronizationContext(new IsolatedSynchronizationContext());
         string scenario = "all";
         string targetsText = "2,5,10";
         double readyAfter = 175;
@@ -52,7 +66,9 @@ internal static class LmAutomaticFinishCheck
 
         string[] scenarios = {
             "AT-01", "AT-02", "AT-03", "AT-04", "AT-05", "AT-06",
-            "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12"
+            "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12",
+            "AT-13", "AT-14", "AT-15", "AT-16", "AT-17", "AT-18",
+            "AT-19", "AT-20", "AT-21", "AT-22", "AT-23"
         };
         if (listOnly)
         {
@@ -77,7 +93,7 @@ internal static class LmAutomaticFinishCheck
         if (Want(scenario, "AT-04"))
             Run("AT-04 direct LM foreign INN with confirmed binding blocks launch and readiness", RunDirectForeignInn);
         if (Want(scenario, "AT-05"))
-            Run("AT-05 HTTP 500/2035 retry only after check", delegate { RunAt05(init2035Count, always2035); });
+            Run("AT-05 HTTP 500/2035 retry only after check", delegate { RunAt05(init2035Count, always2035, "AT-05"); });
         if (Want(scenario, "AT-06")) Run("AT-06 409/2073 already in progress", RunAt06);
         if (Want(scenario, "AT-07")) Run("AT-07 lost response without blind retry", RunAt07);
         if (Want(scenario, "AT-08"))
@@ -94,6 +110,7 @@ internal static class LmAutomaticFinishCheck
             if (scenario == "all")
             {
                 Run("AT-09 shared unreachable LM two KKT same INN total 180s", RunAt09SharedUnavailable);
+                Run("AT-09 slow first read A 40s B own 180s total 220", RunAt09SlowFirstRead);
                 Run("AT-09 targets=10 timeouts=0 readyAfter=180", delegate { RunAt09(10, 0, 180); });
                 Run("AT-09 targets=10 timeouts=9 readyAfter=180", delegate { RunAt09(10, 9, 180); });
             }
@@ -101,6 +118,25 @@ internal static class LmAutomaticFinishCheck
         if (Want(scenario, "AT-10")) Run("AT-10 ready LMs without reinitialization", RunAt10);
         if (Want(scenario, "AT-11")) Run("AT-11 all suitable LMs installed without MSI", RunAt11);
         if (Want(scenario, "AT-12")) Run("AT-12 route change before request rejected", RunAt12);
+        if (Want(scenario, "AT-13")) Run("AT-13 other INN LM unavailable vs unproven route", RunAt13);
+        if (Want(scenario, "AT-14"))
+        {
+            foreach (int count in ParseCounts(targetsText))
+            {
+                int targetCount = count;
+                Run("AT-14 not_configured transition targets=" + targetCount.ToString(CultureInfo.InvariantCulture),
+                    delegate { RunAt14(targetCount); });
+            }
+        }
+        if (Want(scenario, "AT-15")) Run("AT-15 slow reads at 175/179/180 deadline", RunAt15);
+        if (Want(scenario, "AT-16")) Run("AT-16 persistent 2035 until 180s budget expires", delegate { RunAt16(init2035Count); });
+        if (Want(scenario, "AT-17")) Run("AT-17 first KKT pre-send failure second initializes shared LM", RunAt17);
+        if (Want(scenario, "AT-18")) Run("AT-18 A1 B A2 shared LM budget from first check", RunAt18);
+        if (Want(scenario, "AT-19")) Run("AT-19 localhost and loopback aliases of one LM", RunAt19);
+        if (Want(scenario, "AT-20")) Run("AT-20 HTTP 200 with actual LM states", RunAt20);
+        if (Want(scenario, "AT-21")) Run("AT-21 lost response after request execution", RunAt21);
+        if (Want(scenario, "AT-22")) Run("AT-22 cancellation during network read before init", RunAt22);
+        if (Want(scenario, "AT-23")) Run("AT-23 rerun same page after timeout", RunAt23);
 
         if (_failed)
         {
@@ -303,7 +339,7 @@ internal static class LmAutomaticFinishCheck
         }
     }
 
-    private static void RunAt05(int init2035Count, bool always2035)
+    private static void RunAt05(int init2035Count, bool always2035, string scenarioName)
     {
         if (init2035Count < 0) throw new ArgumentException("--init-2035-count must not be negative.");
         using (Fixture f = new Fixture())
@@ -355,8 +391,9 @@ internal static class LmAutomaticFinishCheck
                         "AT-05 2035 retry must wait 15 seconds");
                 RequireEveryInitPrecededByRead(f, kkt.Serial, "AT-05");
             }
-            EmitMetrics("AT-05", f);
+            EmitMetrics(scenarioName, f);
         }
+        if (always2035) return;
         using (Fixture slow = new Fixture())
         {
             string target = "127.0.0.1:17995";
@@ -373,9 +410,9 @@ internal static class LmAutomaticFinishCheck
             FullAutomaticLocalSetupOutcome outcome = slow.Run(new[] { kkt });
             Require(!outcome.Complete, "AT-05 expired slow check must leave setup incomplete");
             Require(outcome.FailedSerials.Contains(kkt.Serial), "AT-05 expired slow check must be reported failed");
-            Require(slow.Api.InitCalls == 0, "AT-05 budget must be rechecked after slow pre-request checks");
+            Require(slow.Api.InitCalls == 0, "AT-05 budget must be rechecked after slow pre-send checks");
             Require(slow.Clock.Delays.Count == 0, "AT-05 expired slow check must not wait after expiry");
-            EmitMetrics("AT-05 slow-check", slow);
+            EmitMetrics(scenarioName + " slow-check", slow);
         }
     }
 
@@ -534,32 +571,24 @@ internal static class LmAutomaticFinishCheck
             {
                 string serial = kkts[index].Serial;
                 TargetModel model = f.Target(targets[index]);
-                double duration;
+                Require(model.FirstCheckAt.HasValue, "AT-09 target check start must be recorded");
+                double duration = (model.LastReadAt - model.FirstCheckAt.Value).TotalSeconds;
                 if (index < timeoutTargets)
                 {
-                    DateTime targetEnd = index + 1 < targetCount
-                        ? f.Target(targets[index + 1]).FirstCheckAt.Value
-                        : f.Clock.Now;
-                    duration = (targetEnd - model.FirstCheckAt.Value).TotalSeconds;
                     Require(outcome.FailedSerials.Contains(serial), "AT-09 expired target must be reported failed");
                     Require(outcome.KktStates[serial] != ReadyText, "AT-09 expired target must stay incomplete");
                     Require(Math.Abs(duration - 180) < 0.001,
-                        "AT-09 expired target must use exactly its own 180-second deadline");
+                        "AT-09 expired target must use exactly its own 180-second FirstCheckAt..LastReadAt window");
                 }
                 else
                 {
-                    duration = (model.LastReadAt - model.FirstCheckAt.Value).TotalSeconds;
                     Require(outcome.KktStates[serial] == ReadyText, "AT-09 later target must get its own full wait");
                     Require(duration >= readyAfter && duration <= 180,
-                        "AT-09 later target must wait from its own start, not the shared start");
+                        "AT-09 ready target must wait from its own FirstCheckAt within 180 seconds");
                     if (readyAfter == 180)
                         Require(Math.Abs(duration - 180) < 0.001,
                             "AT-09 ready on the 180th second must still be observed");
                 }
-                Require(model.FirstCheckAt.HasValue, "AT-09 target check start must be recorded");
-                if (index > 0)
-                    Require(model.FirstCheckAt.Value >= f.Target(targets[index - 1]).FirstCheckAt.Value,
-                        "AT-09 target timeouts must be checked in order");
             }
             Require(f.Api.InitCalls == 0, "AT-09 ready targets must not be initialized");
             EmitMetrics("AT-09 targets=" + targetCount.ToString(CultureInfo.InvariantCulture), f);
@@ -594,6 +623,53 @@ internal static class LmAutomaticFinishCheck
             Require(Math.Abs(totalDelay - 180) < 0.001,
                 "AT-09 shared unavailable LM wait budget must be shared by target");
             EmitMetrics("AT-09 shared unavailable target", f);
+        }
+    }
+
+    private static void RunAt09SlowFirstRead()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            TargetModel modelA = f.Target(targetA);
+            modelA.State = "ready";
+            modelA.Inn = a.Inn;
+            TargetModel modelB = f.Target(targetB);
+            modelB.Inn = b.Inn;
+            modelB.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                return elapsed.TotalSeconds >= 180 ? "ready" : "unavailable";
+            };
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (spec.Serial == a.Serial && readNumber == 1)
+                    f.Clock.Now = f.WaitOrigin.AddSeconds(40);
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-09 slow first read must not initialize ready targets");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { a, b });
+            Require(outcome.Complete, "AT-09 slow first A / own budget B must complete");
+            Require(outcome.KktStates[a.Serial] == ReadyText && outcome.KktStates[b.Serial] == ReadyText,
+                "AT-09 both slow-first A and independently waiting B must be ready");
+            Require(modelA.FirstCheckAt.HasValue && modelB.FirstCheckAt.HasValue,
+                "AT-09 both target first checks must be recorded");
+            double aFirst = (modelA.FirstCheckAt.Value - f.WaitOrigin).TotalSeconds;
+            double bFirst = (modelB.FirstCheckAt.Value - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(aFirst) < 0.001, "AT-09 A first read must start at t=0");
+            Require(Math.Abs(bFirst - 40) < 0.001, "AT-09 B first own read must start after slow A at t=40");
+            double bDuration = (modelB.LastReadAt - modelB.FirstCheckAt.Value).TotalSeconds;
+            Require(Math.Abs(bDuration - 180) < 0.001,
+                "AT-09 B must receive its own 180 seconds from its first own check");
+            double total = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(total - 220) < 0.001,
+                "AT-09 slow A 40s plus B own 180s must finish at t=220");
+            Require(f.Api.InitCalls == 0, "AT-09 slow first read must not initialize ready targets");
+            EmitMetrics("AT-09 slow first read A 40s B own 180s total 220", f);
         }
     }
 
@@ -745,6 +821,821 @@ internal static class LmAutomaticFinishCheck
         }
     }
 
+    private static void RunAt13()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            f.Target(targetA).State = "unavailable";
+            f.Target(targetB).State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                Require(f.Route(spec) == targetB, "AT-13 only the independently available LM may be initialized");
+                TargetModel model = f.Target(targetB);
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { a, b });
+            Require(!outcome.Complete, "AT-13 unavailable first LM must leave setup incomplete");
+            Require(outcome.FailedSerials.Contains(a.Serial), "AT-13 unavailable first LM must be reported failed");
+            Require(!outcome.FailedSerials.Contains(b.Serial), "AT-13 available second LM must not inherit first LM failure");
+            Require(outcome.KktStates[a.Serial] != ReadyText, "AT-13 unavailable first LM must not be ready");
+            Require(outcome.KktStates[b.Serial] == ReadyText, "AT-13 second LM must initialize with trusted separate route");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[targetB] == 1 &&
+                !f.Api.InitCallsByTarget.ContainsKey(targetA), "AT-13 initialization must target only the available LM");
+            Require(f.Api.InitEvents.Count == 1 && f.Api.InitEvents[0].Serial == b.Serial &&
+                f.Api.InitEvents[0].Target == targetB, "AT-13 actual INIT event for B must be recorded");
+            double initSeconds = (f.Api.InitEvents[0].At - f.WaitOrigin).TotalSeconds;
+            Require(initSeconds < 180,
+                "AT-13 B must start initialization before unavailable A reaches its 180-second timeout");
+            Require(f.Target(targetA).State == "unavailable", "AT-13 unavailable neighbor must remain unavailable");
+            EmitMetrics("AT-13 unavailable neighbor LM", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            f.Target(targetA).State = "not_configured";
+            f.Target(targetB).State = "not_configured";
+            f.ProofTargetSelector = delegate(LmGatewayKkt kkt, int call)
+            {
+                return kkt.KktSerial == a.Serial ? string.Empty : null;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-13 unproven other INN route must block initialization");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { b, a });
+            Require(!outcome.Complete, "AT-13 unproven other INN route must leave setup incomplete");
+            Require(outcome.FailedSerials.Contains(b.Serial), "AT-13 unproven other INN route must block the other KKT");
+            Require(outcome.KktStates[b.Serial] != ReadyText, "AT-13 unproven other INN route must not report ready");
+            Require(f.Api.InitCalls == 0, "AT-13 no initialization may be sent while another INN route is unproven");
+            Require(f.ProofCalls > 0 && f.DirectReads > 0, "AT-13 unproven route check must read proof and direct LM");
+            EmitMetrics("AT-13 unproven other INN route", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            f.Target(targetA).State = "unavailable";
+            f.Target(targetB).State = "not_configured";
+            double recoverySeconds = 10;
+            f.EsmInfoResponseHook = delegate(KktSpec spec, ApiResponse normal)
+            {
+                if (spec.Serial == a.Serial && (f.Clock.Now - f.WaitOrigin).TotalSeconds < recoverySeconds)
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "neighbor ESM temporarily unavailable"
+                    };
+                return null;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                Require(f.Route(spec) == targetB, "AT-13 recovered neighbor ESM must allow only the independent LM");
+                TargetModel model = f.Target(targetB);
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { b, a });
+            Require(!outcome.Complete, "AT-13 unavailable neighbor ESM/LM must leave setup incomplete");
+            Require(outcome.KktStates[b.Serial] == ReadyText, "AT-13 B must initialize after neighbor ESM recovers");
+            Require(outcome.KktStates[a.Serial] != ReadyText, "AT-13 unavailable neighbor must not be ready");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[targetB] == 1 &&
+                !f.Api.InitCallsByTarget.ContainsKey(targetA),
+                "AT-13 neighbor ESM recovery must allow exactly one initialization request for B");
+            Require(f.Api.InitEvents.Count == 1 && f.Api.InitEvents[0].Serial == b.Serial,
+                "AT-13 only B must send one initialization after neighbor ESM recovery");
+            double initSeconds = (f.Api.InitEvents[0].At - f.WaitOrigin).TotalSeconds;
+            Require(initSeconds >= recoverySeconds,
+                "AT-13 no initialization may start while neighbor ESM data is unavailable");
+            Require(initSeconds < 180,
+                "AT-13 recovered neighbor ESM must allow initialization within the 180-second budget");
+            EmitMetrics("AT-13 temporarily unavailable neighbor ESM", f);
+        }
+    }
+
+    private static void RunAt14(int targetCount)
+    {
+        using (Fixture f = new Fixture())
+        {
+            List<KktSpec> kkts = new List<KktSpec>();
+            List<string> targets = new List<string>();
+            for (int index = 0; index < targetCount; index++)
+            {
+                string target = "127.0.0.1:" + (19000 + index * 2).ToString(CultureInfo.InvariantCulture);
+                string inn = (index % 2 == 0) ? "1234567894" : "7701234560";
+                string serial = "001057000" + (2000 + index).ToString(CultureInfo.InvariantCulture);
+                kkts.Add(f.AddKkt(serial, inn, index + 1, target));
+                targets.Add(target);
+                f.Target(target).StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+                {
+                    return elapsed.TotalSeconds >= 10 ? "not_configured" : "unavailable";
+                };
+            }
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                TargetModel model = f.Target(f.Route(spec));
+                Require(model.StateSelector != null, "AT-14 initialization must follow the not_configured transition");
+                model.StateSelector = null;
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(kkts);
+            Require(outcome.Complete, "AT-14 all transitioned LMs must complete setup");
+            Require(outcome.EsmLocalModulePendingCount == 0, "AT-14 initialized LMs must not stay pending");
+            Require(f.Api.InitCalls == targetCount, "AT-14 each LM must be initialized once after not_configured");
+            for (int index = 0; index < targetCount; index++)
+            {
+                string serial = kkts[index].Serial;
+                string target = targets[index];
+                TargetModel model = f.Target(target);
+                Require(outcome.KktStates[serial] == ReadyText, "AT-14 every transitioned LM must become ready");
+                Require(model.Observations.Count > 0 && model.Observations[0] == "unavailable",
+                    "AT-14 first observation must be unavailable");
+                int notConfigured = model.Observations.IndexOf("not_configured");
+                int ready = model.Observations.IndexOf("ready");
+                Require(notConfigured > 0 && ready > notConfigured,
+                    "AT-14 target must transition unavailable -> not_configured -> ready");
+                Require(f.Api.InitCallsByTarget[target] == 1, "AT-14 each address must get one initialization request");
+            }
+            EmitMetrics("AT-14 not_configured targets=" + targetCount.ToString(CultureInfo.InvariantCulture), f);
+        }
+    }
+
+    private static void RunAt15()
+    {
+        double[] advances = { 170, 174, 179 };
+        double[] boundaries = { 175, 179, 180 };
+        for (int index = 0; index < boundaries.Length; index++)
+            RunAt15Case(advances[index], boundaries[index],
+                "AT-15 slow read at " + boundaries[index].ToString("0", CultureInfo.InvariantCulture) + "s");
+        RunAt15SuccessfulFinalRead();
+        RunAt15InitAfterBoundary();
+    }
+
+    private static void RunAt15Case(double preAdvanceSeconds, double boundarySeconds, string name)
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "unavailable";
+            bool atBoundary = boundarySeconds >= 180;
+            int readCancellationObserved = 0;
+            int lastCanceledRead = 0;
+            int watchdogFired = 0;
+            int finished = 0;
+            CancellationTokenSource cts = new CancellationTokenSource();
+            Timer watchdog = null;
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (readNumber == 1)
+                    f.Clock.Now = f.WaitOrigin.AddSeconds(preAdvanceSeconds);
+            };
+            f.DirectReadWait = delegate(KktSpec spec, string endpoint, int readNumber, CancellationToken token)
+            {
+                if (readNumber < 2) return Task.FromResult(0);
+                TaskCompletionSource<int> pending = new TaskCompletionSource<int>();
+                System.Diagnostics.Stopwatch readWall = System.Diagnostics.Stopwatch.StartNew();
+                int recorded = 0;
+                Action recordCancellation = delegate
+                {
+                    if (Interlocked.Exchange(ref recorded, 1) != 0) return;
+                    Interlocked.Increment(ref readCancellationObserved);
+                    Interlocked.Exchange(ref lastCanceledRead, readNumber);
+                    f.ReadCancellations.Add(new ReadCancellationEvent
+                    {
+                        Target = endpoint,
+                        Read = readNumber,
+                        Seconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds,
+                        WallSeconds = readWall.Elapsed.TotalSeconds
+                    });
+                    pending.TrySetCanceled();
+                };
+                if (token.IsCancellationRequested) recordCancellation();
+                else token.Register(recordCancellation);
+                return pending.Task;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-15 boundary slow read must not launch initialization");
+            };
+            watchdog = new Timer(delegate
+            {
+                if (Interlocked.CompareExchange(ref finished, 0, 0) == 0)
+                {
+                    Interlocked.Exchange(ref watchdogFired, 1);
+                    try { cts.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
+            }, null, 15000, Timeout.Infinite);
+            FullAutomaticLocalSetupOutcome outcome = new FullAutomaticLocalSetupOutcome { Complete = true };
+            bool canceled = false;
+            try
+            {
+                f.Run(new[] { kkt }, new LocalModuleMsiPlan(), outcome, cts.Token);
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            finally
+            {
+                Interlocked.Exchange(ref finished, 1);
+                watchdog.Dispose();
+            }
+            Require(!canceled && watchdogFired == 0,
+                "AT-15 slow read at " + boundarySeconds.ToString("0", CultureInfo.InvariantCulture) +
+                "s must be bounded by the remaining budget");
+            Require(!outcome.Complete, "AT-15 boundary read must leave setup incomplete");
+            Require(outcome.FailedSerials.Contains(kkt.Serial), "AT-15 boundary read must report failure");
+            Require(outcome.KktStates[kkt.Serial] != ReadyText, "AT-15 boundary read must not report ready");
+            Require(f.Api.InitCalls == 0, "AT-15 boundary read must not launch initialization");
+            if (atBoundary)
+            {
+                Require(readCancellationObserved >= 1 && lastCanceledRead >= 2,
+                    "AT-15 final read at t=180 must be bounded and canceled without launch");
+                Require(model.Reads >= 2, "AT-15 final read at t=180 must start as a bounded read");
+                Require(f.LastWallSeconds < 5.5,
+                    "AT-15 final read at t=180 must complete within a bounded timeout");
+            }
+            else
+            {
+                Require(readCancellationObserved >= 2 && lastCanceledRead >= 3,
+                    "AT-15 regular read and final boundary read must both be canceled by budget");
+                Require(model.Reads >= 3, "AT-15 boundary read and final read must both be bounded");
+            }
+            Require(f.ReadCancellations.Count == readCancellationObserved,
+                "AT-15 every read cancellation must be recorded in metrics");
+            ReadCancellationEvent finalCancellation = f.ReadCancellations[f.ReadCancellations.Count - 1];
+            Require(finalCancellation.Read == lastCanceledRead,
+                "AT-15 last canceled read must match the final read number");
+            Require(Math.Abs(finalCancellation.Seconds - boundarySeconds) < 0.001,
+                "AT-15 cancellation time must be recorded at the boundary");
+            Require(finalCancellation.WallSeconds <= 4.8,
+                "AT-15 final bounded read must be canceled within the 4-second read limit");
+            Require((model.LastReadStartedAt - f.WaitOrigin).TotalSeconds <= boundarySeconds + 0.001,
+                "AT-15 no read may start after the 180s deadline");
+            EmitMetrics(name, f);
+        }
+    }
+
+    private static void RunAt15SuccessfulFinalRead()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "unavailable";
+            double finalStartSeconds = -1;
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (readNumber == 1) f.Clock.Now = f.WaitOrigin.AddSeconds(179);
+            };
+            f.DirectReadWait = delegate(KktSpec spec, string endpoint, int readNumber, CancellationToken token)
+            {
+                if (readNumber < 2) return Task.FromResult(0);
+                finalStartSeconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+                f.Clock.Now = f.WaitOrigin.AddSeconds(182);
+                model.State = "not_configured";
+                return Task.FromResult(0);
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-15 successful final read at t=182 must not launch initialization");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(Math.Abs(finalStartSeconds - 180) < 0.001,
+                "AT-15 final read must start at t=180");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial),
+                "AT-15 not_configured final response at t=182 must fail without launch");
+            Require(outcome.KktStates[kkt.Serial] != ReadyText, "AT-15 t=182 final response must not report ready");
+            Require(f.Api.InitCalls == 0, "AT-15 successful final read at t=182 must not send initialization");
+            Require(Math.Abs((model.LastReadAt - f.WaitOrigin).TotalSeconds - 182) < 0.001,
+                "AT-15 final read must finish successfully at t=182");
+            EmitMetrics("AT-15 successful final read 180->182 no init", f);
+        }
+    }
+
+    private static void RunAt15InitAfterBoundary()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            int initTokenCanceled = 0;
+            Timer responseTimer = null;
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (readNumber == 1) f.Clock.Now = f.WaitOrigin.AddSeconds(179);
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            f.InitializeResponseWait = delegate(KktSpec spec, ApiResponse response, CancellationToken token)
+            {
+                TaskCompletionSource<ApiResponse> pending = new TaskCompletionSource<ApiResponse>();
+                token.Register(delegate
+                {
+                    Interlocked.Increment(ref initTokenCanceled);
+                    pending.TrySetCanceled();
+                });
+                responseTimer = new Timer(delegate
+                {
+                    f.Clock.Now = f.WaitOrigin.AddSeconds(185);
+                    pending.TrySetResult(response);
+                }, null, 1500, Timeout.Infinite);
+                return pending.Task;
+            };
+            FullAutomaticLocalSetupOutcome outcome = new FullAutomaticLocalSetupOutcome { Complete = true };
+            try { outcome = f.Run(new[] { kkt }); }
+            finally
+            {
+                if (responseTimer != null) responseTimer.Dispose();
+            }
+            Require(f.Api.InitEvents.Count == 1, "AT-15 sent init at 179s must be recorded once");
+            double initSeconds = (f.Api.InitEvents[0].At - f.WaitOrigin).TotalSeconds;
+            Require(initSeconds >= 179 && initSeconds < 180,
+                "AT-15 initialization request must be sent just before the 180s boundary");
+            Require(initTokenCanceled == 0,
+                "AT-15 already sent initialization request must not be canceled at the 180s budget expiry");
+            Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText,
+                "AT-15 response to a request sent before 180s must still be honored after expiry");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
+                "AT-15 sent request must not be repeated after budget expiry");
+            Require(f.LastWallSeconds >= 1.2,
+                "AT-15 sent request wait must cross the remaining budget before completion");
+            Require(Math.Abs((f.Clock.Now - f.WaitOrigin).TotalSeconds - 185) < 0.001,
+                "AT-15 init response must advance virtual time beyond the 180s boundary to t=185");
+            EmitMetrics("AT-15 init at 179s survives 180s budget", f);
+        }
+    }
+
+    private static void RunAt16(int init2035Count)
+    {
+        RunAt05(init2035Count, true, "AT-16");
+    }
+
+    private static void RunAt17()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            f.Target(target).State = "not_configured";
+            int failedConfirmation = 0;
+            f.InstanceResponseHook = delegate(KktSpec spec, int call)
+            {
+                if (spec.Serial == first.Serial && call == 1)
+                {
+                    Interlocked.Exchange(ref failedConfirmation, 1);
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "connection failed before initialization request"
+                    };
+                }
+                return null;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                Require(spec.Serial == second.Serial, "AT-17 only the healthy second KKT may send initialization");
+                TargetModel model = f.Target(target);
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(failedConfirmation == 1, "AT-17 first KKT must fail before sending the request");
+            Require(outcome.FailedSerials.Contains(first.Serial), "AT-17 first KKT must be reported failed");
+            Require(outcome.KktStates[first.Serial] != ReadyText, "AT-17 first KKT must not be ready");
+            Require(outcome.KktStates[second.Serial] == ReadyText, "AT-17 second KKT must initialize the shared LM");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
+                "AT-17 failed pre-send attempt must not consume the shared LM attempt");
+            Require(f.Target(target).State == "ready", "AT-17 shared LM must become ready after second KKT request");
+            EmitMetrics("AT-17 first KKT pre-send failure", f);
+        }
+    }
+
+    private static void RunAt18()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            KktSpec a1 = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            KktSpec a2 = f.AddKkt("00105700000003", "1234567894", 3, targetA);
+            TargetModel modelA = f.Target(targetA);
+            modelA.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                return elapsed.TotalSeconds < 0.001 && reads == 1 ? "initialization" : "unavailable";
+            };
+            TargetModel modelB = f.Target(targetB);
+            modelB.Inn = b.Inn;
+            modelB.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                return elapsed.TotalSeconds >= 100 ? "ready" : "unavailable";
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-18 A1 B A2 scenario must not initialize");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { a1, b, a2 });
+            Require(outcome.KktStates[a1.Serial] == PendingText, "AT-18 A1 must report initialization in progress");
+            Require(outcome.KktStates[b.Serial] == ReadyText, "AT-18 B must become ready on its own budget");
+            Require(outcome.FailedSerials.Contains(a2.Serial), "AT-18 A2 must fail after shared address budget expires");
+            Require(outcome.KktStates[a2.Serial] != ReadyText, "AT-18 A2 must not become ready");
+            Require(outcome.EsmLocalModulePendingCount == 1, "AT-18 only A1 must remain pending");
+            Require(f.Api.InitCalls == 0, "AT-18 pending/unavailable routes must not initialize");
+            double totalElapsed = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(totalElapsed - 180) < 0.001,
+                "AT-18 shared address budget must be 180s from first check including B wait");
+            double bElapsed = (modelB.LastReadAt - modelB.FirstCheckAt.Value).TotalSeconds;
+            Require(Math.Abs(bElapsed - 100) < 0.001, "AT-18 B wait must consume exactly its own 100s");
+            double aElapsed = (modelA.LastReadAt - modelA.FirstCheckAt.Value).TotalSeconds;
+            Require(Math.Abs(aElapsed - 180) < 0.001,
+                "AT-18 A2 must use the remaining budget measured from A1 first check");
+            double delays = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++) delays += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(delays - 180) < 0.001, "AT-18 total waits for A1 B A2 must be 180s, not 280s");
+            EmitMetrics("AT-18 A1 B A2 shared LM budget", f);
+        }
+    }
+
+    private static void RunAt19()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string canonical = "127.0.0.1:5995";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, "localhost:5995");
+            KktSpec b = f.AddKkt("00105700000002", "1234567894", 2, "127.0.0.1:5995");
+            TargetModel model = f.Target(canonical);
+            model.State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                Require(f.Route(spec) == canonical, "AT-19 initialization must use the canonical loopback address");
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { a, b });
+            Require(outcome.Complete, "AT-19 alias setup must complete");
+            Require(outcome.KktStates[a.Serial] == ReadyText && outcome.KktStates[b.Serial] == ReadyText,
+                "AT-19 both KKT must report ready on the same canonical LM");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget.Count == 1 &&
+                f.Api.InitCallsByTarget[canonical] == 1 && !f.Api.InitCallsByTarget.ContainsKey("localhost:5995"),
+                "AT-19 localhost:5995 and 127.0.0.1:5995 must be one initialization target");
+            EmitMetrics("AT-19 localhost and loopback alias", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string canonical = "127.0.0.1:5995";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, "localhost:5995");
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, "127.0.0.1:5995");
+            f.Target(canonical).State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-19 conflicting INN aliases must not be initialized");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { a, b });
+            Require(!outcome.Complete, "AT-19 conflicting INN aliases must leave setup incomplete");
+            Require(outcome.FailedSerials.Contains(a.Serial) && outcome.FailedSerials.Contains(b.Serial),
+                "AT-19 both conflicting INN KKT must be reported failed");
+            Require(outcome.KktStates[a.Serial] != ReadyText && outcome.KktStates[b.Serial] != ReadyText,
+                "AT-19 conflicting INN aliases must not be ready");
+            Require(f.Api.InitCalls == 0, "AT-19 aliases must conflict before any initialization request");
+            EmitMetrics("AT-19 conflicting INN aliases", f);
+        }
+    }
+
+    private static void RunAt20()
+    {
+        RunAt20Case("ready", null, true, false);
+        RunAt20Case("initialization", null, false, true);
+        RunAt20Case("not_configured", null, false, false);
+        RunAt20Case("unavailable", null, false, false);
+        RunAt20Case("not_configured", "ready", false, false);
+    }
+
+    private static void RunAt20Case(string postState, string esmState, bool expectReady, bool expectPending)
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.StateSelector = null;
+                model.State = postState;
+                if (esmState != null) model.EsmState = esmState;
+                if (postState == "ready") model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
+                "AT-20 HTTP 200 must send exactly one initialization request");
+            Require(f.Clock.Delays.Count == 0, "AT-20 HTTP 200 outcome must not enter a wait loop");
+            if (expectReady)
+            {
+                Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText,
+                    "AT-20 actually ready LM must be reported ready");
+                Require(outcome.EsmLocalModulePendingCount == 0, "AT-20 ready LM must not be pending");
+            }
+            else if (expectPending)
+            {
+                Require(outcome.Complete && outcome.KktStates[kkt.Serial] == PendingText,
+                    "AT-20 initializing LM must be reported pending");
+                Require(outcome.EsmLocalModulePendingCount == 1, "AT-20 pending counter must be one");
+            }
+            else
+            {
+                Require(!outcome.Complete, "AT-20 unready LM after HTTP 200 must leave setup incomplete");
+                Require(outcome.FailedSerials.Contains(kkt.Serial), "AT-20 unready LM after HTTP 200 must be reported failed");
+                Require(outcome.KktStates[kkt.Serial] != ReadyText && outcome.KktStates[kkt.Serial] != PendingText,
+                    "AT-20 unready LM after HTTP 200 must not be ready or pending");
+            }
+            EmitMetrics("AT-20 actual=" + postState + (esmState == null ? "" : " esm=" + esmState), f);
+        }
+    }
+
+    private static void RunAt21()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return new ApiResponse
+                {
+                    IsSuccess = false,
+                    IsConnectionFailure = true,
+                    StatusCode = 0,
+                    DecodedMessage = "response lost after request execution"
+                };
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(model.State == "ready" && model.Inn == kkt.Inn,
+                "AT-21 request must actually execute before the response is lost");
+            Require(!outcome.Complete, "AT-21 unknown outcome must leave setup incomplete");
+            Require(outcome.FailedSerials.Contains(kkt.Serial), "AT-21 unknown outcome must be reported failed");
+            Require(outcome.KktStates[kkt.Serial] != ReadyText && outcome.KktStates[kkt.Serial] != PendingText,
+                "AT-21 unknown outcome must not be reported ready or pending");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
+                "AT-21 lost response after execution must not trigger a blind repeat");
+            Require(f.Clock.Delays.Count == 0, "AT-21 lost response must not wait and retry");
+            EmitMetrics("AT-21 lost response after execution", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            f.Target(target).State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                return new ApiResponse
+                {
+                    IsSuccess = false,
+                    IsConnectionFailure = true,
+                    StatusCode = 0,
+                    DecodedMessage = "response lost without confirmation"
+                };
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(!outcome.Complete, "AT-21 two KKTs with unknown first result must leave setup incomplete");
+            Require(outcome.KktStates[first.Serial] != ReadyText && outcome.KktStates[second.Serial] != ReadyText,
+                "AT-21 two KKTs with unknown first result must not report ready");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1 &&
+                f.Api.InitEvents.Count == 1,
+                "AT-21 two KKTs of one address must not resend after unknown first result");
+            EmitMetrics("AT-21 two KKTs unknown first no repeat", f);
+        }
+    }
+
+    private static void RunAt22()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            f.Target(target).State = "not_configured";
+            CancellationTokenSource cts = new CancellationTokenSource();
+            int canceledAtRead = 0;
+            Timer cancelTimer = null;
+            f.DirectReadWait = delegate(KktSpec spec, string endpoint, int readNumber, CancellationToken token)
+            {
+                if (readNumber < 2) return Task.FromResult(0);
+                TaskCompletionSource<int> pending = new TaskCompletionSource<int>();
+                token.Register(delegate
+                {
+                    Interlocked.Exchange(ref canceledAtRead, readNumber);
+                    pending.TrySetCanceled();
+                });
+                cancelTimer = new Timer(delegate
+                {
+                    try { cts.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }, null, 20, Timeout.Infinite);
+                return pending.Task;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-22 canceled slow read must not send initialization");
+            };
+            FullAutomaticLocalSetupOutcome outcome = new FullAutomaticLocalSetupOutcome { Complete = true };
+            bool canceled = false;
+            try
+            {
+                f.Run(new[] { kkt }, new LocalModuleMsiPlan(), outcome, cts.Token);
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            finally
+            {
+                if (cancelTimer != null) cancelTimer.Dispose();
+                cts.Dispose();
+            }
+            Require(canceled, "AT-22 cancellation during network read must propagate");
+            Require(canceledAtRead >= 2, "AT-22 cancellation must occur while the pre-send network read is pending");
+            Require(f.Api.InitCalls == 0, "AT-22 canceled pre-send read must not send initialization");
+            Require(f.Clock.Delays.Count == 0, "AT-22 cancellation during network read must not enter the wait delay");
+            EmitMetrics("AT-22 cancellation during read before init", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            f.Target(target).State = "not_configured";
+            CancellationTokenSource cts = new CancellationTokenSource();
+            Timer cancelTimer = null;
+            f.OnInitialize = delegate(KktSpec spec) { return Success("{}"); };
+            f.InitializeResponseWait = delegate(KktSpec spec, ApiResponse response, CancellationToken token)
+            {
+                TaskCompletionSource<ApiResponse> pending = new TaskCompletionSource<ApiResponse>();
+                token.Register(delegate { pending.TrySetCanceled(); });
+                cancelTimer = new Timer(delegate
+                {
+                    f.Clock.Now = f.WaitOrigin.AddSeconds(15);
+                    f.InitCancellations.Add(new InitCancellationEvent
+                    {
+                        Serial = spec.Serial,
+                        Target = f.Route(spec),
+                        Seconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds
+                    });
+                    try { cts.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }, null, 30, Timeout.Infinite);
+                return pending.Task;
+            };
+            FullAutomaticLocalSetupOutcome outcome = new FullAutomaticLocalSetupOutcome { Complete = true };
+            bool canceled = false;
+            try
+            {
+                f.Run(new[] { first, second }, new LocalModuleMsiPlan(), outcome, cts.Token);
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            finally
+            {
+                if (cancelTimer != null) cancelTimer.Dispose();
+                cts.Dispose();
+            }
+            Require(canceled, "AT-22 cancellation during sent initialization must propagate");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1 &&
+                f.Api.InitEvents.Count == 1,
+                "AT-22 two KKTs of one address must not send a second initialization after cancellation");
+            Require(Math.Abs((f.Api.InitEvents[0].At - f.WaitOrigin).TotalSeconds) < 0.001,
+                "AT-22 first initialization must be sent at t=0");
+            Require(f.InitCancellations.Count == 1 &&
+                f.InitCancellations[0].Serial == f.Api.InitEvents[0].Serial &&
+                Math.Abs(f.InitCancellations[0].Seconds - 15) < 0.001,
+                "AT-22 sent initialization cancellation must be recorded at t=15");
+            Require(f.Target(target).State == "not_configured" &&
+                f.Target(target).LastObservedState != "ready",
+                "AT-22 canceled sent initialization must not produce false readiness");
+            for (int index = 0; index < f.Kkts.Count; index++)
+            {
+                string serial = f.Kkts[index].Serial;
+                if (outcome.KktStates.ContainsKey(serial))
+                    Require(outcome.KktStates[serial] != ReadyText,
+                        "AT-22 canceled sent initialization must not report KKT ready");
+            }
+            EmitMetrics("AT-22 two KKTs cancel sent init at t15", f);
+        }
+    }
+
+    private static void RunAt23()
+    {
+        RunAt23NoInitRerun("initialization", false, "AT-23 rerun confirmed initialization no init");
+        RunAt23NoInitRerun("ready", true, "AT-23 rerun confirmed ready no init");
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "unavailable";
+            object page = f.Page;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-23 unavailable run must not initialize");
+            };
+            FullAutomaticLocalSetupOutcome first = f.Run(new[] { kkt });
+            Require(!first.Complete, "AT-23 first run must time out incomplete");
+            Require(first.FailedSerials.Contains(kkt.Serial) && first.KktStates[kkt.Serial] != ReadyText,
+                "AT-23 first run must fail without ready");
+            Require(f.Api.InitCalls == 0, "AT-23 unavailable first run must not send initialization");
+            double firstDelay = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++)
+                firstDelay += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(firstDelay - 180) < 0.001, "AT-23 first run must use its 180s budget");
+            int firstDelayCount = f.Clock.Delays.Count;
+            Require(object.ReferenceEquals(page, f.Page), "AT-23 next run must use the same LmGatewayPage instance");
+            FullAutomaticLocalSetupOutcome stillUnavailable = f.Run(new[] { kkt });
+            Require(!stillUnavailable.Complete &&
+                stillUnavailable.FailedSerials.Contains(kkt.Serial) &&
+                stillUnavailable.KktStates[kkt.Serial] != ReadyText,
+                "AT-23 rerun while still unavailable must stay incomplete without ready");
+            Require(f.Api.InitCalls == 0, "AT-23 rerun while unavailable must not send initialization");
+            Require(f.Clock.Delays.Count == firstDelayCount * 2,
+                "AT-23 unavailable rerun must use its own 180s budget without initialization");
+            int delayCountBeforeNotConfigured = f.Clock.Delays.Count;
+            DateTime secondStart = f.Clock.Now;
+            model.State = "not_configured";
+            model.Inn = null;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome ready = f.Run(new[] { kkt });
+            Require(ready.Complete && ready.KktStates[kkt.Serial] == ReadyText,
+                "AT-23 rerun after reproved not_configured must initialize and become ready");
+            Require(!ready.FailedSerials.Contains(kkt.Serial), "AT-23 rerun must not report the KKT failed");
+            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
+                "AT-23 only reproved not_configured may send one initialization request");
+            Require(f.Clock.Delays.Count == delayCountBeforeNotConfigured,
+                "AT-23 rerun after timeout must not add waits");
+            Require((f.Clock.Now - secondStart).TotalSeconds < 0.001,
+                "AT-23 rerun after timeout must receive a fresh 180s budget");
+            EmitMetrics("AT-23 rerun same page after timeout and not_configured", f);
+        }
+    }
+
+    private static void RunAt23NoInitRerun(string state, bool expectReady, string name)
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = state;
+            if (expectReady) model.Inn = kkt.Inn;
+            object page = f.Page;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-23 confirmed state must not launch initialization");
+            };
+            FullAutomaticLocalSetupOutcome first = f.Run(new[] { kkt });
+            FullAutomaticLocalSetupOutcome second = f.Run(new[] { kkt });
+            Require(object.ReferenceEquals(page, f.Page), "AT-23 rerun must use the same LmGatewayPage instance");
+            Require(f.Api.InitCalls == 0, "AT-23 rerun in confirmed non-not_configured state must not initialize");
+            string expected = expectReady ? ReadyText : PendingText;
+            Require(first.Complete && first.KktStates[kkt.Serial] == expected &&
+                second.Complete && second.KktStates[kkt.Serial] == expected,
+                "AT-23 rerun must preserve confirmed ready/initialization state");
+            Require(f.Clock.Delays.Count == 0, "AT-23 confirmed state rerun must not enter wait");
+            EmitMetrics(name, f);
+        }
+    }
+
     private static void RequireEveryInitPrecededByRead(Fixture f, string serial, string name)
     {
         int lastInit = -1;
@@ -772,6 +1663,7 @@ internal static class LmAutomaticFinishCheck
     private static void EmitMetrics(string name, Fixture f)
     {
         double elapsed = (f.Clock.Now - f.Clock.Start).TotalSeconds;
+        double runElapsed = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
         StringBuilder delays = new StringBuilder();
         for (int index = 0; index < f.Clock.Delays.Count; index++)
         {
@@ -780,11 +1672,120 @@ internal static class LmAutomaticFinishCheck
         }
         if (_json)
         {
+            List<string> initKeys = new List<string>(f.Api.InitCallsByTarget.Keys);
+            initKeys.Sort(StringComparer.Ordinal);
+            StringBuilder initBy = new StringBuilder();
+            for (int index = 0; index < initKeys.Count; index++)
+            {
+                if (index > 0) initBy.Append(',');
+                initBy.Append('"').Append(Escape(initKeys[index])).Append("\":")
+                    .Append(f.Api.InitCallsByTarget[initKeys[index]].ToString(CultureInfo.InvariantCulture));
+            }
+            StringBuilder initEvents = new StringBuilder();
+            for (int index = 0; index < f.Api.InitEvents.Count; index++)
+            {
+                InitEvent initEvent = f.Api.InitEvents[index];
+                if (index > 0) initEvents.Append(',');
+                initEvents.Append("{\"serial\":\"").Append(Escape(initEvent.Serial))
+                    .Append("\",\"target\":\"").Append(Escape(initEvent.Target))
+                    .Append("\",\"seconds\":")
+                    .Append((initEvent.At - f.WaitOrigin).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append('}');
+            }
+            List<string> targetKeys = new List<string>(f.Targets.Keys);
+            targetKeys.Sort(StringComparer.Ordinal);
+            StringBuilder targets = new StringBuilder();
+            for (int index = 0; index < targetKeys.Count; index++)
+            {
+                TargetModel model = f.Targets[targetKeys[index]];
+                if (index > 0) targets.Append(',');
+                targets.Append('"').Append(Escape(targetKeys[index])).Append("\":{");
+                targets.Append("\"state\":\"").Append(Escape(model.State ?? string.Empty)).Append("\",");
+                targets.Append("\"observedState\":");
+                if (model.LastObservedState == null) targets.Append("null");
+                else targets.Append('"').Append(Escape(model.LastObservedState)).Append('"');
+                targets.Append(",\"esmStatus\":");
+                if (model.LastEsmStatus == null) targets.Append("null");
+                else targets.Append('"').Append(Escape(model.LastEsmStatus)).Append('"');
+                targets.Append(",\"inn\":");
+                if (string.IsNullOrEmpty(model.Inn)) targets.Append("null");
+                else targets.Append('"').Append(Escape(model.Inn)).Append('"');
+                targets.Append(",\"directReads\":").Append(model.Reads.ToString(CultureInfo.InvariantCulture));
+                targets.Append(",\"esmReads\":").Append(model.EsmReads.ToString(CultureInfo.InvariantCulture));
+                targets.Append(",\"firstCheckSeconds\":");
+                if (model.FirstCheckAt.HasValue)
+                    targets.Append((model.FirstCheckAt.Value - f.Clock.Start).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+                else targets.Append("null");
+                targets.Append(",\"lastReadStartedSeconds\":");
+                if (model.Reads > 0)
+                    targets.Append((model.LastReadStartedAt - f.WaitOrigin).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+                else targets.Append("null");
+                targets.Append(",\"lastReadSeconds\":");
+                if (model.Reads > 0)
+                    targets.Append((model.LastReadAt - f.Clock.Start).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+                else targets.Append("null");
+                targets.Append(",\"observedStates\":[");
+                string previous = null;
+                bool first = true;
+                for (int stateIndex = 0; stateIndex < model.Observations.Count; stateIndex++)
+                {
+                    string observation = model.Observations[stateIndex];
+                    if (observation == previous) continue;
+                    if (!first) targets.Append(',');
+                    targets.Append('"').Append(Escape(observation)).Append('"');
+                    previous = observation;
+                    first = false;
+                }
+                targets.Append("]}");
+            }
+            StringBuilder readCancellations = new StringBuilder();
+            for (int index = 0; index < f.ReadCancellations.Count; index++)
+            {
+                ReadCancellationEvent item = f.ReadCancellations[index];
+                if (index > 0) readCancellations.Append(',');
+                readCancellations.Append("{\"target\":\"").Append(Escape(item.Target))
+                    .Append("\",\"read\":").Append(item.Read.ToString(CultureInfo.InvariantCulture))
+                    .Append(",\"seconds\":").Append(item.Seconds.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append(",\"wallSeconds\":").Append(item.WallSeconds.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append('}');
+            }
+            StringBuilder initCancellations = new StringBuilder();
+            for (int index = 0; index < f.InitCancellations.Count; index++)
+            {
+                InitCancellationEvent item = f.InitCancellations[index];
+                if (index > 0) initCancellations.Append(',');
+                initCancellations.Append("{\"serial\":\"").Append(Escape(item.Serial))
+                    .Append("\",\"target\":\"").Append(Escape(item.Target))
+                    .Append("\",\"seconds\":").Append(item.Seconds.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append('}');
+            }
+            StringBuilder kktStates = new StringBuilder();
+            if (f.LastOutcome != null && f.LastOutcome.KktStates != null)
+            {
+                List<string> serialKeys = new List<string>(f.LastOutcome.KktStates.Keys);
+                serialKeys.Sort(StringComparer.Ordinal);
+                for (int index = 0; index < serialKeys.Count; index++)
+                {
+                    if (index > 0) kktStates.Append(',');
+                    kktStates.Append('"').Append(Escape(serialKeys[index])).Append("\":\"")
+                        .Append(Escape(f.LastOutcome.KktStates[serialKeys[index]] ?? string.Empty)).Append('"');
+                }
+            }
             Console.WriteLine("{\"check\":\"" + Escape(name) + "\",\"status\":\"PASS\"," +
                 "\"initRequests\":" + f.Api.InitCalls.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"esmReads\":" + f.Api.InfoCalls.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"directReads\":" + f.DirectReads.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"instanceCalls\":" + f.Api.InstanceCalls.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"outcomeComplete\":" + (f.LastOutcome != null && f.LastOutcome.Complete ? "true" : "false") + "," +
+                "\"initRequestsByTarget\":{" + initBy.ToString() + "}," +
+                "\"initEvents\":[" + initEvents.ToString() + "]," +
+                "\"initCancellations\":[" + initCancellations.ToString() + "]," +
+                "\"readCancellations\":[" + readCancellations.ToString() + "]," +
+                "\"kktStates\":{" + kktStates.ToString() + "}," +
+                "\"targets\":{" + targets.ToString() + "}," +
                 "\"virtualElapsedSeconds\":" + elapsed.ToString("0.###", CultureInfo.InvariantCulture) + "," +
+                "\"runElapsedSeconds\":" + runElapsed.ToString("0.###", CultureInfo.InvariantCulture) + "," +
+                "\"wallElapsedSeconds\":" + f.LastWallSeconds.ToString("0.###", CultureInfo.InvariantCulture) + "," +
                 "\"delaySeconds\":\"" + Escape(delays.ToString()) + "\"}");
         }
         else
@@ -793,6 +1794,8 @@ internal static class LmAutomaticFinishCheck
                 " esmReads=" + f.Api.InfoCalls.ToString(CultureInfo.InvariantCulture) +
                 " directReads=" + f.DirectReads.ToString(CultureInfo.InvariantCulture) +
                 " virtualElapsedSeconds=" + elapsed.ToString("0.###", CultureInfo.InvariantCulture) +
+                " runElapsedSeconds=" + runElapsed.ToString("0.###", CultureInfo.InvariantCulture) +
+                " wallElapsedSeconds=" + f.LastWallSeconds.ToString("0.###", CultureInfo.InvariantCulture) +
                 " delaySeconds=" + delays.ToString());
         }
     }
@@ -843,10 +1846,31 @@ internal static class LmAutomaticFinishCheck
         internal string Endpoint;
         internal string State = "not_configured";
         internal string Inn;
+        internal string EsmState;
+        internal string LastEsmStatus;
+        internal string LastObservedState;
+        internal readonly List<string> Observations = new List<string>();
         internal Func<TargetModel, KktSpec, TimeSpan, int, string> StateSelector;
         internal DateTime? FirstCheckAt;
+        internal DateTime LastReadStartedAt;
         internal DateTime LastReadAt;
         internal int Reads;
+        internal int EsmReads;
+    }
+
+    private sealed class ReadCancellationEvent
+    {
+        internal string Target;
+        internal int Read;
+        internal double Seconds;
+        internal double WallSeconds;
+    }
+
+    private sealed class InitCancellationEvent
+    {
+        internal string Serial;
+        internal string Target;
+        internal double Seconds;
     }
 
     private sealed class KktSpec
@@ -872,9 +1896,18 @@ internal static class LmAutomaticFinishCheck
         internal readonly List<string> Timeline = new List<string>();
         internal readonly List<KktSpec> Kkts = new List<KktSpec>();
         internal readonly List<string> Log = new List<string>();
+        internal readonly List<ReadCancellationEvent> ReadCancellations = new List<ReadCancellationEvent>();
+        internal readonly List<InitCancellationEvent> InitCancellations = new List<InitCancellationEvent>();
+        internal FullAutomaticLocalSetupOutcome LastOutcome;
+        internal DateTime WaitOrigin;
+        internal double LastWallSeconds;
         internal Func<KktSpec, ApiResponse> OnInitialize;
+        internal Func<KktSpec, ApiResponse, CancellationToken, Task<ApiResponse>> InitializeResponseWait;
+        internal Func<KktSpec, ApiResponse, ApiResponse> EsmInfoResponseHook;
         internal Func<LmGatewayKkt, int, string> ProofTargetSelector;
         internal Action<KktSpec, int> DirectReadHook;
+        internal Func<KktSpec, string, int, CancellationToken, Task> DirectReadWait;
+        internal Func<KktSpec, int, ApiResponse> InstanceResponseHook;
         internal int ProofCalls;
         internal int DirectReads;
         private LmGatewayPage _page;
@@ -882,6 +1915,12 @@ internal static class LmAutomaticFinishCheck
         internal Fixture()
         {
             Api = new FakeApi(this);
+            WaitOrigin = Clock.Start;
+        }
+
+        private static string EndpointKey(string endpoint)
+        {
+            return LmCatalog.Normalize(endpoint ?? string.Empty);
         }
 
         internal KktSpec AddKkt(string serial, string inn, int ordinal, string target)
@@ -905,15 +1944,17 @@ internal static class LmAutomaticFinishCheck
             };
             Kkts.Add(spec);
             RouteBySerial[serial] = target;
-            if (!Targets.ContainsKey(target))
-                Targets.Add(target, new TargetModel { Endpoint = target });
+            string key = EndpointKey(target);
+            if (!Targets.ContainsKey(key))
+                Targets.Add(key, new TargetModel { Endpoint = key });
             return spec;
         }
 
         internal TargetModel Target(string endpoint)
         {
+            string key = EndpointKey(endpoint);
             TargetModel value;
-            if (!Targets.TryGetValue(endpoint, out value))
+            if (!Targets.TryGetValue(key, out value))
                 throw new InvalidOperationException("Unknown target " + endpoint);
             return value;
         }
@@ -923,7 +1964,7 @@ internal static class LmAutomaticFinishCheck
             string value;
             if (!RouteBySerial.TryGetValue(spec.Serial, out value))
                 throw new InvalidOperationException("Unknown route for " + spec.Serial);
-            return value;
+            return EndpointKey(value);
         }
 
         internal LmGatewayPage Page
@@ -960,46 +2001,60 @@ internal static class LmAutomaticFinishCheck
                         LmGatewayKkt kkt, string endpoint, LmGatewayCredentials credentials,
                         CancellationToken cancellation)
                     {
-                        DirectReads++;
-                        Timeline.Add("DIRECT:" + endpoint + ":" + kkt.KktSerial);
-                        TargetModel model = Target(endpoint);
-                        if (!model.FirstCheckAt.HasValue)
-                            model.FirstCheckAt = Clock.Now;
-                        model.Reads++;
-                        model.LastReadAt = Clock.Now;
-                        if (DirectReadHook != null) DirectReadHook(SpecFor(kkt), model.Reads);
-                        TimeSpan elapsed = Clock.Now - model.FirstCheckAt.Value;
-                        string state = model.StateSelector == null
-                            ? model.State
-                            : model.StateSelector(model, SpecFor(kkt), elapsed, model.Reads);
-                        LmCatalogEntry entry = new LmCatalogEntry();
-                        entry.Endpoint = endpoint;
-                        entry.Version = "2.7.1";
-                        if (state == "unavailable")
-                        {
-                            entry.IsAvailable = false;
-                            entry.CheckIssue = "isolated fake module unavailable";
-                        }
-                        else
-                        {
-                            entry.IsAvailable = true;
-                            entry.ApiState = state;
-                            if (!string.IsNullOrEmpty(model.Inn))
-                                entry.Inn = model.Inn;
-                            else if (state == "ready" || state == "initialization")
-                                entry.Inn = kkt.KktInn;
-                            else
-                                entry.Inn = null;
-                            if (state == "initialization")
-                                entry.InventoryInn = kkt.KktInn;
-                        }
-                        return Task.FromResult(entry);
+                        return ReadDirectAsync(kkt, endpoint, cancellation);
                     };
-                    _page.AutomaticWaitElapsed = delegate { return Clock.Now - Clock.Start; };
+                    _page.AutomaticWaitElapsed = delegate { return Clock.Now - WaitOrigin; };
                     _page.AutomaticWaitDelay = Clock.Delay;
                 }
                 return _page;
             }
+        }
+
+        private async Task<LmCatalogEntry> ReadDirectAsync(
+            LmGatewayKkt kkt, string endpoint, CancellationToken cancellation)
+        {
+            DirectReads++;
+            Timeline.Add("DIRECT:" + endpoint + ":" + kkt.KktSerial);
+            TargetModel model = Target(endpoint);
+            if (!model.FirstCheckAt.HasValue)
+                model.FirstCheckAt = Clock.Now;
+            model.Reads++;
+            model.LastReadStartedAt = Clock.Now;
+            model.LastReadAt = Clock.Now;
+            int readNumber = model.Reads;
+            KktSpec spec = SpecFor(kkt);
+            if (DirectReadHook != null) DirectReadHook(spec, readNumber);
+            if (DirectReadWait != null)
+                await DirectReadWait(spec, endpoint, readNumber, cancellation).ConfigureAwait(false);
+            model.LastReadAt = Clock.Now;
+            TimeSpan elapsed = Clock.Now - model.FirstCheckAt.Value;
+            string state = model.StateSelector == null
+                ? model.State
+                : model.StateSelector(model, spec, elapsed, readNumber);
+            model.LastObservedState = state;
+            model.Observations.Add(state);
+            LmCatalogEntry entry = new LmCatalogEntry();
+            entry.Endpoint = EndpointKey(endpoint);
+            entry.Version = "2.7.1";
+            if (state == "unavailable")
+            {
+                entry.IsAvailable = false;
+                entry.CheckIssue = "isolated fake module unavailable";
+            }
+            else
+            {
+                entry.IsAvailable = true;
+                entry.ApiState = state;
+                if (!string.IsNullOrEmpty(model.Inn))
+                    entry.Inn = model.Inn;
+                else if (state == "ready" || state == "initialization")
+                    entry.Inn = kkt.KktInn;
+                else
+                    entry.Inn = null;
+                if (state == "initialization")
+                    entry.InventoryInn = kkt.KktInn;
+            }
+            return entry;
         }
 
         internal KktSpec SpecFor(LmGatewayKkt kkt)
@@ -1032,13 +2087,24 @@ internal static class LmAutomaticFinishCheck
                 list.Add(kkts[index].Kkt);
                 targets.Add(KktLmStore.Key(kkts[index].Kkt), RouteBySerial[kkts[index].Serial]);
             }
+            WaitOrigin = Clock.Now;
+            LastOutcome = outcome;
             MethodInfo method = typeof(LmGatewayPage).GetMethod(
                 "FinishAutomaticModulesAsync", BindingFlags.Instance | BindingFlags.NonPublic);
             Require(method != null, "FinishAutomaticModulesAsync not found");
-            Task task = (Task)method.Invoke(Page,
-                new object[] { list, targets, plan, outcome, cancellation });
-            task.GetAwaiter().GetResult();
-            return outcome;
+            System.Diagnostics.Stopwatch wall = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                Task task = (Task)method.Invoke(Page,
+                    new object[] { list, targets, plan, outcome, cancellation });
+                task.GetAwaiter().GetResult();
+                return outcome;
+            }
+            finally
+            {
+                wall.Stop();
+                LastWallSeconds = wall.Elapsed.TotalSeconds;
+            }
         }
 
         public void Dispose()
@@ -1051,6 +2117,13 @@ internal static class LmAutomaticFinishCheck
         }
     }
 
+    private sealed class InitEvent
+    {
+        internal string Serial;
+        internal string Target;
+        internal DateTime At;
+    }
+
     private sealed class FakeApi : ITspiotApiClient
     {
         private readonly Fixture _fixture;
@@ -1058,8 +2131,11 @@ internal static class LmAutomaticFinishCheck
         internal int InitCalls;
         internal int InstanceListCalls;
         internal int InstanceCalls;
+        internal readonly Dictionary<string, int> InstanceCallsBySerial =
+            new Dictionary<string, int>(StringComparer.Ordinal);
         internal readonly Dictionary<string, int> InitCallsByTarget =
             new Dictionary<string, int>(StringComparer.Ordinal);
+        internal readonly List<InitEvent> InitEvents = new List<InitEvent>();
 
         internal FakeApi(Fixture fixture)
         {
@@ -1087,13 +2163,22 @@ internal static class LmAutomaticFinishCheck
         {
             InstanceCalls++;
             KktSpec spec = _fixture.SpecForSerial(id);
+            int count;
+            InstanceCallsBySerial.TryGetValue(id, out count);
+            count++;
+            InstanceCallsBySerial[id] = count;
+            if (_fixture.InstanceResponseHook != null)
+            {
+                ApiResponse custom = _fixture.InstanceResponseHook(spec, count);
+                if (custom != null) return Task.FromResult(custom);
+            }
             string json = "{\"version\":\"1.7.0.0\",\"state\":\"Registered\",\"clientPort\":\"" +
                 spec.SoftPort + "\",\"regData\":{\"kktSerial\":\"" + spec.Serial +
                 "\",\"fnSerial\":\"" + spec.FnSerial + "\",\"kktInn\":\"" + spec.Inn + "\"}}";
             return Task.FromResult(Success(json));
         }
 
-        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
         {
             InitCalls++;
             KktSpec spec = _fixture.SpecForSerial(id);
@@ -1102,17 +2187,14 @@ internal static class LmAutomaticFinishCheck
             InitCallsByTarget.TryGetValue(target, out count);
             InitCallsByTarget[target] = count + 1;
             _fixture.Timeline.Add("INIT:" + id);
+            _fixture.Api.InitEvents.Add(new InitEvent { Serial = id, Target = target, At = _fixture.Clock.Now });
             ApiResponse response = _fixture.OnInitialize == null
                 ? Success("{}")
                 : _fixture.OnInitialize(spec);
-            if (response != null && response.IsSuccess)
-            {
-                TargetModel model = _fixture.Target(target);
-                model.StateSelector = null;
-                model.State = "ready";
-                model.Inn = spec.Inn;
-            }
-            return Task.FromResult(response);
+            if (response != null && response.IsSuccess && _fixture.InitializeResponseWait != null)
+                return await _fixture.InitializeResponseWait(spec, response, cancellationToken).ConfigureAwait(false);
+            // HTTP 200 only accepts the request; the test model changes LM state explicitly.
+            return response;
         }
 
         public Task<ApiResponse> GetLmInfoAsync(
@@ -1124,12 +2206,28 @@ internal static class LmAutomaticFinishCheck
                 if (_fixture.Kkts[index].SoftPort == softPort) spec = _fixture.Kkts[index];
             Require(spec != null, "GetLmInfoAsync called for unknown soft port " + softPort);
             _fixture.Timeline.Add("INFO:" + spec.Serial);
+            string target = _fixture.Route(spec);
+            TargetModel model = _fixture.Target(target);
+            model.EsmReads++;
+            ApiResponse normal = null;
+            if (_fixture.EsmInfoResponseHook != null)
+            {
+                ApiResponse custom = _fixture.EsmInfoResponseHook(spec, normal);
+                if (custom != null)
+                {
+                    model.LastEsmStatus = "unavailable";
+                    return Task.FromResult(custom);
+                }
+            }
             int port = spec.EsmInfoPort.HasValue
                 ? spec.EsmInfoPort.Value
-                : PortOf(_fixture.Route(spec));
-            bool ready = string.Equals(_fixture.Target(_fixture.Route(spec)).State, "ready",
-                StringComparison.OrdinalIgnoreCase);
-            string status = ready ? "ready" : "not_configured";
+                : PortOf(target);
+            string esmState = model.EsmState ?? model.State;
+            string status;
+            if (string.Equals(esmState, "ready", StringComparison.OrdinalIgnoreCase)) status = "ready";
+            else if (string.Equals(esmState, "initialization", StringComparison.OrdinalIgnoreCase)) status = "initialization";
+            else status = "not_configured";
+            model.LastEsmStatus = status;
             string json = "{\"kktSerial\":\"" + spec.Serial + "\",\"kktInn\":\"" + spec.Inn +
                 "\",\"lm\":{\"version\":\"2.7.1\",\"status\":\"" + status +
                 "\",\"ip\":\"127.0.0.1\",\"port\":" + port.ToString(CultureInfo.InvariantCulture) + "}}";
