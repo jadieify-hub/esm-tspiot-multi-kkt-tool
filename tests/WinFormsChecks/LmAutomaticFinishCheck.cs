@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -68,7 +70,8 @@ internal static class LmAutomaticFinishCheck
             "AT-01", "AT-02", "AT-03", "AT-04", "AT-05", "AT-06",
             "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12",
             "AT-13", "AT-14", "AT-15", "AT-16", "AT-17", "AT-18",
-            "AT-19", "AT-20", "AT-21", "AT-22", "AT-23"
+            "AT-19", "AT-20", "AT-21", "AT-22", "AT-23",
+            "AT-24", "AT-25", "AT-26", "AT-27", "AT-28"
         };
         if (listOnly)
         {
@@ -137,6 +140,26 @@ internal static class LmAutomaticFinishCheck
         if (Want(scenario, "AT-21")) Run("AT-21 lost response after request execution", RunAt21);
         if (Want(scenario, "AT-22")) Run("AT-22 cancellation during network read before init", RunAt22);
         if (Want(scenario, "AT-23")) Run("AT-23 rerun same page after timeout", RunAt23);
+        if (Want(scenario, "AT-24"))
+        {
+            Run("AT-24 shared LM ready at 180 individual checks", RunAt24ReadyAt180);
+            Run("AT-24 boundary conflict no readiness copy", RunAt24BoundaryConflict);
+            Run("AT-24 conflicting controller binding", RunAt24WrongBindingController);
+            Run("AT-24 conflicting ESM identity", RunAt24WrongBindingIdentity);
+        }
+        if (Want(scenario, "AT-25")) Run("AT-25 first ESM wait second KKT immediate init", RunAt25);
+        if (Want(scenario, "AT-26")) Run("AT-26 other address work does not consume A budget", RunAt26);
+        if (Want(scenario, "AT-27"))
+        {
+            Run("AT-27 explicit 2035 safe retry after 15s", RunAt27SafeRetryAfter2035);
+            Run("AT-27 lost retry response no blind repeat", RunAt27LostRetryResponseNoBlindRepeat);
+        }
+        if (Want(scenario, "AT-28"))
+        {
+            Run("AT-28 pre-POST GET failure second KKT POST", RunAt28CoordinatorPreSendFailure);
+            Run("AT-28 pre-POST first then sent lost response no duplicate", RunAt28CoordinatorAfterSendNoDuplicate);
+            Run("AT-28 real TspiotApiClient GET failure and POST once", RunAt28RealClient);
+        }
 
         if (_failed)
         {
@@ -1636,6 +1659,583 @@ internal static class LmAutomaticFinishCheck
         }
     }
 
+    private static void RunAt24ReadyAt180()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.Inn = first.Inn;
+            model.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                return elapsed.TotalSeconds >= 180 ? "ready" : "unavailable";
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-24 ready LM must not be initialized");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(outcome.Complete, "AT-24 setup must complete for both KKTs on ready LM at 180");
+            Require(outcome.KktStates[first.Serial] == ReadyText && outcome.KktStates[second.Serial] == ReadyText,
+                "AT-24 both KKTs must be ready only after individual checks");
+            Require(outcome.FailedSerials.Count == 0, "AT-24 ready shared LM must not report failures");
+            Require(outcome.EsmLines.Count == 2, "AT-24 each KKT must have its own result line");
+            Require(f.Api.InitCalls == 0 && f.Api.PostCalls == 0,
+                "AT-24 ready shared LM must not send initialization");
+            Require(f.ProofCallsFor(first.Serial) > 0 && f.ProofCallsFor(second.Serial) > 0,
+                "AT-24 each KKT must prove its own controller route");
+            Require(f.DirectReadsFor(first.Serial) > 0 && f.DirectReadsFor(second.Serial) > 0,
+                "AT-24 each KKT must read LM identity and state");
+            double elapsedSeconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(elapsedSeconds - 180) < 0.001, "AT-24 shared address budget must end at 180 seconds");
+            EmitMetrics("AT-24 shared LM ready at 180 individual checks", f);
+        }
+    }
+
+    private static void RunAt24BoundaryConflict()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.Inn = first.Inn;
+            model.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                if (elapsed.TotalSeconds < 180) return "unavailable";
+                return spec.Serial == first.Serial ? "ready" : "unavailable";
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-24 boundary conflict must not initialize LM");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(!outcome.Complete, "AT-24 boundary conflict must leave setup incomplete");
+            Require(outcome.KktStates[first.Serial] == ReadyText,
+                "AT-24 first KKT with proven ready state must be ready");
+            Require(outcome.FailedSerials.Contains(second.Serial) &&
+                outcome.KktStates[second.Serial] != ReadyText,
+                "AT-24 second KKT must not copy first KKT readiness at boundary");
+            Require(f.DirectReadsFor(second.Serial) > 0,
+                "AT-24 second KKT must perform its own final check");
+            Require(f.Api.InitCalls == 0 && f.Api.PostCalls == 0,
+                "AT-24 boundary conflict must not send initialization");
+            double elapsedSeconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(elapsedSeconds - 180) < 0.001,
+                "AT-24 boundary conflict must share the 180-second budget");
+            EmitMetrics("AT-24 boundary conflict no readiness copy", f);
+        }
+    }
+
+    private static void RunAt24WrongBindingController()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            f.Target(target).State = "ready";
+            f.Target(target).Inn = first.Inn;
+            f.ProofTargetSelector = delegate(LmGatewayKkt kkt, int call)
+            {
+                return kkt.KktSerial == second.Serial ? "127.0.0.1:17999" : null;
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-24 conflicting route must not initialize LM");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(outcome.KktStates[first.Serial] == ReadyText,
+                "AT-24 first KKT with valid binding must be ready");
+            Require(outcome.FailedSerials.Contains(second.Serial) &&
+                outcome.KktStates[second.Serial] != ReadyText,
+                "AT-24 second KKT with conflicting controller binding must fail without copied readiness");
+            Require(f.ProofCallsFor(second.Serial) > 0,
+                "AT-24 second KKT must check its own controller binding");
+            Require(f.Api.InitCalls == 0 && f.Api.PostCalls == 0,
+                "AT-24 conflicting route must not send initialization");
+            EmitMetrics("AT-24 conflicting controller binding", f);
+        }
+    }
+
+    private static void RunAt24WrongBindingIdentity()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            f.Target(target).State = "ready";
+            f.Target(target).Inn = first.Inn;
+            int port = PortOfEndpoint(target);
+            f.EsmInfoResponseHook = delegate(KktSpec spec, ApiResponse normal)
+            {
+                if (spec.Serial != second.Serial) return null;
+                return Success("{\"kktSerial\":\"" + spec.Serial + "\",\"kktInn\":\"7701234560\"," +
+                    "\"lm\":{\"version\":\"2.7.1\",\"status\":\"ready\",\"ip\":\"127.0.0.1\",\"port\":" +
+                    port.ToString(CultureInfo.InvariantCulture) + "}}");
+            };
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                throw new InvalidOperationException("AT-24 conflicting identity must not initialize LM");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(outcome.KktStates[first.Serial] == ReadyText,
+                "AT-24 first KKT with valid ESM identity must be ready");
+            Require(outcome.FailedSerials.Contains(second.Serial) &&
+                outcome.KktStates[second.Serial] != ReadyText,
+                "AT-24 second KKT with foreign ESM identity must fail without copied readiness");
+            Require(f.Api.InitCalls == 0 && f.Api.PostCalls == 0,
+                "AT-24 conflicting ESM identity must not send initialization");
+            EmitMetrics("AT-24 conflicting ESM identity", f);
+        }
+    }
+
+    private static void RunAt25()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            bool firstEsmFailed = false;
+            f.EsmInfoResponseHook = delegate(KktSpec spec, ApiResponse normal)
+            {
+                if (spec.Serial == first.Serial && !firstEsmFailed)
+                {
+                    firstEsmFailed = true;
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "no ESM response for first KKT"
+                    };
+                }
+                return null;
+            };
+            List<string> initialized = new List<string>();
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                initialized.Add(spec.Serial);
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(firstEsmFailed, "AT-25 first KKT must observe missing ESM response");
+            Require(initialized.Count == 1 && initialized[0] == second.Serial,
+                "AT-25 only the second KKT may initiate immediately after first ESM wait");
+            Require(outcome.Complete && outcome.KktStates[first.Serial] == ReadyText &&
+                outcome.KktStates[second.Serial] == ReadyText,
+                "AT-25 first KKT must wait without exception and both must finish ready");
+            Require(outcome.FailedSerials.Count == 0,
+                "AT-25 missing first ESM response must not fail the KKT");
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1 &&
+                f.Api.PostCallsFor(first.Serial) == 0 && f.Api.PostCallsFor(second.Serial) == 1,
+                "AT-25 second KKT must send exactly one actual POST and first must not");
+            List<InitEvent> posts = f.Api.PostEventsFor(second.Serial);
+            Require(posts.Count == 1 && Math.Abs((posts[0].At - f.WaitOrigin).TotalSeconds) < 0.001,
+                "AT-25 second KKT must initiate immediately at t=0");
+            double elapsedSeconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(elapsedSeconds < 180,
+                "AT-25 shared address must not receive a new 180-second budget after first ESM wait");
+            EmitMetrics("AT-25 first ESM wait second immediate init", f);
+        }
+    }
+
+    private static void RunAt26()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string targetA = "127.0.0.1:17995";
+            string targetB = "127.0.0.1:17997";
+            string targetC = "127.0.0.1:17999";
+            KktSpec a = f.AddKkt("00105700000001", "1234567894", 1, targetA);
+            KktSpec b = f.AddKkt("00105700000002", "7701234560", 2, targetB);
+            KktSpec c = f.AddKkt("00105700000003", "7701234561", 3, targetC);
+            TargetModel modelA = f.Target(targetA);
+            modelA.State = "unavailable";
+            modelA.StateSelector = delegate(TargetModel item, KktSpec spec, TimeSpan elapsed, int reads)
+            {
+                return elapsed.TotalSeconds >= 10 ? "not_configured" : "unavailable";
+            };
+            TargetModel modelB = f.Target(targetB);
+            modelB.State = "not_configured";
+            TargetModel modelC = f.Target(targetC);
+            modelC.State = "not_configured";
+            List<Timer> timers = new List<Timer>();
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                if (spec.Serial == a.Serial)
+                {
+                    modelA.StateSelector = null;
+                    modelA.State = "ready";
+                    modelA.Inn = spec.Inn;
+                }
+                return Success("{}");
+            };
+            f.InitializeResponseWait = delegate(KktSpec spec, ApiResponse response, CancellationToken token)
+            {
+                if (spec.Serial == a.Serial) return Task.FromResult(response);
+                TaskCompletionSource<ApiResponse> pending = new TaskCompletionSource<ApiResponse>();
+                Timer timer = new Timer(delegate
+                {
+                    f.Clock.Now = f.Clock.Now.AddSeconds(100);
+                    TargetModel targetModel = f.Target(f.Route(spec));
+                    targetModel.State = "ready";
+                    targetModel.Inn = spec.Inn;
+                    pending.TrySetResult(response);
+                }, null, Timeout.Infinite, Timeout.Infinite);
+                timers.Add(timer);
+                timer.Change(30, Timeout.Infinite);
+                return pending.Task;
+            };
+            FullAutomaticLocalSetupOutcome outcome;
+            try { outcome = f.Run(new[] { a, b, c }); }
+            finally
+            {
+                for (int index = 0; index < timers.Count; index++) timers[index].Dispose();
+            }
+            Require(outcome.Complete, "AT-26 all LMs must complete");
+            Require(outcome.KktStates[a.Serial] == ReadyText &&
+                outcome.KktStates[b.Serial] == ReadyText &&
+                outcome.KktStates[c.Serial] == ReadyText,
+                "AT-26 A, B and C must all be ready");
+            Require(outcome.FailedSerials.Count == 0,
+                "AT-26 A must not fail because of other address work");
+            Require(f.Api.PostCalls == 3 && f.Api.PostCallsFor(a.Serial) == 1 &&
+                f.Api.PostCallsFor(b.Serial) == 1 && f.Api.PostCallsFor(c.Serial) == 1,
+                "AT-26 each KKT must own exactly one actual POST");
+            List<InitEvent> aPosts = f.Api.PostEventsFor(a.Serial);
+            Require(aPosts.Count == 1, "AT-26 A POST event must be recorded");
+            double aPostSeconds = (aPosts[0].At - f.WaitOrigin).TotalSeconds;
+            Require(aPostSeconds >= 199.5 && aPostSeconds <= 210,
+                "AT-26 A must launch init after B and C 100-second work around t=200");
+            double elapsedSeconds = (f.Clock.Now - f.WaitOrigin).TotalSeconds;
+            Require(elapsedSeconds >= 200, "AT-26 virtual time must include B and C 100-second work");
+            Require(f.LastWallSeconds >= 0.02 && f.LastWallSeconds < 5,
+                "AT-26 asynchronous delays must be simulated with real async wait without real 200s");
+            EmitMetrics("AT-26 other address work does not consume A budget", f);
+        }
+    }
+
+    private static void RunAt27SafeRetryAfter2035()
+    {
+        RunAt27Case(false);
+    }
+
+    private static void RunAt27LostRetryResponseNoBlindRepeat()
+    {
+        RunAt27Case(true);
+    }
+
+    private static void RunAt27Case(bool lostRetryResponse)
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            bool firstRejected = false;
+            bool retrySent = false;
+            bool sawFirstConnectionLoss = false;
+            int initCall = 0;
+            List<string> postSerials = new List<string>();
+            string retrySerial = null;
+            DateTime? retryCheckAt = null;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                initCall++;
+                postSerials.Add(spec.Serial);
+                if (initCall == 1)
+                {
+                    firstRejected = true;
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        StatusCode = 500,
+                        ResponseBody = "{\"error\":{\"code\":2035,\"message\":\"client not initialized\"}}",
+                        DecodedMessage = "error 2035"
+                    };
+                }
+                if (initCall == 2)
+                {
+                    retrySerial = spec.Serial;
+                    if (lostRetryResponse)
+                    {
+                        retrySent = true;
+                        return new ApiResponse
+                        {
+                            IsSuccess = false,
+                            IsConnectionFailure = true,
+                            StatusCode = 0,
+                            DecodedMessage = "retry response lost after possible POST"
+                        };
+                    }
+                    model.State = "ready";
+                    model.Inn = spec.Inn;
+                    return Success("{}");
+                }
+                return new ApiResponse
+                {
+                    IsSuccess = false,
+                    StatusCode = 500,
+                    ResponseBody = "{\"error\":{\"code\":2035,\"message\":\"unexpected duplicate\"}}",
+                    DecodedMessage = "unexpected duplicate"
+                };
+            };
+            f.EsmInfoResponseHook = delegate(KktSpec spec, ApiResponse normal)
+            {
+                if (spec.Serial == first.Serial && firstRejected && model.State != "ready" &&
+                    (!lostRetryResponse || !retrySent))
+                {
+                    sawFirstConnectionLoss = true;
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "first KKT connection lost"
+                    };
+                }
+                return null;
+            };
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (spec.Serial == second.Serial &&
+                    (f.Clock.Now - f.WaitOrigin).TotalSeconds >= 15 - 0.001)
+                    retryCheckAt = f.Clock.Now;
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(firstRejected, "AT-27 first KKT must receive explicit HTTP 500/2035");
+            Require(sawFirstConnectionLoss,
+                "AT-27 first KKT must lose connection after explicit 2035");
+            Require(postSerials.Count == 2 && postSerials[0] == first.Serial &&
+                retrySerial == second.Serial,
+                "AT-27 explicit 2035 must allow exactly one safe retry POST by second KKT");
+            Require(f.Api.PostCalls == 2 && f.Api.PostCallsFor(first.Serial) == 1 &&
+                f.Api.PostCallsFor(second.Serial) == 1,
+                "AT-27 actual POST counts must be one per KKT");
+            List<InitEvent> retryPosts = f.Api.PostEventsFor(second.Serial);
+            Require(retryPosts.Count == 1, "AT-27 retry POST event must be recorded");
+            double retrySeconds = (retryPosts[0].At - f.WaitOrigin).TotalSeconds;
+            Require(retrySeconds >= 15 - 0.001,
+                "AT-27 safe retry must not happen earlier than 15s after explicit 2035");
+            if (lostRetryResponse)
+            {
+                Require(!outcome.Complete &&
+                    outcome.KktStates[first.Serial] != ReadyText &&
+                    outcome.KktStates[second.Serial] != ReadyText,
+                    "AT-27 unknown retry outcome must not be reported ready");
+                Require(model.State == "not_configured",
+                    "AT-27 lost retry response must not fabricate LM readiness");
+                EmitMetrics("AT-27 lost retry response no blind repeat", f);
+            }
+            else
+            {
+                Require(retryCheckAt.HasValue &&
+                    (retryCheckAt.Value - f.WaitOrigin).TotalSeconds >= 15 - 0.001 &&
+                    retryCheckAt.Value <= retryPosts[0].At,
+                    "AT-27 safe retry checks must run after the 15s interval before POST");
+                int firstInitIndex = f.Timeline.IndexOf("INIT:" + first.Serial);
+                int retryInitIndex = f.Timeline.IndexOf("INIT:" + second.Serial);
+                Require(firstInitIndex >= 0 && retryInitIndex > firstInitIndex,
+                    "AT-27 retry INIT must follow first INIT in timeline");
+                Require(HasTimelineBetween(f.Timeline, firstInitIndex, retryInitIndex, "INFO:" + second.Serial) &&
+                    HasTimelineBetween(f.Timeline, firstInitIndex, retryInitIndex, "PROOF:" + second.Serial) &&
+                    HasTimelineBetween(f.Timeline, firstInitIndex, retryInitIndex,
+                        "DIRECT:" + target + ":" + second.Serial),
+                    "AT-27 retry must be preceded by all fresh checks for second KKT");
+                Require(outcome.Complete && outcome.KktStates[first.Serial] == ReadyText &&
+                    outcome.KktStates[second.Serial] == ReadyText,
+                    "AT-27 both KKTs must finish ready after safe retry and first connection recovery");
+                Require(outcome.FailedSerials.Count == 0, "AT-27 safe retry must not report failures");
+                EmitMetrics("AT-27 explicit 2035 safe retry after 15s", f);
+            }
+        }
+    }
+
+    private static void RunAt28CoordinatorPreSendFailure()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            List<string> methodSerials = new List<string>();
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                methodSerials.Add(spec.Serial);
+                if (spec.Serial == first.Serial)
+                    throw new LmInitializationNotSentException("GET settings failed before POST");
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(methodSerials.Count == 2 && methodSerials[0] == first.Serial &&
+                methodSerials[1] == second.Serial,
+                "AT-28 second KKT must get initialization attempt after first GET failed before POST");
+            Require(f.Api.InitCalls == 2 && f.Api.PostCalls == 1,
+                "AT-28 pre-POST failure must not count as POST; second KKT must send exactly one POST");
+            Require(f.Api.PostCallsFor(first.Serial) == 0 && f.Api.PostCallsFor(second.Serial) == 1,
+                "AT-28 actual POST must belong only to second KKT");
+            Require(!f.Timeline.Contains("INIT:" + first.Serial),
+                "AT-28 first KKT must not send its own POST after pre-POST GET failure");
+            List<InitEvent> secondPosts = f.Api.PostEventsFor(second.Serial);
+            Require(secondPosts.Count == 1 &&
+                Math.Abs((secondPosts[0].At - f.WaitOrigin).TotalSeconds) < 0.001,
+                "AT-28 second KKT POST must be immediate without polling delay");
+            int secondInitIndex = f.Timeline.IndexOf("INIT:" + second.Serial);
+            Require(secondInitIndex >= 0 &&
+                HasTimelineBetween(f.Timeline, secondInitIndex, f.Timeline.Count, "INFO:" + first.Serial) &&
+                HasTimelineBetween(f.Timeline, secondInitIndex, f.Timeline.Count, "PROOF:" + first.Serial) &&
+                HasTimelineBetween(f.Timeline, secondInitIndex, f.Timeline.Count,
+                    "DIRECT:" + target + ":" + first.Serial),
+                "AT-28 first KKT must re-read own ESM, route proof and LM after second POST");
+            Require(outcome.Complete && outcome.FailedSerials.Count == 0 &&
+                outcome.KktStates[first.Serial] == ReadyText &&
+                outcome.KktStates[second.Serial] == ReadyText && model.State == "ready",
+                "AT-28 first KKT must become ready only after its own post-POST re-read and second must be ready");
+            EmitMetrics("AT-28 pre-POST GET failure second KKT POST", f);
+        }
+    }
+
+    private static void RunAt28CoordinatorAfterSendNoDuplicate()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            KktSpec third = f.AddKkt("00105700000003", "1234567894", 3, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            List<string> methodSerials = new List<string>();
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                methodSerials.Add(spec.Serial);
+                if (spec.Serial == first.Serial)
+                    throw new LmInitializationNotSentException("GET settings failed before POST");
+                if (spec.Serial == second.Serial)
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "response lost after possible POST"
+                    };
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second, third });
+            Require(methodSerials.Count == 2 && methodSerials[0] == first.Serial &&
+                methodSerials[1] == second.Serial && f.Api.InitCalls == 2,
+                "AT-28 only first pre-POST attempt and second POST are allowed; no repeated send attempts after lost response");
+            Require(f.Api.PostCalls == 1 && f.Api.PostCallsFor(first.Serial) == 0 &&
+                f.Api.PostCallsFor(second.Serial) == 1 && f.Api.PostCallsFor(third.Serial) == 0,
+                "AT-28 after possible POST no further POST or blind duplicate is allowed");
+            List<InitEvent> secondPosts = f.Api.PostEventsFor(second.Serial);
+            Require(secondPosts.Count == 1 &&
+                Math.Abs((secondPosts[0].At - f.WaitOrigin).TotalSeconds) < 0.001,
+                "AT-28 second KKT POST must be immediate without polling delay");
+            Require(!outcome.Complete &&
+                outcome.KktStates[first.Serial] != ReadyText &&
+                outcome.KktStates[first.Serial] != PendingText &&
+                outcome.KktStates[second.Serial] != ReadyText &&
+                outcome.KktStates[second.Serial] != PendingText &&
+                outcome.KktStates[third.Serial] != ReadyText &&
+                outcome.KktStates[third.Serial] != PendingText,
+                "AT-28 unknown outcome after POST must not be reported ready or pending");
+            Require(model.State == "not_configured",
+                "AT-28 unknown outcome after POST must not fabricate LM readiness");
+            EmitMetrics("AT-28 pre-POST first then sent lost response no duplicate", f);
+        }
+    }
+
+    private static void RunAt28RealClient()
+    {
+        System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        string settings = "{\"address\":\"192.0.2.44\",\"port\":50064,\"login\":\"operator\"," +
+            "\"password\":\"test-password\"}";
+
+        StubHttpMessageHandler handler = new StubHttpMessageHandler(clock);
+        handler.Enqueue(HttpJson(HttpStatusCode.InternalServerError, "{\"error\":\"temporary\"}"));
+        handler.Enqueue(HttpJson(HttpStatusCode.OK, settings));
+        handler.Enqueue(HttpJson(HttpStatusCode.OK, "{}"));
+        TspiotApiClient client = new TspiotApiClient(new HttpClient(handler));
+        Exception firstFailure = null;
+        try
+        {
+            client.InitializeLmAsync("http://127.0.0.1:51077/", "00105700000001",
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) { firstFailure = ex; }
+        Require(firstFailure is LmInitializationNotSentException,
+            "AT-28 real client must throw LmInitializationNotSentException when GET fails before POST; got " +
+            (firstFailure == null ? "no exception" : firstFailure.GetType().FullName));
+        Require(handler.Requests.Count == 1 && handler.Requests[0].Method == "GET",
+            "AT-28 failed GET settings must not send POST");
+        ApiResponse secondResult = client.InitializeLmAsync("http://127.0.0.1:51077",
+            "00105700000001", CancellationToken.None).GetAwaiter().GetResult();
+        Require(secondResult != null && secondResult.IsSuccess,
+            "AT-28 second call after failed GET must perform initialization POST");
+        Require(handler.Requests.Count == 3 && handler.Posts == 1 &&
+            handler.Requests[1].Method == "GET" && handler.Requests[2].Method == "POST",
+            "AT-28 real client must send exactly one POST after repeated GET");
+
+        StubHttpMessageHandler invalidHandler = new StubHttpMessageHandler(clock);
+        invalidHandler.Enqueue(HttpJson(HttpStatusCode.OK,
+            "{\"address\":\"127.0.0.1\",\"port\":50063,\"login\":\"operator\"}"));
+        TspiotApiClient invalidClient = new TspiotApiClient(new HttpClient(invalidHandler));
+        Exception invalidFailure = null;
+        try
+        {
+            invalidClient.InitializeLmAsync("http://127.0.0.1:51077", "00105700000001",
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) { invalidFailure = ex; }
+        Require(invalidFailure is LmInitializationNotSentException,
+            "AT-28 incomplete settings must throw LmInitializationNotSentException before POST");
+        Require(invalidHandler.Requests.Count == 1 && invalidHandler.Requests[0].Method == "GET" &&
+            invalidHandler.Posts == 0,
+            "AT-28 incomplete settings must not send POST");
+
+        StubHttpMessageHandler lostHandler = new StubHttpMessageHandler(clock);
+        lostHandler.Enqueue(HttpJson(HttpStatusCode.OK, settings));
+        lostHandler.Enqueue(delegate(HttpRequestMessage request, string body)
+        {
+            throw new HttpRequestException("response lost after POST");
+        });
+        TspiotApiClient lostClient = new TspiotApiClient(new HttpClient(lostHandler));
+        ApiResponse lost = lostClient.InitializeLmAsync("http://127.0.0.1:51077",
+            "00105700000002", CancellationToken.None).GetAwaiter().GetResult();
+        Require(lost != null && lost.IsConnectionFailure,
+            "AT-28 real client must return connection failure when POST response is lost");
+        Require(lostHandler.Requests.Count == 2 && lostHandler.Posts == 1 &&
+            lostHandler.Requests[0].Method == "GET" && lostHandler.Requests[1].Method == "POST",
+            "AT-28 real client must not duplicate POST after possible send");
+        EmitClientMetrics("AT-28 real TspiotApiClient GET failure and POST once",
+            clock.Elapsed.TotalSeconds, handler, invalidHandler, lostHandler);
+    }
+
+    private static bool HasTimelineBetween(List<string> timeline, int startExclusive,
+        int endExclusive, string item)
+    {
+        for (int index = startExclusive + 1; index < endExclusive; index++)
+            if (timeline[index] == item) return true;
+        return false;
+    }
+
     private static void RequireEveryInitPrecededByRead(Fixture f, string serial, string name)
     {
         int lastInit = -1;
@@ -1771,13 +2371,43 @@ internal static class LmAutomaticFinishCheck
                         .Append(Escape(f.LastOutcome.KktStates[serialKeys[index]] ?? string.Empty)).Append('"');
                 }
             }
+            List<KktSpec> kktSpecs = new List<KktSpec>(f.Kkts);
+            kktSpecs.Sort(delegate(KktSpec left, KktSpec right)
+            {
+                return string.CompareOrdinal(left.Serial, right.Serial);
+            });
+            StringBuilder postsByKkt = new StringBuilder();
+            for (int index = 0; index < kktSpecs.Count; index++)
+            {
+                if (index > 0) postsByKkt.Append(',');
+                string serial = kktSpecs[index].Serial;
+                postsByKkt.Append('"').Append(Escape(serial)).Append("\":{\"count\":")
+                    .Append(f.Api.PostCallsFor(serial).ToString(CultureInfo.InvariantCulture))
+                    .Append(",\"methodCalls\":")
+                    .Append(f.Api.InitCallsFor(serial).ToString(CultureInfo.InvariantCulture))
+                    .Append(",\"events\":[");
+                List<InitEvent> kktPosts = f.Api.PostEventsFor(serial);
+                for (int eventIndex = 0; eventIndex < kktPosts.Count; eventIndex++)
+                {
+                    if (eventIndex > 0) postsByKkt.Append(',');
+                    InitEvent kktPost = kktPosts[eventIndex];
+                    postsByKkt.Append("{\"target\":\"").Append(Escape(kktPost.Target))
+                        .Append("\",\"seconds\":")
+                        .Append((kktPost.At - f.WaitOrigin).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture))
+                        .Append('}');
+                }
+                postsByKkt.Append("]}");
+            }
             Console.WriteLine("{\"check\":\"" + Escape(name) + "\",\"status\":\"PASS\"," +
-                "\"initRequests\":" + f.Api.InitCalls.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"initRequests\":" + f.Api.PostCalls.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"postRequests\":" + f.Api.PostCalls.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"initMethodCalls\":" + f.Api.InitCalls.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"esmReads\":" + f.Api.InfoCalls.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"directReads\":" + f.DirectReads.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"instanceCalls\":" + f.Api.InstanceCalls.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"outcomeComplete\":" + (f.LastOutcome != null && f.LastOutcome.Complete ? "true" : "false") + "," +
                 "\"initRequestsByTarget\":{" + initBy.ToString() + "}," +
+                "\"postsByKkt\":{" + postsByKkt.ToString() + "}," +
                 "\"initEvents\":[" + initEvents.ToString() + "]," +
                 "\"initCancellations\":[" + initCancellations.ToString() + "]," +
                 "\"readCancellations\":[" + readCancellations.ToString() + "]," +
@@ -1790,7 +2420,9 @@ internal static class LmAutomaticFinishCheck
         }
         else
         {
-            Console.WriteLine("  " + name + ": initRequests=" + f.Api.InitCalls.ToString(CultureInfo.InvariantCulture) +
+            Console.WriteLine("  " + name + ": initRequests=" + f.Api.PostCalls.ToString(CultureInfo.InvariantCulture) +
+                " postRequests=" + f.Api.PostCalls.ToString(CultureInfo.InvariantCulture) +
+                " initMethodCalls=" + f.Api.InitCalls.ToString(CultureInfo.InvariantCulture) +
                 " esmReads=" + f.Api.InfoCalls.ToString(CultureInfo.InvariantCulture) +
                 " directReads=" + f.DirectReads.ToString(CultureInfo.InvariantCulture) +
                 " virtualElapsedSeconds=" + elapsed.ToString("0.###", CultureInfo.InvariantCulture) +
@@ -1805,6 +2437,99 @@ internal static class LmAutomaticFinishCheck
         return (text ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
     }
 
+    private static int PortOfEndpoint(string endpoint)
+    {
+        int separator = (endpoint ?? string.Empty).LastIndexOf(':');
+        return int.Parse(endpoint.Substring(separator + 1), CultureInfo.InvariantCulture);
+    }
+
+    private static Func<HttpRequestMessage, string, HttpResponseMessage> HttpJson(
+        HttpStatusCode status, string body)
+    {
+        return delegate(HttpRequestMessage request, string requestBody)
+        {
+            HttpResponseMessage response = new HttpResponseMessage(status);
+            response.Content = new StringContent(body ?? string.Empty, Encoding.UTF8, "application/json");
+            return response;
+        };
+    }
+
+    private static void EmitClientMetrics(string name, double wallSeconds,
+        params StubHttpMessageHandler[] handlers)
+    {
+        int posts = 0;
+        int gets = 0;
+        SortedDictionary<string, List<StubHttpRequest>> byKkt =
+            new SortedDictionary<string, List<StubHttpRequest>>(StringComparer.Ordinal);
+        for (int handlerIndex = 0; handlerIndex < handlers.Length; handlerIndex++)
+        {
+            StubHttpMessageHandler handler = handlers[handlerIndex];
+            for (int index = 0; index < handler.Requests.Count; index++)
+            {
+                StubHttpRequest request = handler.Requests[index];
+                if (request.Method == "POST")
+                {
+                    posts++;
+                    string id = KktIdFromPostUrl(request.Url);
+                    List<StubHttpRequest> list;
+                    if (!byKkt.TryGetValue(id, out list))
+                    {
+                        list = new List<StubHttpRequest>();
+                        byKkt.Add(id, list);
+                    }
+                    list.Add(request);
+                }
+                else if (request.Method == "GET")
+                {
+                    gets++;
+                }
+            }
+        }
+        if (_json)
+        {
+            StringBuilder postsByKkt = new StringBuilder();
+            bool firstKkt = true;
+            foreach (KeyValuePair<string, List<StubHttpRequest>> pair in byKkt)
+            {
+                if (!firstKkt) postsByKkt.Append(',');
+                firstKkt = false;
+                postsByKkt.Append('"').Append(Escape(pair.Key)).Append("\":{\"count\":")
+                    .Append(pair.Value.Count.ToString(CultureInfo.InvariantCulture))
+                    .Append(",\"events\":[");
+                for (int index = 0; index < pair.Value.Count; index++)
+                {
+                    if (index > 0) postsByKkt.Append(',');
+                    StubHttpRequest request = pair.Value[index];
+                    postsByKkt.Append("{\"target\":\"").Append(Escape(request.Url))
+                        .Append("\",\"seconds\":")
+                        .Append(request.Seconds.ToString("0.###", CultureInfo.InvariantCulture))
+                        .Append('}');
+                }
+                postsByKkt.Append("]}");
+            }
+            Console.WriteLine("{\"check\":\"" + Escape(name) + "\",\"status\":\"PASS\"," +
+                "\"postRequests\":" + posts.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"getRequests\":" + gets.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"postsByKkt\":{" + postsByKkt.ToString() + "}," +
+                "\"wallElapsedSeconds\":" + wallSeconds.ToString("0.###", CultureInfo.InvariantCulture) + "}");
+        }
+        else
+        {
+            Console.WriteLine("  " + name + ": postRequests=" + posts.ToString(CultureInfo.InvariantCulture) +
+                " getRequests=" + gets.ToString(CultureInfo.InvariantCulture) +
+                " wallElapsedSeconds=" + wallSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static string KktIdFromPostUrl(string url)
+    {
+        string value = url ?? string.Empty;
+        const string marker = "/init/";
+        int index = value.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (index < 0) return value;
+        return Uri.UnescapeDataString(value.Substring(index + marker.Length).Trim('/'));
+    }
+
     private static ApiResponse Success(string body)
     {
         return new ApiResponse { IsSuccess = true, StatusCode = 200, ResponseBody = body };
@@ -1817,6 +2542,73 @@ internal static class LmAutomaticFinishCheck
 
     private static string ReadyText { get { return "\u041b\u041c \u0433\u043e\u0442\u043e\u0432"; } }
     private static string PendingText { get { return "\u0418\u0434\u0451\u0442 \u0438\u043d\u0438\u0446\u0438\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f"; } }
+
+    private sealed class StubHttpRequest
+    {
+        internal string Method;
+        internal string Url;
+        internal string Body;
+        internal double Seconds;
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Queue<Func<HttpRequestMessage, string, HttpResponseMessage>> _responses =
+            new Queue<Func<HttpRequestMessage, string, HttpResponseMessage>>();
+        private readonly System.Diagnostics.Stopwatch _clock;
+        internal readonly List<StubHttpRequest> Requests = new List<StubHttpRequest>();
+
+        internal StubHttpMessageHandler(System.Diagnostics.Stopwatch clock)
+        {
+            _clock = clock;
+        }
+
+        internal int Posts
+        {
+            get
+            {
+                int count = 0;
+                for (int index = 0; index < Requests.Count; index++)
+                    if (Requests[index].Method == "POST") count++;
+                return count;
+            }
+        }
+
+        internal void Enqueue(Func<HttpRequestMessage, string, HttpResponseMessage> response)
+        {
+            _responses.Enqueue(response);
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            try
+            {
+                string body = request.Content == null
+                    ? string.Empty
+                    : request.Content.ReadAsStringAsync().Result;
+                Requests.Add(new StubHttpRequest
+                {
+                    Method = request.Method.Method,
+                    Url = request.RequestUri.OriginalString,
+                    Body = body,
+                    Seconds = _clock == null ? 0 : _clock.Elapsed.TotalSeconds
+                });
+                if (_responses.Count == 0)
+                    throw new InvalidOperationException("No scripted HTTP response for " +
+                        request.Method.Method + " " + request.RequestUri);
+                Func<HttpRequestMessage, string, HttpResponseMessage> next = _responses.Dequeue();
+                return Task.FromResult(next(request, body));
+            }
+            catch (Exception ex)
+            {
+                TaskCompletionSource<HttpResponseMessage> failed =
+                    new TaskCompletionSource<HttpResponseMessage>();
+                failed.SetException(ex);
+                return failed.Task;
+            }
+        }
+    }
 
     private sealed class FakeClock
     {
@@ -1910,6 +2702,10 @@ internal static class LmAutomaticFinishCheck
         internal Func<KktSpec, int, ApiResponse> InstanceResponseHook;
         internal int ProofCalls;
         internal int DirectReads;
+        internal readonly Dictionary<string, int> ProofCallsBySerial =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+        internal readonly Dictionary<string, int> DirectReadsBySerial =
+            new Dictionary<string, int>(StringComparer.Ordinal);
         private LmGatewayPage _page;
 
         internal Fixture()
@@ -1967,6 +2763,20 @@ internal static class LmAutomaticFinishCheck
             return EndpointKey(value);
         }
 
+        internal int ProofCallsFor(string serial)
+        {
+            int value;
+            ProofCallsBySerial.TryGetValue(serial ?? string.Empty, out value);
+            return value;
+        }
+
+        internal int DirectReadsFor(string serial)
+        {
+            int value;
+            DirectReadsBySerial.TryGetValue(serial ?? string.Empty, out value);
+            return value;
+        }
+
         internal LmGatewayPage Page
         {
             get
@@ -1989,6 +2799,9 @@ internal static class LmAutomaticFinishCheck
                             if (changed != null) target = changed;
                         }
                         ProofCalls++;
+                        int proofCount;
+                        ProofCallsBySerial.TryGetValue(kkt.KktSerial ?? string.Empty, out proofCount);
+                        ProofCallsBySerial[kkt.KktSerial ?? string.Empty] = proofCount + 1;
                         GuidedControllerProof proof = new GuidedControllerProof();
                         proof.ServiceState = Working;
                         proof.ExpectedController = "controller.invalid:50063";
@@ -2014,6 +2827,9 @@ internal static class LmAutomaticFinishCheck
             LmGatewayKkt kkt, string endpoint, CancellationToken cancellation)
         {
             DirectReads++;
+            int directCount;
+            DirectReadsBySerial.TryGetValue(kkt.KktSerial ?? string.Empty, out directCount);
+            DirectReadsBySerial[kkt.KktSerial ?? string.Empty] = directCount + 1;
             Timeline.Add("DIRECT:" + endpoint + ":" + kkt.KktSerial);
             TargetModel model = Target(endpoint);
             if (!model.FirstCheckAt.HasValue)
@@ -2129,9 +2945,14 @@ internal static class LmAutomaticFinishCheck
         private readonly Fixture _fixture;
         internal int InfoCalls;
         internal int InitCalls;
+        internal int PostCalls;
         internal int InstanceListCalls;
         internal int InstanceCalls;
         internal readonly Dictionary<string, int> InstanceCallsBySerial =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+        internal readonly Dictionary<string, int> InitCallsBySerial =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+        internal readonly Dictionary<string, int> PostCallsBySerial =
             new Dictionary<string, int>(StringComparer.Ordinal);
         internal readonly Dictionary<string, int> InitCallsByTarget =
             new Dictionary<string, int>(StringComparer.Ordinal);
@@ -2140,6 +2961,28 @@ internal static class LmAutomaticFinishCheck
         internal FakeApi(Fixture fixture)
         {
             _fixture = fixture;
+        }
+
+        internal int InitCallsFor(string serial)
+        {
+            int value;
+            InitCallsBySerial.TryGetValue(serial ?? string.Empty, out value);
+            return value;
+        }
+
+        internal int PostCallsFor(string serial)
+        {
+            int value;
+            PostCallsBySerial.TryGetValue(serial ?? string.Empty, out value);
+            return value;
+        }
+
+        internal List<InitEvent> PostEventsFor(string serial)
+        {
+            List<InitEvent> result = new List<InitEvent>();
+            for (int index = 0; index < InitEvents.Count; index++)
+                if (InitEvents[index].Serial == serial) result.Add(InitEvents[index]);
+            return result;
         }
 
         public Task<ApiResponse> GetInstancesAsync(string baseUrl, CancellationToken cancellation)
@@ -2183,18 +3026,40 @@ internal static class LmAutomaticFinishCheck
             InitCalls++;
             KktSpec spec = _fixture.SpecForSerial(id);
             string target = _fixture.Route(spec);
-            int count;
-            InitCallsByTarget.TryGetValue(target, out count);
-            InitCallsByTarget[target] = count + 1;
-            _fixture.Timeline.Add("INIT:" + id);
-            _fixture.Api.InitEvents.Add(new InitEvent { Serial = id, Target = target, At = _fixture.Clock.Now });
-            ApiResponse response = _fixture.OnInitialize == null
-                ? Success("{}")
-                : _fixture.OnInitialize(spec);
+            int methodCount;
+            InitCallsBySerial.TryGetValue(id ?? string.Empty, out methodCount);
+            InitCallsBySerial[id ?? string.Empty] = methodCount + 1;
+            ApiResponse response;
+            try
+            {
+                response = _fixture.OnInitialize == null
+                    ? Success("{}")
+                    : _fixture.OnInitialize(spec);
+            }
+            catch (Exception ex)
+            {
+                if (ex is LmInitializationNotSentException) throw;
+                RecordPost(id, target);
+                throw;
+            }
+            RecordPost(id, target);
             if (response != null && response.IsSuccess && _fixture.InitializeResponseWait != null)
                 return await _fixture.InitializeResponseWait(spec, response, cancellationToken).ConfigureAwait(false);
             // HTTP 200 only accepts the request; the test model changes LM state explicitly.
             return response;
+        }
+
+        private void RecordPost(string id, string target)
+        {
+            PostCalls++;
+            int postCount;
+            PostCallsBySerial.TryGetValue(id ?? string.Empty, out postCount);
+            PostCallsBySerial[id ?? string.Empty] = postCount + 1;
+            int targetCount;
+            InitCallsByTarget.TryGetValue(target, out targetCount);
+            InitCallsByTarget[target] = targetCount + 1;
+            _fixture.Timeline.Add("INIT:" + id);
+            _fixture.Api.InitEvents.Add(new InitEvent { Serial = id, Target = target, At = _fixture.Clock.Now });
         }
 
         public Task<ApiResponse> GetLmInfoAsync(

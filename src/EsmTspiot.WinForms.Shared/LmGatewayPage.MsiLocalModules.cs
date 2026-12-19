@@ -708,17 +708,20 @@ namespace EsmTspiot.WinForms.Shared
         private sealed class AutomaticTargetWaitState
         {
             internal TimeSpan StartedAt;
-            internal bool FinalReadDone;
-            internal bool PollScheduled;
-            internal TimeSpan NextPollAt;
+            internal TimeSpan ForeignWork;
+            internal bool Attempted;
+            internal bool Retry2035Allowed;
+            internal TimeSpan RetryNotBefore;
         }
 
         private sealed class AutomaticKktProgress
         {
             internal LmGatewayKkt Kkt;
             internal string Target;
-            internal bool Retry2035;
             internal string LastReason;
+            internal bool FinalReadDone;
+            internal bool PollScheduled;
+            internal TimeSpan NextPollAt;
             internal bool Finished;
         }
 
@@ -746,10 +749,22 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
-        private TimeSpan ReadAutomaticTargetElapsed(System.Diagnostics.Stopwatch startup, TimeSpan startedAt)
+        private TimeSpan ReadAutomaticTargetElapsed(System.Diagnostics.Stopwatch startup, AutomaticTargetWaitState state)
         {
-            TimeSpan elapsed = ReadAutomaticWaitElapsed(startup) - startedAt;
+            TimeSpan elapsed = ReadAutomaticWaitElapsed(startup) - state.StartedAt - state.ForeignWork;
             return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
+        }
+
+        private static void RecordAutomaticForeignWork(IDictionary<string, AutomaticTargetWaitState> states,
+            string target, TimeSpan startedAt, TimeSpan finishedAt)
+        {
+            TimeSpan work = finishedAt - startedAt;
+            if (work <= TimeSpan.Zero) return;
+            foreach (var pair in states)
+            {
+                if (string.Equals(pair.Key, target, StringComparison.OrdinalIgnoreCase)) continue;
+                pair.Value.ForeignWork += work;
+            }
         }
 
         private async Task FinishAutomaticModulesAsync(IList<LmGatewayKkt> kkts, IDictionary<string, string> targets,
@@ -767,7 +782,6 @@ namespace EsmTspiot.WinForms.Shared
 
             var startup = System.Diagnostics.Stopwatch.StartNew();
             var targetStates = new Dictionary<string, AutomaticTargetWaitState>(StringComparer.OrdinalIgnoreCase);
-            var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var progresses = new List<AutomaticKktProgress>();
             foreach (var kkt in kkts)
                 progresses.Add(new AutomaticKktProgress { Kkt = kkt, Target = routes[kkt.KktSerial] });
@@ -787,14 +801,15 @@ namespace EsmTspiot.WinForms.Shared
                         targetStates.Add(progress.Target, state);
                     }
                     TimeSpan now = ReadAutomaticWaitElapsed(startup);
-                    if (state.PollScheduled && now < state.NextPollAt) continue;
-                    state.PollScheduled = false;
+                    if (progress.PollScheduled && now < progress.NextPollAt) continue;
+                    progress.PollScheduled = false;
                     string result = null;
+                    TimeSpan workStarted = ReadAutomaticWaitElapsed(startup);
                     try
                     {
                         _statusLabel.Text = "ККТ " + progress.Kkt.KktSerial + " · проверяем привязку и состояние ЛМ " +
                             progress.Target + "…";
-                        result = await StepAutomaticModuleAsync(progress, kkts, routes, startup, state, attempted, cancellation);
+                        result = await StepAutomaticModuleAsync(progress, kkts, routes, startup, state, cancellation);
                         if (result != null && result == "Идёт инициализация") outcome.EsmLocalModulePendingCount++;
                     }
                     catch (Exception ex)
@@ -804,6 +819,11 @@ namespace EsmTspiot.WinForms.Shared
                         outcome.Complete = false;
                         outcome.IncompleteReason = "проверьте результат по кассам";
                         outcome.FailedSerials.Add(progress.Kkt.KktSerial);
+                    }
+                    finally
+                    {
+                        RecordAutomaticForeignWork(targetStates, progress.Target, workStarted,
+                            ReadAutomaticWaitElapsed(startup));
                     }
                     if (result == null) continue;
                     progress.Finished = true;
@@ -817,9 +837,8 @@ namespace EsmTspiot.WinForms.Shared
                 foreach (var progress in progresses)
                 {
                     if (progress.Finished) continue;
-                    AutomaticTargetWaitState state = targetStates[progress.Target];
-                    if (!state.PollScheduled) continue;
-                    if (!earliest.HasValue || state.NextPollAt < earliest.Value) earliest = state.NextPollAt;
+                    if (!progress.PollScheduled) continue;
+                    if (!earliest.HasValue || progress.NextPollAt < earliest.Value) earliest = progress.NextPollAt;
                 }
                 TimeSpan current = ReadAutomaticWaitElapsed(startup);
                 if (!earliest.HasValue || earliest.Value <= current) continue;
@@ -904,10 +923,10 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private async Task<string> FinishAutomaticModuleAtBoundaryAsync(LmGatewayKkt kkt, string target,
-            AutomaticTargetWaitState state, string lastReason, CancellationToken cancellation)
+            AutomaticKktProgress progress, string lastReason, CancellationToken cancellation)
         {
-            if (state.FinalReadDone) throw AutomaticBoundaryFailure(target, lastReason);
-            state.FinalReadDone = true;
+            if (progress.FinalReadDone) throw AutomaticBoundaryFailure(target, lastReason);
+            progress.FinalReadDone = true;
             string url = _baseUrlProvider();
             LmGatewayReadbackObservation observed;
             try
@@ -927,16 +946,16 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task<string> StepAutomaticModuleAsync(AutomaticKktProgress progress,
             IList<LmGatewayKkt> kkts, IDictionary<string, string> routes, System.Diagnostics.Stopwatch startup,
-            AutomaticTargetWaitState state, ISet<string> attempted, CancellationToken cancellation)
+            AutomaticTargetWaitState state, CancellationToken cancellation)
         {
             LmGatewayKkt kkt = progress.Kkt;
             string target = progress.Target;
             string url = _baseUrlProvider();
             var limit = TimeSpan.FromMinutes(3);
-            TimeSpan elapsed = ReadAutomaticTargetElapsed(startup, state.StartedAt);
+            TimeSpan elapsed = ReadAutomaticTargetElapsed(startup, state);
             TimeSpan remaining = limit - elapsed;
             if (remaining <= TimeSpan.Zero)
-                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
 
             LmGatewayReadbackObservation observed = null;
             bool readTimedOut = false;
@@ -953,12 +972,12 @@ namespace EsmTspiot.WinForms.Shared
                 readTimedOut = true;
             }
             if (readTimedOut)
-                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
 
-            elapsed = ReadAutomaticTargetElapsed(startup, state.StartedAt);
+            elapsed = ReadAutomaticTargetElapsed(startup, state);
             if (elapsed >= limit)
             {
-                state.FinalReadDone = true;
+                progress.FinalReadDone = true;
                 return FinishAutomaticModuleObservationAtBoundary(kkt, target, observed, progress.LastReason);
             }
 
@@ -968,10 +987,10 @@ namespace EsmTspiot.WinForms.Shared
             string reason = waitReason;
             if (reason == null)
             {
-                elapsed = ReadAutomaticTargetElapsed(startup, state.StartedAt);
+                elapsed = ReadAutomaticTargetElapsed(startup, state);
                 remaining = limit - elapsed;
                 if (remaining <= TimeSpan.Zero)
-                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
                 bool routeTimedOut = false;
                 try
                 {
@@ -986,48 +1005,77 @@ namespace EsmTspiot.WinForms.Shared
                     routeTimedOut = true;
                 }
                 if (routeTimedOut)
-                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
 
-                elapsed = ReadAutomaticTargetElapsed(startup, state.StartedAt);
+                elapsed = ReadAutomaticTargetElapsed(startup, state);
                 remaining = limit - elapsed;
                 if (remaining <= TimeSpan.Zero)
-                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
                 if (reason == null)
                 {
-                    if (!progress.Retry2035 && attempted.Contains(target))
+                    TimeSpan nowBeforeInit = ReadAutomaticWaitElapsed(startup);
+                    if (state.Attempted && !state.Retry2035Allowed)
                         throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
-                    bool allowRetry = progress.Retry2035;
-                    result = null;
-                    bool initTimedOut = false;
-                    try
+                    if (state.Attempted && state.Retry2035Allowed && nowBeforeInit < state.RetryNotBefore)
                     {
-                        result = await RunWithinAutomaticBudgetAsync(remaining, cancellation,
-                            delegate(CancellationToken readCancellation)
-                            {
-                                return TryInitializeAutomaticModuleAsync(
-                                    url, kkt, target, cancellation, readCancellation,
-                                    delegate
-                                    {
-                                        TimeSpan current = ReadAutomaticTargetElapsed(startup, state.StartedAt);
-                                        return current < limit && !readCancellation.IsCancellationRequested;
-                                    },
-                                    delegate
-                                    {
-                                        bool added = attempted.Add(target);
-                                        if (!added && !allowRetry)
-                                            throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
-                                    });
-                            });
+                        TimeSpan waitRetry = state.RetryNotBefore - nowBeforeInit;
+                        reason = "ЕСМ 2035 · повторная проверка ЛМ " + target + " не раньше чем через " +
+                            ((int)Math.Ceiling(waitRetry.TotalSeconds)).ToString(CultureInfo.InvariantCulture) + " с";
                     }
-                    catch (AutomaticWaitTimeoutException)
+                    else
                     {
-                        initTimedOut = true;
+                        bool markedAttempt = false;
+                        bool previousAttempted = state.Attempted;
+                        bool previousRetryAllowed = state.Retry2035Allowed;
+                        result = null;
+                        bool initTimedOut = false;
+                        try
+                        {
+                            result = await RunWithinAutomaticBudgetAsync(remaining, cancellation,
+                                delegate(CancellationToken readCancellation)
+                                {
+                                    return TryInitializeAutomaticModuleAsync(
+                                        url, kkt, target, cancellation, readCancellation,
+                                        delegate
+                                        {
+                                            TimeSpan current = ReadAutomaticTargetElapsed(startup, state);
+                                            return current < limit && !readCancellation.IsCancellationRequested;
+                                        },
+                                        delegate
+                                        {
+                                            if (state.Attempted && !state.Retry2035Allowed)
+                                                throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
+                                            state.Attempted = true;
+                                            state.Retry2035Allowed = false;
+                                            markedAttempt = true;
+                                        },
+                                        delegate
+                                        {
+                                            if (!markedAttempt) return;
+                                            state.Attempted = previousAttempted;
+                                            state.Retry2035Allowed = previousRetryAllowed;
+                                            markedAttempt = false;
+                                        });
+                                });
+                        }
+                        catch (AutomaticWaitTimeoutException)
+                        {
+                            initTimedOut = true;
+                        }
+                        catch (LmInitializationNotSentException ex)
+                        {
+                            reason = SensitiveDataMasker.Mask(ex.Message);
+                        }
+                        if (initTimedOut)
+                            return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
+                        if (result != null) return result;
+                        if (reason == null)
+                        {
+                            state.Retry2035Allowed = true;
+                            state.RetryNotBefore = ReadAutomaticWaitElapsed(startup).Add(TimeSpan.FromSeconds(15));
+                            reason = "ЕСМ 2035 · клиент не инициализирован. Повторно проверяем ЛМ " + target;
+                        }
                     }
-                    if (initTimedOut)
-                        return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
-                    if (result != null) return result;
-                    progress.Retry2035 = true;
-                    reason = "ЕСМ 2035 · клиент не инициализирован. Повторно проверяем ЛМ " + target;
                 }
             }
 
@@ -1036,14 +1084,19 @@ namespace EsmTspiot.WinForms.Shared
                 Log("ККТ " + kkt.KktSerial + " · " + reason + " (до 3 минут)." + Environment.NewLine);
                 progress.LastReason = reason;
             }
-            elapsed = ReadAutomaticTargetElapsed(startup, state.StartedAt);
+            elapsed = ReadAutomaticTargetElapsed(startup, state);
             remaining = limit - elapsed;
             if (remaining <= TimeSpan.Zero)
-                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, state, progress.LastReason, cancellation);
+                return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, progress.LastReason, cancellation);
             _statusLabel.Text = reason + " · " + (int)elapsed.TotalSeconds + " из 180 с.";
-            TimeSpan delay = TimeSpan.FromSeconds(Math.Min(remaining.TotalSeconds, progress.Retry2035 ? 15 : 5));
-            state.NextPollAt = ReadAutomaticWaitElapsed(startup) + delay;
-            state.PollScheduled = true;
+            TimeSpan now = ReadAutomaticWaitElapsed(startup);
+            TimeSpan delay = TimeSpan.FromSeconds(5);
+            if (state.Retry2035Allowed && state.RetryNotBefore > now)
+                delay = state.RetryNotBefore - now;
+            if (delay.TotalSeconds > remaining.TotalSeconds) delay = remaining;
+            if (delay <= TimeSpan.Zero) delay = remaining;
+            progress.NextPollAt = now + delay;
+            progress.PollScheduled = true;
             return null;
         }
 
@@ -1055,9 +1108,18 @@ namespace EsmTspiot.WinForms.Shared
                 throw new InvalidOperationException("Инициализация остановлена. Ожидался ненастроенный ЛМ " + target + ". " + current.Details);
         }
 
+        private Task<ApiResponse> InitializeAutomaticLmAsync(string url, string instanceId,
+            CancellationToken cancellation, CancellationToken preRequestCancellation, Func<bool> canSend)
+        {
+            var budgeted = _apiClient as ITspiotApiClientWithLmInitializationBudget;
+            if (budgeted != null)
+                return budgeted.InitializeLmAsync(url, instanceId, cancellation, preRequestCancellation, canSend);
+            return _apiClient.InitializeLmAsync(url, instanceId, cancellation);
+        }
+
         private async Task<string> TryInitializeAutomaticModuleAsync(string url, LmGatewayKkt kkt,
             string target, CancellationToken cancellation, CancellationToken preRequestCancellation,
-            Func<bool> budgetAvailable, Action markAttempt)
+            Func<bool> budgetAvailable, Action markAttempt, Action releaseAttempt)
         {
             return await WithConnectedKktAsync(url, kkt, preRequestCancellation, async fresh =>
             {
@@ -1077,7 +1139,16 @@ namespace EsmTspiot.WinForms.Shared
                 string message;
                 try
                 {
-                    response = await _apiClient.InitializeLmAsync(url, fresh.InstanceId, cancellation);
+                    try
+                    {
+                        response = await InitializeAutomaticLmAsync(url, fresh.InstanceId, cancellation,
+                            preRequestCancellation, budgetAvailable);
+                    }
+                    catch (LmInitializationNotSentException)
+                    {
+                        if (releaseAttempt != null) releaseAttempt();
+                        throw;
+                    }
                     // Only an explicit rejection permits retry after another KKT, route and LM check.
                     if (response != null && !response.IsConnectionFailure && response.StatusCode == 500 &&
                         TspiotErrorDecoder.ContainsErrorCode(response.ResponseBody, 2035)) return null;

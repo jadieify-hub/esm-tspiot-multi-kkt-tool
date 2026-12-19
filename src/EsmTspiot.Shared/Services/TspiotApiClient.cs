@@ -13,7 +13,20 @@ using EsmTspiot.Shared.Models;
 
 namespace EsmTspiot.Shared.Services
 {
-    public sealed class TspiotApiClient : ITspiotApiClient
+    public sealed class LmInitializationNotSentException : InvalidOperationException
+    {
+        public LmInitializationNotSentException(string message) : base(message)
+        {
+        }
+    }
+
+    public interface ITspiotApiClientWithLmInitializationBudget
+    {
+        Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+            CancellationToken preRequestCancellationToken, Func<bool> canSend);
+    }
+
+    public sealed class TspiotApiClient : ITspiotApiClient, ITspiotApiClientWithLmInitializationBudget
     {
         private readonly HttpClient _httpClient;
         private readonly HttpClient _noRedirectClient;
@@ -136,14 +149,31 @@ namespace EsmTspiot.Shared.Services
                 transport: _noRedirectClient);
         }
 
-        public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        {
+            return InitializeLmAsync(baseUrl, id, cancellationToken, cancellationToken, null);
+        }
+
+        public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+            CancellationToken preRequestCancellationToken, Func<bool> canSend)
         {
             if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Не указан ID экземпляра ЕСМ.", "id");
             string pathId = Uri.EscapeDataString(id.Trim());
-            ApiResponse readback = await SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.LmSettingsPath + "/" + pathId),
-                null, null, cancellationToken, acceptJson: true, transport: _noRedirectClient).ConfigureAwait(false);
+            ApiResponse readback;
+            try
+            {
+                readback = await SendAsync("GET", BuildUrl(baseUrl, TspiotDefaults.LmSettingsPath + "/" + pathId),
+                    null, null, preRequestCancellationToken, acceptJson: true,
+                    transport: _noRedirectClient).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (cancellationToken.IsCancellationRequested) throw;
+                throw new LmInitializationNotSentException(
+                    "Не удалось прочитать настройки ЛМ ЧЗ из ЕСМ. Время ожидания истекло до отправки запроса.");
+            }
             if (!readback.IsSuccess)
-                throw new InvalidOperationException("Не удалось прочитать настройки ЛМ ЧЗ из ЕСМ. " +
+                throw new LmInitializationNotSentException("Не удалось прочитать настройки ЛМ ЧЗ из ЕСМ. " +
                     (readback.IsConnectionFailure ? "Ответ ЕСМ не получен." : "HTTP " + readback.StatusCode + "."));
 
             LmConnectionRequest settings = null;
@@ -153,9 +183,14 @@ namespace EsmTspiot.Shared.Services
             if (settings == null || string.IsNullOrWhiteSpace(settings.Address) ||
                 settings.Port < 1 || settings.Port > 65535 || string.IsNullOrWhiteSpace(settings.Login) ||
                 string.IsNullOrEmpty(settings.Password))
-                throw new InvalidOperationException("ЕСМ не вернул полные настройки подключения ЛМ ЧЗ. Проверьте его привязку.");
+                throw new LmInitializationNotSentException(
+                    "ЕСМ не вернул полные настройки подключения ЛМ ЧЗ. Проверьте его привязку.");
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (preRequestCancellationToken.IsCancellationRequested ||
+                (canSend != null && !canSend()))
+                throw new LmInitializationNotSentException(
+                    "Запуск инициализации ЛМ ЧЗ не выполнен: запрос не отправлен.");
             string path = TspiotDefaults.LmSettingsPath + "/init/" + pathId;
             // shortcut: используем параметры подключения из примера ЕСП, пока POST не проверен на кассе.
             return await SendAsync("POST", BuildUrl(baseUrl, path), JsonHelper.Serialize(settings), null,
