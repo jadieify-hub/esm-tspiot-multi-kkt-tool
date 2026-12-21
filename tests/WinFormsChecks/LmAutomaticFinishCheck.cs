@@ -76,7 +76,8 @@ internal static class LmAutomaticFinishCheck
             "AT-07", "AT-08", "AT-09", "AT-10", "AT-11", "AT-12",
             "AT-13", "AT-14", "AT-15", "AT-16", "AT-17", "AT-18",
             "AT-19", "AT-20", "AT-21", "AT-22", "AT-23",
-            "AT-24", "AT-25", "AT-26", "AT-27", "AT-28"
+            "AT-24", "AT-25", "AT-26", "AT-27", "AT-28",
+            "AT-29", "AT-30", "AT-31", "AT-32", "AT-33", "AT-34"
         };
         if (listOnly)
         {
@@ -165,6 +166,12 @@ internal static class LmAutomaticFinishCheck
             Run("AT-28 pre-POST first then sent lost response no duplicate", RunAt28CoordinatorAfterSendNoDuplicate);
             Run("AT-28 real TspiotApiClient GET failure and POST once", RunAt28RealClient);
         }
+        if (Want(scenario, "AT-29")) Run("AT-29 HTTP 200 timeout and not_configured are not errors", RunAt29);
+        if (Want(scenario, "AT-30")) Run("AT-30 controlled retries after 60s with fresh verified bundle", RunAt30);
+        if (Want(scenario, "AT-31")) Run("AT-31 controlled retries capped at 2 and 180s post deadline", RunAt31);
+        if (Want(scenario, "AT-32")) Run("AT-32 shared LM one INN controlled retry shared per address", RunAt32);
+        if (Want(scenario, "AT-33")) Run("AT-33 controlled retry safety after lost response and changed INN", RunAt33);
+        if (Want(scenario, "AT-34")) Run("AT-34 initialization started with ESM 5995 direct INN confirmed", RunAt34);
 
         if (_failed)
         {
@@ -1359,14 +1366,15 @@ internal static class LmAutomaticFinishCheck
 
     private static void RunAt20()
     {
-        RunAt20Case("ready", null, true, false);
-        RunAt20Case("initialization", null, false, true);
-        RunAt20Case("not_configured", null, false, false);
-        RunAt20Case("unavailable", null, false, false);
-        RunAt20Case("not_configured", "ready", false, false);
+        RunAt20Case("ready", null, true, false, 1, 0);
+        RunAt20Case("initialization", null, false, true, 1, 0);
+        RunAt20Case("not_configured", null, false, false, 3, 180);
+        RunAt20Case("unavailable", null, false, false, 1, 180);
+        RunAt20Case("not_configured", "ready", false, false, 3, 180);
     }
 
-    private static void RunAt20Case(string postState, string esmState, bool expectReady, bool expectPending)
+    private static void RunAt20Case(string postState, string esmState, bool expectReady, bool expectPending,
+        int expectedInits, double expectedWaitSeconds)
     {
         using (Fixture f = new Fixture())
         {
@@ -1383,9 +1391,16 @@ internal static class LmAutomaticFinishCheck
                 return Success("{}");
             };
             FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
-            Require(f.Api.InitCalls == 1 && f.Api.InitCallsByTarget[target] == 1,
-                "AT-20 HTTP 200 must send exactly one initialization request");
-            Require(f.Clock.Delays.Count == 0, "AT-20 HTTP 200 outcome must not enter a wait loop");
+            Require(f.Api.InitCalls == expectedInits && f.Api.PostCalls == expectedInits &&
+                f.Api.InitCallsByTarget[target] == expectedInits,
+                "AT-20 HTTP 200 actual=" + postState + " must send expected POST count " +
+                expectedInits.ToString(CultureInfo.InvariantCulture));
+            double delaySeconds = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++)
+                delaySeconds += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(delaySeconds - expectedWaitSeconds) < 0.001,
+                "AT-20 HTTP 200 actual=" + postState + " must wait " +
+                expectedWaitSeconds.ToString(CultureInfo.InvariantCulture) + "s");
             if (expectReady)
             {
                 Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText,
@@ -1394,16 +1409,20 @@ internal static class LmAutomaticFinishCheck
             }
             else if (expectPending)
             {
-                Require(outcome.Complete && outcome.KktStates[kkt.Serial] == PendingText,
-                    "AT-20 initializing LM must be reported pending");
+                Require(outcome.Complete && outcome.KktStates[kkt.Serial] == StartedText,
+                    "AT-20 initializing LM after HTTP 200 must report initialization started, not ready");
+                Require(outcome.KktStates[kkt.Serial] != ReadyText, "AT-20 initializing LM must not be ready");
                 Require(outcome.EsmLocalModulePendingCount == 1, "AT-20 pending counter must be one");
             }
             else
             {
                 Require(!outcome.Complete, "AT-20 unready LM after HTTP 200 must leave setup incomplete");
                 Require(outcome.FailedSerials.Contains(kkt.Serial), "AT-20 unready LM after HTTP 200 must be reported failed");
-                Require(outcome.KktStates[kkt.Serial] != ReadyText && outcome.KktStates[kkt.Serial] != PendingText,
+                Require(outcome.KktStates[kkt.Serial] != ReadyText && outcome.KktStates[kkt.Serial] != PendingText &&
+                    outcome.KktStates[kkt.Serial] != StartedText,
                     "AT-20 unready LM after HTTP 200 must not be ready or pending");
+                Require(f.Api.InitEvents[f.Api.InitEvents.Count - 1].At < f.WaitOrigin.AddSeconds(180),
+                    "AT-20 retry POST must not be sent on or after the 180s post deadline");
             }
             EmitMetrics("AT-20 actual=" + postState + (esmState == null ? "" : " esm=" + esmState), f);
         }
@@ -2233,6 +2252,565 @@ internal static class LmAutomaticFinishCheck
             clock.Elapsed.TotalSeconds, handler, invalidHandler, lostHandler);
     }
 
+    private static void RunAt29()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            DateTime postAt = DateTime.MinValue;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                postAt = f.Clock.Now;
+                model.Inn = spec.Inn;
+                model.StateSelector = delegate(TargetModel item, KktSpec s, TimeSpan elapsed, int reads)
+                {
+                    return (f.Clock.Now - postAt).TotalSeconds >= 25 ? "ready" : "unavailable";
+                };
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-29 single post-POST timeout must not trigger a repeat POST");
+            Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText &&
+                outcome.FailedSerials.Count == 0,
+                "AT-29 single timeout after HTTP 200 must poll until ready without error");
+            Require(Math.Abs((f.Clock.Now - f.WaitOrigin).TotalSeconds - 25) < 0.001,
+                "AT-29 post-POST polling must continue until ready at 25s");
+            EmitMetrics("AT-29 HTTP 200 single timeout then ready", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            DateTime postAt = DateTime.MinValue;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                postAt = f.Clock.Now;
+                model.StateSelector = delegate(TargetModel item, KktSpec s, TimeSpan elapsed, int reads)
+                {
+                    if ((f.Clock.Now - postAt).TotalSeconds >= 15)
+                    {
+                        model.Inn = spec.Inn;
+                        return "ready";
+                    }
+                    model.Inn = spec.Inn;
+                    return "not_configured";
+                };
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-29 not_configured before 60s must not cause a controlled retry");
+            Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText,
+                "AT-29 single not_configured after HTTP 200 must poll until ready without error");
+            Require(Math.Abs((f.Clock.Now - f.WaitOrigin).TotalSeconds - 15) < 0.001,
+                "AT-29 not_configured polling must observe ready at 15s");
+            EmitMetrics("AT-29 HTTP 200 not_configured then ready", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            bool postAccepted = false;
+            bool esmFailedOnce = false;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                postAccepted = true;
+                model.State = "ready";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            f.EsmInfoResponseHook = delegate(KktSpec spec, ApiResponse normal)
+            {
+                if (!postAccepted || esmFailedOnce) return null;
+                esmFailedOnce = true;
+                return new ApiResponse
+                {
+                    IsSuccess = false,
+                    IsConnectionFailure = true,
+                    StatusCode = 0,
+                    DecodedMessage = "single post-POST ESM timeout"
+                };
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(esmFailedOnce, "AT-29 post-POST ESM timeout must be observed");
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-29 single ESM timeout after HTTP 200 must not repeat POST");
+            Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText,
+                "AT-29 single ESM timeout after HTTP 200 must poll to ready");
+            EmitMetrics("AT-29 HTTP 200 single ESM timeout then ready", f);
+        }
+    }
+
+    private static void RunAt30()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            int attempts = 0;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                attempts++;
+                model.Inn = spec.Inn;
+                if (attempts >= 3)
+                {
+                    model.State = "ready";
+                }
+                else
+                {
+                    model.State = "not_configured";
+                }
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 3 && f.Api.PostCalls == 3 &&
+                f.Api.InitCallsByTarget[target] == 3,
+                "AT-30 controlled retry must send initial POST plus two retries");
+            List<InitEvent> posts = f.Api.PostEventsFor(kkt.Serial);
+            Require(posts.Count == 3, "AT-30 three POST events must be recorded");
+            double first = (posts[0].At - f.WaitOrigin).TotalSeconds;
+            double second = (posts[1].At - f.WaitOrigin).TotalSeconds;
+            double third = (posts[2].At - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(first) < 0.001,
+                "AT-30 initial POST must be sent immediately");
+            Require(second >= 60 - 0.001 && third - second >= 60 - 0.001,
+                "AT-30 controlled retries must be at least 60s apart");
+            Require(third < 180,
+                "AT-30 second retry must fit into the 180s post deadline");
+            Require(outcome.Complete && outcome.KktStates[kkt.Serial] == ReadyText &&
+                outcome.FailedSerials.Count == 0,
+                "AT-30 LM ready after controlled retry must finish ready");
+            RequireEveryInitPrecededByRead(f, kkt.Serial, "AT-30");
+            int firstInit = f.Timeline.IndexOf("INIT:" + kkt.Serial);
+            int secondInit = f.Timeline.LastIndexOf("INIT:" + kkt.Serial);
+            Require(firstInit >= 0 && secondInit > firstInit &&
+                HasTimelineBetween(f.Timeline, firstInit, secondInit, "INFO:" + kkt.Serial) &&
+                HasTimelineBetween(f.Timeline, firstInit, secondInit, "PROOF:" + kkt.Serial) &&
+                HasTimelineBetween(f.Timeline, firstInit, secondInit, "DIRECT:" + target + ":" + kkt.Serial),
+                "AT-30 controlled retry must be preceded by fresh KKT, controller and LM checks");
+            Require(f.Target(target).Observations.FindAll(delegate(string value)
+                { return value == "not_configured"; }).Count >= 2,
+                "AT-30 controlled retry requires at least two direct not_configured reads");
+            EmitMetrics("AT-30 controlled retries after 60s", f);
+        }
+    }
+
+    private static void RunAt31()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 3 && f.Api.PostCalls == 3,
+                "AT-31 total controlled retries must be limited to two (three POSTs)");
+            List<InitEvent> posts = f.Api.PostEventsFor(kkt.Serial);
+            Require(posts.Count == 3, "AT-31 three POST events must be recorded");
+            for (int index = 0; index < posts.Count; index++)
+                Require((posts[index].At - f.WaitOrigin).TotalSeconds < 180 - 0.001,
+                    "AT-31 no POST may be sent on or after the 180s post deadline");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText &&
+                outcome.KktStates[kkt.Serial] != PendingText &&
+                outcome.KktStates[kkt.Serial] != StartedText,
+                "AT-31 sustained not_configured after retry limit must stay incomplete");
+            double totalDelay = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++)
+                totalDelay += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(totalDelay - 180) < 0.001,
+                "AT-31 repeated requests must not extend the 180s post deadline");
+            Require(Math.Abs((f.Clock.Now - f.WaitOrigin).TotalSeconds - 180) < 0.001,
+                "AT-31 post deadline must end at 180s from first accepted POST");
+            EmitMetrics("AT-31 controlled retries cap and 180s deadline", f);
+        }
+    }
+
+    private static void RunAt32()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = first.Inn;
+            int attempts = 0;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                attempts++;
+                model.Inn = spec.Inn;
+                if (attempts == 1)
+                {
+                    model.State = "not_configured";
+                    return Success("{}");
+                }
+                if (attempts == 2)
+                {
+                    model.State = "initialization";
+                    return Success("{}");
+                }
+                throw new InvalidOperationException("AT-32 shared LM duplicate POST after one retry");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(f.Api.InitCalls == 2 && f.Api.PostCalls == 2 &&
+                f.Api.InitCallsByTarget[target] == 2 && f.Api.InitEvents.Count == 2,
+                "AT-32 shared LM one INN pending after one retry must use exactly 2 POST total");
+            double firstPost = (f.Api.InitEvents[0].At - f.WaitOrigin).TotalSeconds;
+            double retryPost = (f.Api.InitEvents[1].At - f.WaitOrigin).TotalSeconds;
+            Require(Math.Abs(firstPost) < 0.001 && retryPost >= 60 - 0.001 && retryPost < 180,
+                "AT-32 shared LM controlled retry must be at least 60s after first POST");
+            Require(outcome.Complete && outcome.FailedSerials.Count == 0,
+                "AT-32 shared LM pending after one retry must complete successfully");
+            Require(outcome.KktStates[first.Serial] == StartedText &&
+                outcome.KktStates[second.Serial] == StartedText,
+                "AT-32 both KKT of shared LM must show initialization started, not ready");
+            Require(outcome.KktStates[first.Serial] != ReadyText &&
+                outcome.KktStates[second.Serial] != ReadyText,
+                "AT-32 shared LM pending must not be reported ready");
+            Require(outcome.EsmLocalModulePendingCount == 2,
+                "AT-32 both KKT of shared LM must be counted pending");
+            double totalDelay = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++)
+                totalDelay += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(totalDelay - 60) < 0.001,
+                "AT-32 shared LM pending after one retry must stop polling at 60s");
+            EmitMetrics("AT-32 shared LM one INN pending after one retry 2 POST", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = first.Inn;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(f.Api.InitCalls == 3 && f.Api.PostCalls == 3 &&
+                f.Api.InitCallsByTarget[target] == 3 && f.Api.InitEvents.Count == 3,
+                "AT-32 shared LM persistent not_configured must use exactly 3 POST total");
+            for (int index = 0; index < f.Api.InitEvents.Count; index++)
+                Require((f.Api.InitEvents[index].At - f.WaitOrigin).TotalSeconds < 180 - 0.001,
+                    "AT-32 shared LM retries must fit the single 180s window");
+            Require(f.Api.InitEvents[1].At - f.Api.InitEvents[0].At >= TimeSpan.FromSeconds(60) - TimeSpan.FromMilliseconds(1) &&
+                f.Api.InitEvents[2].At - f.Api.InitEvents[1].At >= TimeSpan.FromSeconds(60) - TimeSpan.FromMilliseconds(1),
+                "AT-32 shared LM retries must be at least 60s apart");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(first.Serial) &&
+                outcome.FailedSerials.Contains(second.Serial),
+                "AT-32 shared LM sustained not_configured must fail both KKT at deadline");
+            Require(outcome.KktStates[first.Serial] != ReadyText &&
+                outcome.KktStates[second.Serial] != ReadyText &&
+                outcome.KktStates[first.Serial] != PendingText &&
+                outcome.KktStates[second.Serial] != PendingText &&
+                outcome.KktStates[first.Serial] != StartedText &&
+                outcome.KktStates[second.Serial] != StartedText,
+                "AT-32 shared LM must not report ready or pending");
+            double totalDelay = 0;
+            for (int index = 0; index < f.Clock.Delays.Count; index++)
+                totalDelay += f.Clock.Delays[index].TotalSeconds;
+            Require(Math.Abs(totalDelay - 180) < 0.001,
+                "AT-32 shared LM wait must remain one shared 180s budget");
+            EmitMetrics("AT-32 shared LM one INN persistent not_configured 3 POST", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec first = f.AddKkt("00105700000001", "1234567894", 1, target);
+            KktSpec second = f.AddKkt("00105700000002", "1234567894", 2, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = first.Inn;
+            int attempts = 0;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                attempts++;
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                if (attempts == 2)
+                {
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "shared LM controlled retry response lost after send"
+                    };
+                }
+                if (attempts > 2)
+                    throw new InvalidOperationException("AT-32 shared LM lost retry response must not send a third POST");
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { first, second });
+            Require(f.Api.InitCalls == 2 && f.Api.PostCalls == 2 &&
+                f.Api.InitEvents.Count == 2,
+                "AT-32 shared LM lost retry response must not trigger a third POST via another KKT");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(first.Serial) &&
+                outcome.FailedSerials.Contains(second.Serial),
+                "AT-32 shared LM lost retry response must fail both KKT");
+            Require(outcome.KktStates[first.Serial] != ReadyText &&
+                outcome.KktStates[second.Serial] != ReadyText &&
+                outcome.KktStates[first.Serial] != PendingText &&
+                outcome.KktStates[second.Serial] != PendingText &&
+                outcome.KktStates[first.Serial] != StartedText &&
+                outcome.KktStates[second.Serial] != StartedText,
+                "AT-32 shared LM lost retry response must not report ready or pending");
+            EmitMetrics("AT-32 shared LM one INN lost retry response no third POST", f);
+        }
+    }
+
+    private static void RunAt33()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            int attempts = 0;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                attempts++;
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                if (attempts == 2)
+                {
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        IsConnectionFailure = true,
+                        StatusCode = 0,
+                        DecodedMessage = "controlled retry response lost after send"
+                    };
+                }
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 2 && f.Api.PostCalls == 2,
+                "AT-33 lost controlled retry response must not trigger a blind third POST");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText &&
+                outcome.KktStates[kkt.Serial] != PendingText,
+                "AT-33 lost controlled retry response must stay failed without readiness");
+            EmitMetrics("AT-33 lost controlled retry response", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            bool changed = false;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                return Success("{}");
+            };
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (!changed && (f.Clock.Now - f.WaitOrigin).TotalSeconds >= 60 - 0.001)
+                {
+                    changed = true;
+                    model.Inn = "7701234560";
+                }
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(changed, "AT-33 direct INN change before retry must be observed");
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-33 foreign INN on fresh retry check must block controlled retry POST");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText,
+                "AT-33 foreign INN before retry must fail without readiness");
+            EmitMetrics("AT-33 controlled retry blocked by foreign INN", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            bool changed = false;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                return Success("{}");
+            };
+            f.DirectReadHook = delegate(KktSpec spec, int readNumber)
+            {
+                if (!changed && (f.Clock.Now - f.WaitOrigin).TotalSeconds >= 55 - 0.001)
+                    changed = true;
+            };
+            f.ProofTargetSelector = delegate(LmGatewayKkt item, int call)
+            {
+                return changed ? "127.0.0.1:17999" : null;
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(changed, "AT-33 route change before retry must be observed");
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-33 changed controller route on fresh retry check must block retry POST");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText,
+                "AT-33 changed route before retry must fail without readiness");
+            EmitMetrics("AT-33 controlled retry blocked by changed route", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17995";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.Inn = kkt.Inn;
+            int attempts = 0;
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                attempts++;
+                model.Inn = spec.Inn;
+                model.State = "not_configured";
+                if (attempts == 1) return Success("{}");
+                if (attempts == 2)
+                {
+                    return new ApiResponse
+                    {
+                        IsSuccess = false,
+                        StatusCode = 500,
+                        ResponseBody = "{\"error\":{\"code\":2035,\"message\":\"client not initialized\"}}",
+                        DecodedMessage = "error 2035"
+                    };
+                }
+                if (attempts == 3) return Success("{}");
+                throw new InvalidOperationException("AT-33 controlled retry 2035 bypassed retry limit");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 3 && f.Api.PostCalls == 3,
+                "AT-33 controlled retry 2035 must not bypass the 2-retry limit or use 15s loop");
+            List<InitEvent> posts = f.Api.PostEventsFor(kkt.Serial);
+            Require(posts.Count == 3, "AT-33 controlled retry 2035 must record 3 POST events");
+            double second = (posts[1].At - f.WaitOrigin).TotalSeconds;
+            double third = (posts[2].At - f.WaitOrigin).TotalSeconds;
+            Require(second >= 60 - 0.001 && third - second >= 60 - 0.001,
+                "AT-33 controlled retry after 2035 must respect the 60s controlled interval");
+            Require(third < 180,
+                "AT-33 controlled retry after 2035 must remain inside the 180s post window");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText,
+                "AT-33 controlled retry 2035 limit must end incomplete without readiness");
+            EmitMetrics("AT-33 controlled retry 2035 no limit bypass", f);
+        }
+    }
+
+    private static void RunAt34()
+    {
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17997";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            kkt.EsmInfoPort = 5995;
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            model.EsmState = "initialization";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                Require(f.Route(spec) == target,
+                    "AT-34 initialization must target direct LM 6995, not ESM-reported 5995");
+                model.State = "initialization";
+                model.Inn = spec.Inn;
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1 &&
+                f.Api.InitCallsByTarget[target] == 1,
+                "AT-34 initialization must send exactly one POST to the verified LM 6995");
+            Require(outcome.Complete && outcome.FailedSerials.Count == 0,
+                "AT-34 confirmed initialization with ESM 5995 must complete successfully");
+            Require(outcome.KktStates[kkt.Serial] == StartedText,
+                "AT-34 confirmed initialization must show initialization started");
+            Require(outcome.KktStates[kkt.Serial] != ReadyText,
+                "AT-34 initialization started must never be reported ready");
+            Require(outcome.EsmLocalModulePendingCount == 1,
+                "AT-34 initialization started must increment pending counter");
+            Require(f.Clock.Delays.Count == 0,
+                "AT-34 immediate initialization observation must not enter wait loop");
+            EmitMetrics("AT-34 initialization started ESM 5995 direct 6995", f);
+        }
+        using (Fixture f = new Fixture())
+        {
+            string target = "127.0.0.1:17997";
+            KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
+            kkt.EsmInfoPort = 5995;
+            TargetModel model = f.Target(target);
+            model.State = "not_configured";
+            f.OnInitialize = delegate(KktSpec spec)
+            {
+                model.State = "initialization";
+                model.Inn = "7701234560";
+                return Success("{}");
+            };
+            FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
+            Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1,
+                "AT-34 foreign direct INN after POST must still be observed once");
+            Require(!outcome.Complete && outcome.FailedSerials.Contains(kkt.Serial) &&
+                outcome.KktStates[kkt.Serial] != ReadyText &&
+                outcome.KktStates[kkt.Serial] != StartedText,
+                "AT-34 foreign INN in initialization state must block readiness and pending");
+            EmitMetrics("AT-34 foreign direct INN blocks initialization started", f);
+        }
+        LmGatewayKkt targetKkt = new LmGatewayKkt { KktSerial = "00105700000001", KktInn = "1234567894" };
+        LmCatalogEntry foreignNotConfigured = new LmCatalogEntry
+        {
+            Endpoint = "127.0.0.1:17997",
+            IsAvailable = true,
+            ApiState = "not_configured",
+            Inn = "7701234560"
+        };
+        bool rejected = false;
+        try { LmGatewayPage.RequireGuidedTarget(targetKkt, foreignNotConfigured, null); }
+        catch (InvalidDataException) { rejected = true; }
+        Require(rejected, "AT-34 not_configured with foreign INN must prohibit initialization");
+        LmCatalogEntry initializationWithoutInn = new LmCatalogEntry
+        {
+            Endpoint = "127.0.0.1:17997",
+            IsAvailable = true,
+            ApiState = "initialization",
+            Inn = null,
+            InventoryInn = targetKkt.KktInn
+        };
+        rejected = false;
+        try { LmGatewayPage.RequireGuidedTarget(targetKkt, initializationWithoutInn, null); }
+        catch (InvalidDataException) { rejected = true; }
+        Require(rejected,
+            "AT-34 initialization without direct INN confirmation must not be confirmed from inventory");
+    }
+
     private static bool HasTimelineBetween(List<string> timeline, int startExclusive,
         int endExclusive, string item)
     {
@@ -2547,6 +3125,7 @@ internal static class LmAutomaticFinishCheck
 
     private static string ReadyText { get { return "\u041b\u041c \u0433\u043e\u0442\u043e\u0432"; } }
     private static string PendingText { get { return "\u0418\u0434\u0451\u0442 \u0438\u043d\u0438\u0446\u0438\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f"; } }
+    private static string StartedText { get { return "\u0418\u043d\u0438\u0446\u0438\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u043d\u0430\u0447\u0430\u043b\u0430\u0441\u044c"; } }
 
     private sealed class StubHttpRequest
     {

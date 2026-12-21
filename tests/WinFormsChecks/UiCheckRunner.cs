@@ -20,6 +20,7 @@ public static class UiCheckRunner
                     WizardFlowCheck.Run();
                     LmRefreshCheck.Run();
                     SetupFlowCheck.Run();
+                    AutomaticResultDialogCheck.Run();
                     LmSetupDialogCheck.Run();
                     LmCatalogCheck.Run();
                 }

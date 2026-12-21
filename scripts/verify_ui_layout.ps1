@@ -49,6 +49,7 @@ try {
         (Join-Path $repoRoot "tests\WinFormsChecks\LmSetupDialogCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\LmEditorCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\WizardFlowCheck.cs") `
+        (Join-Path $repoRoot "tests\WinFormsChecks\AutomaticResultDialogCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\LmCatalogCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\AntdWorkingCheck.cs") `
         (Join-Path $repoRoot "tests\WinFormsChecks\CompactLayoutCheck.cs") `

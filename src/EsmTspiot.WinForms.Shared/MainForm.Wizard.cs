@@ -623,13 +623,26 @@ namespace EsmTspiot.WinForms.Shared
                 var newModules = new HashSet<string>();
                 foreach (var kkt in kkts)
                     if (_wizardActiveEditors[kkt.KktSerial].NewModule) newModules.Add(KktLmStore.Key(kkt));
-                FullAutomaticLocalSetupOutcome outcome = await _lmGatewayPage.RunFullAutomaticLocalSetupFromHostAsync(
-                    kkts, _automaticCancellation.Token, endpoints, async delegate(CancellationToken token, IDictionary<string, string> moduleIds)
-                    {
-                        await ValidatePendingWizardTargetsAsync(token);
-                        _lmGatewayPage.SaveKktTargets(kkts, endpoints, credentials, moduleIds);
-                        ShowWizardStage(3, "Применяем настройки ЛМ ЧЗ", "Настраиваем подтверждённый набор ККТ.");
-                    }, credentials, newModules, automaticScope);
+                FullAutomaticLocalSetupOutcome outcome;
+                try
+                {
+                    outcome = await _lmGatewayPage.RunFullAutomaticLocalSetupFromHostAsync(
+                        kkts, _automaticCancellation.Token, endpoints, async delegate(CancellationToken token, IDictionary<string, string> moduleIds)
+                        {
+                            await ValidatePendingWizardTargetsAsync(token);
+                            _lmGatewayPage.SaveKktTargets(kkts, endpoints, credentials, moduleIds);
+                            ShowWizardStage(3, "Применяем настройки ЛМ ЧЗ", "Настраиваем подтверждённый набор ККТ.");
+                        }, credentials, newModules, automaticScope);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    ShowAutomaticSetupFailureIfEligible(automaticScope, kkts, error);
+                    throw;
+                }
                 if (outcome.InstallerDeferred)
                 {
                     ShowWizardStage(3, "Установка ЛМ ЧЗ отложена", "Регистрация сохранена. Можно продолжить настройку.");
@@ -663,23 +676,7 @@ namespace EsmTspiot.WinForms.Shared
                         : initializing ? readiness + "Дождитесь завершения инициализации в обзоре касс."
                         : complete ? outcome.FmuApiMode ? "Инициализация ЛМ выполняется отдельно." : readiness + "Привязки подтверждены."
                         : (outcome.FmuApiMode ? "" : readiness) + "Проверьте строки с ошибками.", !complete);
-                if (complete && automaticScope)
-                {
-                    var summary = new System.Text.StringBuilder("Зарегистрировано касс: " + kkts.Count + ".\r\n");
-                    if (outcome.FmuApiMode)
-                    {
-                        summary.AppendLine(outcome.FormatSummary());
-                        foreach (var kkt in kkts) summary.AppendLine("ККТ " + kkt.KktSerial + " · " + outcome.KktStates[kkt.KktSerial]);
-                    }
-                    else
-                    {
-                        summary.AppendLine(readiness + (initializing ? "Идёт инициализация." : "Привязки подтверждены."));
-                        foreach (string line in outcome.EsmLines) summary.AppendLine().AppendLine(line);
-                        if (outcome.EsmLocalModulePendingCount > 0)
-                            summary.AppendLine().AppendLine("Перед продажей проверьте готовность ЛМ в обзоре касс.");
-                    }
-                    SupportDevelopmentDialog.ShowResult(this, summary.ToString());
-                }
+                ShowAutomaticSetupResultIfEligible(automaticScope, kkts, outcome, registrationWarning);
             }
             catch
             {
@@ -855,6 +852,98 @@ namespace EsmTspiot.WinForms.Shared
             UpdateWizardActions();
         }
 
+        internal void ShowAutomaticSetupResultIfEligible(bool automaticScope,
+            IList<LmGatewayKkt> kkts, FullAutomaticLocalSetupOutcome outcome, string registrationWarning)
+        {
+            if (automaticScope && !outcome.Cancelled &&
+                (_automaticCancellation == null || !_automaticCancellation.IsCancellationRequested) &&
+                !_closeAfterOperation && !IsDisposed && !Disposing)
+            {
+                SupportDevelopmentDialog.ShowResult(this,
+                    FormatAutomaticSetupResultSummary(kkts, outcome, registrationWarning));
+            }
+        }
+
+        internal void ShowAutomaticSetupFailureIfEligible(bool automaticScope,
+            IList<LmGatewayKkt> kkts, Exception error)
+        {
+            if (error == null || error is OperationCanceledException) return;
+            try
+            {
+                ShowAutomaticSetupResultIfEligible(automaticScope, kkts,
+                    BuildAutomaticSetupFailureOutcome(kkts, error.Message), "Не удалось выполнить автоматическую настройку.");
+            }
+            catch (Exception displayError)
+            {
+                AppendDetailToFile("Не удалось показать итог ошибки автоматической настройки:\r\n" + displayError + "\r\n\r\n");
+            }
+        }
+
+        internal static string FormatAutomaticSetupFailureSummary(IList<LmGatewayKkt> kkts, string errorMessage)
+        {
+            return FormatAutomaticSetupResultSummary(kkts,
+                BuildAutomaticSetupFailureOutcome(kkts, errorMessage), "Не удалось выполнить автоматическую настройку.");
+        }
+
+        private static FullAutomaticLocalSetupOutcome BuildAutomaticSetupFailureOutcome(
+            IList<LmGatewayKkt> kkts, string errorMessage)
+        {
+            string message = SensitiveDataMasker.Mask(errorMessage ?? string.Empty)
+                .Replace("\r", " ").Replace("\n", " ").Trim();
+            if (message.Length == 0) message = "неизвестная ошибка";
+            var outcome = new FullAutomaticLocalSetupOutcome
+            {
+                Complete = false,
+                IncompleteReason = "ошибка запуска настройки ЛМ ЧЗ"
+            };
+            string state = "Ошибка запуска настройки ЛМ ЧЗ: " + message;
+            if (kkts != null)
+                foreach (LmGatewayKkt kkt in kkts)
+                    if (kkt != null && !string.IsNullOrEmpty(kkt.KktSerial))
+                        outcome.KktStates[kkt.KktSerial] = state;
+            return outcome;
+        }
+
+        internal static string FormatAutomaticSetupResultSummary(IList<LmGatewayKkt> kkts,
+            FullAutomaticLocalSetupOutcome outcome, string registrationWarning)
+        {
+            var summary = new System.Text.StringBuilder();
+            int count = kkts == null ? 0 : kkts.Count;
+            summary.AppendLine("Зарегистрировано касс: " + count + ".");
+            if (!string.IsNullOrEmpty(registrationWarning))
+                summary.AppendLine(registrationWarning.TrimEnd());
+            if (outcome == null) return summary.ToString().TrimEnd();
+            string outcomeSummary = outcome.FormatSummary();
+            if (!string.IsNullOrWhiteSpace(outcomeSummary))
+                summary.AppendLine(outcomeSummary.TrimEnd());
+            if (!outcome.FmuApiMode)
+            {
+                int readyCount = 0;
+                if (kkts != null)
+                    foreach (LmGatewayKkt kkt in kkts)
+                    {
+                        string state;
+                        if (kkt != null && outcome.KktStates.TryGetValue(kkt.KktSerial, out state) &&
+                            state == "ЛМ готов") readyCount++;
+                    }
+                string readiness = "ЛМ готовы для " + readyCount + " из " + count + " касс.";
+                if (!outcome.Complete) readiness += " Настройка завершена не полностью.";
+                if (outcome.EsmLocalModulePendingCount > 0) readiness += " Идёт инициализация.";
+                summary.AppendLine(readiness);
+            }
+            summary.AppendLine("Итог по ККТ:");
+            if (kkts != null)
+                foreach (LmGatewayKkt kkt in kkts)
+                {
+                    if (kkt == null) continue;
+                    string state;
+                    if (!outcome.KktStates.TryGetValue(kkt.KktSerial, out state) ||
+                        string.IsNullOrWhiteSpace(state)) state = "Требуется внимание";
+                    summary.AppendLine("ККТ " + kkt.KktSerial + " · " + state);
+                }
+            return summary.ToString().TrimEnd();
+        }
+
         private void OpenWizardResultCash()
         {
             DataGridViewRow row = _discoveredKktsGrid.CurrentRow;
@@ -888,7 +977,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private static bool WizardParametersApplied(string state)
         {
-            return state == "ЛМ готов" || state == "Идёт инициализация" || state == "Параметры применены" || state == "ЛМ подготовлен; контроллеры пропущены" ||
+            return state == "ЛМ готов" || state == "Идёт инициализация" || state == "Инициализация началась" || state == "Параметры применены" || state == "ЛМ подготовлен; контроллеры пропущены" ||
                 state == "Адрес готового ЛМ учтён; контроллеры пропущены";
         }
 

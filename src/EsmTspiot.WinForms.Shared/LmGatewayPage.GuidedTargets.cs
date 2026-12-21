@@ -75,15 +75,22 @@ namespace EsmTspiot.WinForms.Shared
                 throw new InvalidDataException("Конфликт ИНН. ЛМ сообщает " + entry.Inn + ", у кассы " + kkt.KktInn +
                     ". Инициализация остановлена.");
             }
+            bool initializationForKkt = string.Equals(entry.ApiState, "initialization", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(entry.Inn, kkt.KktInn, StringComparison.Ordinal);
+            bool unconfiguredForKkt = string.Equals(entry.ApiState, "not_configured", StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(entry.Inn, kkt.KktInn, StringComparison.Ordinal) ||
+                 string.IsNullOrEmpty(entry.Inn) &&
+                    (string.IsNullOrEmpty(entry.InventoryInn) ||
+                     string.Equals(entry.InventoryInn, kkt.KktInn, StringComparison.Ordinal)));
             if (!entry.CanUseFor(kkt.KktInn) && !entry.IsUnconfigured &&
-                !(entry.ApiState == "initialization" && (entry.Inn == kkt.KktInn ||
-                    string.IsNullOrEmpty(entry.Inn) && entry.InventoryInn == kkt.KktInn)))
+                !initializationForKkt && !unconfiguredForKkt)
             {
                 TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · " + TraceCatalogEntry(entry) +
                     " не готов или ИНН не совпадает.");
                 throw new InvalidDataException("ЛМ не готов или ИНН не совпадает. Проверьте модуль на шаге 3.");
             }
-            if (entry.IsUnconfigured && LmCatalog.IsRealInn(entry.InventoryInn) && entry.InventoryInn != kkt.KktInn)
+            if ((entry.IsUnconfigured || string.Equals(entry.ApiState, "not_configured", StringComparison.OrdinalIgnoreCase)) &&
+                LmCatalog.IsRealInn(entry.InventoryInn) && entry.InventoryInn != kkt.KktInn)
             {
                 TraceDecision("Отказ ЛМ: " + TraceKktBasic(kkt) + " · " + TraceCatalogEntry(entry) +
                     " выделен другому ИНН.");
@@ -222,7 +229,7 @@ namespace EsmTspiot.WinForms.Shared
                 !reservations.Any(r => r.Endpoint == e.Endpoint && r.Inn != inn)).ToList();
             var module = local.Where(e => !e.ServiceName.Contains(",") &&
                 (e.IsUnconfigured || (e.IsAvailable && e.ApiState == "initialization" &&
-                    (e.Inn == inn || string.IsNullOrEmpty(e.Inn) && e.InventoryInn == inn))))
+                    e.Inn == inn)))
                 .OrderByDescending(e => e.InventoryInn == inn || e.Inn == inn ||
                     reservations.Any(r => r.Endpoint == e.Endpoint && r.Inn == inn))
                 .ThenBy(e => e.Endpoint, StringComparer.Ordinal).FirstOrDefault();
