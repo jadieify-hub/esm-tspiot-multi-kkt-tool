@@ -226,6 +226,7 @@ public static class WizardFlowCheck
             Application.DoEvents();
             var overviewActions = (Control)Field(inventory, "_overviewActions");
             var actionPosition = overviewActions.PointToScreen(System.Drawing.Point.Empty);
+            var firstKkt = inventory.SelectedKkt;
             var markPorts = new List<int>();
             transport.OnMarkCheck = async delegate(int apiPort)
             {
@@ -277,6 +278,51 @@ public static class WizardFlowCheck
             transport.MismatchedIdentity = false;
             if (markPorts.Count != 2 || ports.OpenIndexes.Count != 2 || headline.Text.Contains("514"))
                 throw new Exception("Mismatching registration must block the mark request and clear the previous result.");
+            var leases = (System.Collections.IDictionary)Field(inventory, "_connectedKkts");
+            var externalLease = leases["00105700000002"];
+            int marksBefore = markPorts.Count;
+            try
+            {
+                leases.Remove("00105700000002");
+                Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+                if (markPorts.Count != marksBefore + 1 || markPorts[marksBefore] != 51402 ||
+                    ports.OpenIndexes.Count != 2 || leases.Count != 1)
+                    throw new Exception("The mark check must reuse the existing connection without capturing VCOM.");
+                int dkktBefore = transport.DkktListCalls;
+                bool fnBlocked = false;
+                bool innBlocked = false;
+                foreach (string identity in new[] {
+                    "\"kktSerial\":\"00105700000002\",\"fnSerial\":\"7300000000000002\",\"kktInn\":\"1234567894\"",
+                    "\"kktSerial\":\"00105700000002\",\"fnSerial\":\"7300000000000001\",\"kktInn\":\"7701234560\"" })
+                {
+                    int marksAtStart = markPorts.Count;
+                    transport.DkktListReply = delegate
+                    {
+                        return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                        { Content = new StringContent("{\"kkt\":[{" + identity + "}]}") };
+                    };
+                    Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+                    if (markPorts.Count != marksAtStart || ports.OpenIndexes.Count != 2 || leases.Count != 1)
+                        throw new Exception("Mismatched FN or INN must block the mark request without opening ports.");
+                    if (identity.Contains("7300000000000002")) fnBlocked = true; else innBlocked = true;
+                }
+                int marksAtError = markPorts.Count;
+                transport.DkktListReply = delegate
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                    { Content = new StringContent("{\"error\":{\"code\":2003}}") };
+                };
+                Await((Task)Invoke(inventory, "CheckGismtForKktAsync", inventory.SelectedKkt));
+                bool errorBlocked = markPorts.Count == marksAtError && ports.OpenIndexes.Count == 2 && leases.Count == 1;
+                transport.DkktListReply = null;
+                if (!fnBlocked || !innBlocked || !errorBlocked)
+                    throw new Exception("Mismatched FN, mismatched INN and a dkktList error must block the mark request.");
+                Console.WriteLine("mark-external: marks=" + (markPorts.Count - marksBefore) + " port=" +
+                    markPorts[marksBefore] + " openPorts=" + ports.OpenIndexes.Count + " leases=" + leases.Count +
+                    " dkktCalls=" + (transport.DkktListCalls - dkktBefore) +
+                    " fn=" + fnBlocked + " inn=" + innBlocked + " http500=" + errorBlocked);
+            }
+            finally { leases["00105700000002"] = externalLease; }
             inventoryGrid.CurrentCell = inventoryGrid.Rows[0].Cells["KktSerial"];
             form.Size = new System.Drawing.Size(1000, 740);
             Application.DoEvents();
@@ -344,6 +390,25 @@ public static class WizardFlowCheck
             if (Find<TextBox>(form, "lm-port-7701234560").Text != "6995" || action.Enabled)
                 throw new Exception("The second INN needs port 6995; invalid edits in the first must block the full plan.");
             Capture(form, "wizard-13-two-organizations-invalid.png");
+            int dkktStart = transport.DkktListCalls;
+            int marksStart = markPorts.Count;
+            Invoke(inventory, "ReleaseKktConnections");
+            transport.DkktListReply = delegate
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(
+                    "{\"kkt\":[{\"kktSerial\":\"00105700000009\",\"fnSerial\":\"7300000000000001\",\"kktInn\":\"1234567894\"}]}") };
+            };
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", firstKkt));
+            bool foreignBlocked = markPorts.Count == marksStart && ports.OpenIndexes.Count == 0;
+            transport.DkktListReply = null;
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", firstKkt));
+            bool searched = markPorts.Count == marksStart + 1 && markPorts[marksStart] == 51401 &&
+                ports.OpenIndexes.Count == 1;
+            if (!foreignBlocked || !searched)
+                throw new Exception("A foreign session must block the mark; an empty list must search a free port and hold one KKT.");
+            Console.WriteLine("mark-fallback: dkktCalls=" + (transport.DkktListCalls - dkktStart) +
+                " marks=" + (markPorts.Count - marksStart) + " ports=" + ports.OpenIndexes.Count +
+                " foreignBlocked=" + foreignBlocked + " sent51401=" + searched);
         }
         if (ports.OpenIndexes.Count != 0) throw new Exception("Closing MultiKKT must release all held KKTs.");
     }

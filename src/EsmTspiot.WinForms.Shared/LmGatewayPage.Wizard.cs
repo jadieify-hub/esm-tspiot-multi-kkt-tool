@@ -590,31 +590,25 @@ namespace EsmTspiot.WinForms.Shared
             LmGatewayKkt fresh = null;
             if (new Uri(baseUrl).IsLoopback)
             {
-                bool connected = _connectedKkts.ContainsKey(selected.KktSerial);
-                if (connected)
+                var response = await _apiClient.GetDkktListAsync(baseUrl, cancellation);
+                IList<DkktDeviceInfo> devices;
+                if (response == null || !response.IsSuccess || !DkktListParser.TryParse(response, out devices))
+                    throw new InvalidOperationException("Не удалось проверить подключённые ККТ через ДККТ.");
+                var matches = new List<DkktDeviceInfo>(devices).FindAll(d => d.KktSerial == selected.KktSerial);
+                if (matches.Count > 1)
+                    throw new InvalidOperationException("ДККТ вернул несколько касс с одним заводским номером.");
+                if (matches.Count == 1)
                 {
-                    var response = await _apiClient.GetDkktListAsync(baseUrl, cancellation);
-                    IList<DkktDeviceInfo> devices;
-                    if (response == null || !response.IsSuccess || !DkktListParser.TryParse(response, out devices))
-                        throw new InvalidOperationException("Не удалось проверить подключённые ККТ через ДККТ.");
-                    var matches = new List<DkktDeviceInfo>(devices).FindAll(d => d.KktSerial == selected.KktSerial);
-                    if (matches.Count > 1)
-                        throw new InvalidOperationException("ДККТ вернул несколько касс с одним заводским номером.");
-                    if (matches.Count == 1)
-                    {
-                        ValidateConnectedKkt(selected, matches[0]);
-                        TraceDecision("VCOM: ККТ уже удерживается и подтверждена через dkktList; " +
-                            TraceKktCom(selected) + ".");
-                    }
-                    else
-                    {
-                        connected = false;
-                        TraceDecision("VCOM: удерживаемая ККТ не найдена в dkktList; " +
-                            TraceKktCom(selected) + " · требуется повторное подключение.");
-                    }
+                    ValidateConnectedKkt(selected, matches[0]);
+                    TraceDecision("VCOM: " + (_connectedKkts.ContainsKey(selected.KktSerial)
+                        ? "ККТ уже удерживается и подтверждена через dkktList; "
+                        : "ККТ работает через существующее подключение, VCOM не открываем; ") +
+                        TraceKktCom(selected) + ".");
                 }
-                if (!connected)
+                else
                 {
+                    TraceDecision("VCOM: ККТ не найдена в dkktList; " + TraceKktCom(selected) +
+                        " · требуется повторное подключение.");
                     ReleaseKktConnections();
                     TraceDecision("VCOM: ККТ не удерживается — поиск через драйвер АТОЛ; " +
                         TraceKktCom(selected) + ".");

@@ -2735,6 +2735,7 @@ internal static class LmAutomaticFinishCheck
             string target = "127.0.0.1:17997";
             KktSpec kkt = f.AddKkt("00105700000001", "1234567894", 1, target);
             kkt.EsmInfoPort = 5995;
+            f.ExternalKkt = kkt;
             TargetModel model = f.Target(target);
             model.State = "not_configured";
             model.EsmState = "initialization";
@@ -2748,8 +2749,12 @@ internal static class LmAutomaticFinishCheck
             };
             FullAutomaticLocalSetupOutcome outcome = f.Run(new[] { kkt });
             Require(f.Api.InitCalls == 1 && f.Api.PostCalls == 1 &&
-                f.Api.InitCallsByTarget[target] == 1,
+                f.Api.InitCallsByTarget[target] == 1 && f.Api.DkktListCalls >= 1 &&
+                f.Api.PostCallsBySerial[kkt.Serial] == 1,
                 "AT-34 initialization must send exactly one POST to the verified LM 6995");
+            if (!_json)
+                Console.WriteLine("AT-34 loopback: dkktList=" + f.Api.DkktListCalls + " post=" +
+                    f.Api.PostCallsBySerial[kkt.Serial] + " init=" + f.Api.InitCallsByTarget[target]);
             Require(outcome.Complete && outcome.FailedSerials.Count == 0,
                 "AT-34 confirmed initialization with ESM 5995 must complete successfully");
             Require(outcome.KktStates[kkt.Serial] == StartedText,
@@ -3274,6 +3279,7 @@ internal static class LmAutomaticFinishCheck
         internal readonly List<string> Log = new List<string>();
         internal readonly List<ReadCancellationEvent> ReadCancellations = new List<ReadCancellationEvent>();
         internal readonly List<InitCancellationEvent> InitCancellations = new List<InitCancellationEvent>();
+        internal KktSpec ExternalKkt;
         internal FullAutomaticLocalSetupOutcome LastOutcome;
         internal DateTime WaitOrigin;
         internal double LastWallSeconds;
@@ -3368,7 +3374,9 @@ internal static class LmAutomaticFinishCheck
                 if (_page == null)
                 {
                     _page = new LmGatewayPage(
-                        delegate { return "http://esm.invalid:51077"; },
+                        delegate { return ExternalKkt == null
+                            ? "http://esm.invalid:51077"
+                            : "http://127.0.0.1:51077"; },
                         Api,
                         delegate(string text) { Log.Add(text); });
                     _page.GuidedProofReader = delegate(
@@ -3530,6 +3538,7 @@ internal static class LmAutomaticFinishCheck
         internal int InfoCalls;
         internal int InitCalls;
         internal int PostCalls;
+        internal int DkktListCalls;
         internal int InstanceListCalls;
         internal int InstanceCalls;
         internal readonly Dictionary<string, int> InstanceCallsBySerial =
@@ -3691,7 +3700,11 @@ internal static class LmAutomaticFinishCheck
 
         public Task<ApiResponse> GetDkktListAsync(string baseUrl, CancellationToken cancellation)
         {
-            return Task.FromResult(Success("{\"kkt\":[]}"));
+            DkktListCalls++;
+            KktSpec spec = _fixture.ExternalKkt;
+            if (spec == null) return Task.FromResult(Success("{\"kkt\":[]}"));
+            return Task.FromResult(Success("{\"kkt\":[{\"kktSerial\":\"" + spec.Serial + "\",\"fnSerial\":\"" +
+                spec.FnSerial + "\",\"kktInn\":\"" + spec.Inn + "\"}]}"));
         }
 
         public Task<string> CheckGismtAsync(string baseUrl, string instancePort, string softPort,

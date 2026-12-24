@@ -2,9 +2,9 @@
 
 Windows-приложение для регистрации ККТ АТОЛ в ЕСМ/ТС ПИоТ и настройки локальных модулей «Честного знака». Оно помогает подключить одну или несколько касс, выбрать ЛМ для каждой кассы и проверить состояние контроллеров.
 
-**Стабильная версия 11.3.73.0** · [Скачать ZIP](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.73.0/MultiKKT-ESM-TSPioT-11.3.73.0.zip) · [Контрольная сумма SHA-256](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.73.0/SHA256SUMS-MultiKKT-11.3.73.0.txt) · [Страница выпуска](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/tag/v11.3.73.0)
+**Стабильная версия 11.3.74.0** · [Скачать ZIP](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.74.0/MultiKKT-ESM-TSPioT-11.3.74.0.zip) · [Контрольная сумма SHA-256](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/download/v11.3.74.0/SHA256SUMS-MultiKKT-11.3.74.0.txt) · [Страница выпуска](https://github.com/jadieify-hub/esm-tspiot-multi-kkt-tool/releases/tag/v11.3.74.0)
 
-[Инструкция оператора](INSTRUCTION_FOR_DUMMIES.md) · [Что нового](docs/releases/11.3.73.0.md) · [Документация](docs/README.md)
+[Инструкция оператора](INSTRUCTION_FOR_DUMMIES.md) · [Что нового](docs/releases/11.3.74.0.md) · [Документация](docs/README.md)
 
 Для всех подключённых касс выберите «Настроить автоматически». Если одной кассе нужна отдельная настройка, откройте «Пошаговая настройка» и начните с проблемного шага.
 
@@ -42,7 +42,7 @@ Windows-приложение для регистрации ККТ АТОЛ в Е
 
 ## Установка и обновление
 
-1. Скачайте `MultiKKT-ESM-TSPioT-11.3.73.0.zip` и `SHA256SUMS-MultiKKT-11.3.73.0.txt` из выпуска и проверьте SHA-256.
+1. Скачайте `MultiKKT-ESM-TSPioT-11.3.74.0.zip` и `SHA256SUMS-MultiKKT-11.3.74.0.txt` из выпуска и проверьте SHA-256.
 2. Распакуйте ZIP целиком в отдельную локальную папку.
 3. Запустите `MultiKKT-ESM-TSPioT.exe` и подтвердите запрос UAC.
 4. Откройте `INSTRUCTION_FOR_DUMMIES.txt` из поставки или через меню `Справка` → `Открыть инструкцию`.

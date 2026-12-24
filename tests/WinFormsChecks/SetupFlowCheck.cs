@@ -217,6 +217,8 @@ public static class SetupFlowCheck
         public readonly List<string> Writes = new List<string>();
         public int MutationAttempts;
         public bool Confirmed = true;
+        public Func<HttpResponseMessage> DkktListReply;
+        public int DkktListCalls;
         public bool MismatchedIdentity;
         public bool ChangedDkktPort;
         public TaskCompletionSource<HttpResponseMessage> PendingInstances;
@@ -256,6 +258,8 @@ public static class SetupFlowCheck
                 throw new Exception("Unexpected mutation " + request.Method);
             else if (path.EndsWith("/dkktList"))
             {
+                DkktListCalls++;
+                if (DkktListReply != null) return DkktListReply();
                 if (_ports.Active < 0) return new HttpResponseMessage(HttpStatusCode.NoContent);
                 var devices = new List<string>();
                 foreach (int index in _ports.OpenIndexes)
