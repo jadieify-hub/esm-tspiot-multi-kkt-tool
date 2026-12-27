@@ -174,7 +174,8 @@ namespace EsmTspiot.Operator.Tests
                     "\",\"fnSerial\":\"FN-" + id + "\",\"kktInn\":\"INN-" + id + "\"}}");
             }
 
-            public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+            public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+                string expectedController)
             {
                 throw new InvalidOperationException("This workflow must not initialize the local module.");
             }

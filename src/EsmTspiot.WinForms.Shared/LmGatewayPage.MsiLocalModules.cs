@@ -1509,7 +1509,7 @@ namespace EsmTspiot.WinForms.Shared
             return null;
         }
 
-        private async Task RequireUnconfiguredLmAsync(string url, LmGatewayKkt kkt, string target,
+        private async Task<string> RequireUnconfiguredLmAsync(string url, LmGatewayKkt kkt, string target,
             CancellationToken cancellation)
         {
             var current = await ReadBoundModuleAsync(url, kkt, target, cancellation);
@@ -1522,15 +1522,18 @@ namespace EsmTspiot.WinForms.Shared
                     " · " + SensitiveDataMasker.Mask(current.Details));
                 throw new InvalidOperationException("Инициализация остановлена. Ожидался ненастроенный ЛМ " + target + ". " + current.Details);
             }
+            return current.VerifiedController;
         }
 
         private Task<ApiResponse> InitializeAutomaticLmAsync(string url, string instanceId,
-            CancellationToken cancellation, CancellationToken preRequestCancellation, Func<bool> canSend)
+            CancellationToken cancellation, CancellationToken preRequestCancellation, Func<bool> canSend,
+            string expectedController)
         {
             var budgeted = _apiClient as ITspiotApiClientWithLmInitializationBudget;
             if (budgeted != null)
-                return budgeted.InitializeLmAsync(url, instanceId, cancellation, preRequestCancellation, canSend);
-            return _apiClient.InitializeLmAsync(url, instanceId, cancellation);
+                return budgeted.InitializeLmAsync(url, instanceId, cancellation, preRequestCancellation, canSend,
+                    expectedController);
+            return _apiClient.InitializeLmAsync(url, instanceId, cancellation, expectedController);
         }
 
         private async Task<AutomaticInitializationAttempt> TryInitializeAutomaticModuleAsync(string url,
@@ -1623,7 +1626,7 @@ namespace EsmTspiot.WinForms.Shared
                     try
                     {
                         response = await InitializeAutomaticLmAsync(url, fresh.InstanceId, cancellation,
-                            preRequestCancellation, budgetAvailable);
+                            preRequestCancellation, budgetAvailable, current.VerifiedController);
                     }
                     catch (LmInitializationNotSentException)
                     {

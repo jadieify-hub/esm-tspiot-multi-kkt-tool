@@ -137,7 +137,7 @@ namespace EsmTspiot.Shared.Tests
                     "Field trace must not change the original GET settings response.");
 
                 ApiResponse init = client.InitializeLmAsync(
-                    BaseUrl, KktSerial, CancellationToken.None).GetAwaiter().GetResult();
+                    BaseUrl, KktSerial, CancellationToken.None, "127.0.0.1:50063").GetAwaiter().GetResult();
                 AssertEqual(200, init.StatusCode, "POST initialization must keep its HTTP status.");
                 AssertTrue(init.IsSuccess, "POST initialization must stay successful.");
                 AssertFalse(init.ResponseBody.IndexOf("synthetic-init-token", StringComparison.Ordinal) >= 0,
@@ -644,7 +644,7 @@ namespace EsmTspiot.Shared.Tests
                 TspiotApiClient client = new TspiotApiClient(new HttpClient(handler));
 
                 ApiResponse response = client.InitializeLmAsync(
-                    BaseUrl, serial, CancellationToken.None).GetAwaiter().GetResult();
+                    BaseUrl, serial, CancellationToken.None, "127.0.0.1:50063").GetAwaiter().GetResult();
                 AssertEqual(200, response.StatusCode, "Short-credential initialization status.");
                 AssertTrue(response.IsSuccess, "Short-credential initialization must succeed.");
                 AssertEqual(2, handler.Requests.Count, "Expected GET LM settings and POST init.");
@@ -795,7 +795,7 @@ namespace EsmTspiot.Shared.Tests
                 AddChronology(chronology, "GET settings 204 without body", noContent);
 
                 ApiResponse init = client.InitializeLmAsync(
-                    BaseUrl, KktSerial, CancellationToken.None).GetAwaiter().GetResult();
+                    BaseUrl, KktSerial, CancellationToken.None, "127.0.0.1:50063").GetAwaiter().GetResult();
                 AssertEqual(200, init.StatusCode, "field-diag POST init status");
                 AddChronology(chronology, "GET LM settings and POST init", init);
 

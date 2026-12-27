@@ -65,9 +65,25 @@ namespace EsmTspiot.Shared.Services
             CancellationToken cancellationToken,
             Func<DkktDeviceInfo, Task> whileConnected = null,
             string targetSerial = null,
-            Action<IKktConnectionLease> retain = null)
+            Action<IKktConnectionLease> retain = null,
+            IEnumerable<IKktConnectionLease> neighbors = null)
         {
             SequentialKktDiscovery discovery = new SequentialKktDiscovery();
+            HashSet<string> ignoredSerials = null;
+            HashSet<string> ignoredPorts = null;
+            if (targetSerial != null && neighbors != null)
+            {
+                ignoredSerials = new HashSet<string>(StringComparer.Ordinal);
+                ignoredPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (IKktConnectionLease neighbor in neighbors)
+                {
+                    if (neighbor == null || neighbor.Identity == null) continue;
+                    string ignoredPort = (neighbor.Identity.PortName ?? string.Empty).Trim();
+                    if (ignoredPort.Length > 0) ignoredPorts.Add(ignoredPort);
+                    string ignoredKkt = (neighbor.Identity.KktSerial ?? string.Empty).Trim();
+                    if (ignoredKkt.Length > 0) ignoredSerials.Add(ignoredKkt);
+                }
+            }
             IList<DkktDeviceInfo> lastBlocking = new List<DkktDeviceInfo>();
             for (int attempt = 1; attempt <= _emptyPollAttempts; attempt++)
             {
@@ -77,7 +93,8 @@ namespace EsmTspiot.Shared.Services
                     attempt,
                     _emptyPollAttempts,
                     progress,
-                    cancellationToken);
+                    cancellationToken,
+                    ignoredSerials);
                 if (!snapshot.IsValid)
                 {
                     discovery.ErrorMessage = snapshot.ErrorMessage;
@@ -127,6 +144,7 @@ namespace EsmTspiot.Shared.Services
                         "Список VCOM АТОЛ содержит пустой или повторяющийся порт.";
                     return discovery;
                 }
+                if (ignoredPorts != null && ignoredPorts.Contains(portName)) continue;
 
                 IKktConnectionLease lease = null;
                 try
@@ -145,7 +163,8 @@ namespace EsmTspiot.Shared.Services
                         baseUrl,
                         lease.Identity.KktSerial,
                         progress,
-                        cancellationToken);
+                        cancellationToken,
+                        ignoredSerials);
                     if (device == null)
                     {
                         discovery.ErrorMessage =
@@ -358,7 +377,8 @@ namespace EsmTspiot.Shared.Services
             string baseUrl,
             string serial,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            HashSet<string> ignored = null)
         {
             string expected = (serial ?? string.Empty).Trim();
             for (int attempt = 1; attempt <= _targetPollAttempts; attempt++)
@@ -369,7 +389,8 @@ namespace EsmTspiot.Shared.Services
                     attempt,
                     _targetPollAttempts,
                     progress,
-                    cancellationToken);
+                    cancellationToken,
+                    ignored);
                 if (!snapshot.IsValid)
                 {
                     throw new InvalidOperationException(snapshot.ErrorMessage);
@@ -396,13 +417,21 @@ namespace EsmTspiot.Shared.Services
             int current,
             int total,
             Action<BulkRegistrationProgress> progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            HashSet<string> ignored = null)
         {
             ApiResponse response = await _api.GetDkktListAsync(
                 baseUrl,
                 cancellationToken);
             IList<DkktDeviceInfo> devices;
             bool parsed = DkktListParser.TryParse(response, out devices);
+            if (ignored != null && ignored.Count > 0 && devices != null)
+            {
+                List<DkktDeviceInfo> filtered = new List<DkktDeviceInfo>(devices);
+                filtered.RemoveAll(device => device != null &&
+                    ignored.Contains((device.KktSerial ?? string.Empty).Trim()));
+                devices = filtered;
+            }
             Snapshot snapshot = new Snapshot
             {
                 IsValid = response != null && response.IsSuccess && parsed,

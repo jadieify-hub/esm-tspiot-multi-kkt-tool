@@ -505,7 +505,8 @@ public static class LmRefreshCheck
                 "\",\"fnSerial\":\"7300000000000001\",\"kktInn\":\"1234567894\"}}");
         }
 
-        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+            string expectedController)
         {
             throw new InvalidOperationException("This workflow must not initialize the local module.");
         }

@@ -469,10 +469,11 @@ namespace EsmTspiot.WinForms.Shared
                             " · ЛМ " + target + " · " + SensitiveDataMasker.Mask(conflict));
                         throw new InvalidOperationException("Инициализация остановлена. " + conflict);
                     }
-                    await RequireUnconfiguredLmAsync(baseUrl, selected, target, cancellation);
+                    string expectedController = await RequireUnconfiguredLmAsync(baseUrl, selected, target, cancellation);
                     TraceDecision("Ручная инициализация ЛМ: предусловия пройдены; " + TraceKktCom(selected) +
                         " · ЛМ " + target + " ненастроен; отправка запроса в ЕСМ.");
-                    initResponse = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation);
+                    initResponse = await _apiClient.InitializeLmAsync(baseUrl, selected.InstanceId, cancellation,
+                        expectedController);
                     LmGatewayReadbackObservation observation = null;
                     string message = await _readbackWorkflow.ReadInitializationResultAsync(
                         baseUrl, selected, initResponse, cancellation,
@@ -609,7 +610,15 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     TraceDecision("VCOM: ККТ не найдена в dkktList; " + TraceKktCom(selected) +
                         " · требуется повторное подключение.");
-                    ReleaseKktConnections();
+                    cancellation.ThrowIfCancellationRequested();
+                    string staleSerial = selected.KktSerial ?? string.Empty;
+                    IKktConnectionLease stale;
+                    if (_connectedKkts.TryGetValue(staleSerial, out stale))
+                    {
+                        _connectedKkts.Remove(staleSerial);
+                        stale.Dispose();
+                        TraceDecision("VCOM освобождён точечно: ККТ " + staleSerial + "; соседние подключения сохранены.");
+                    }
                     TraceDecision("VCOM: ККТ не удерживается — поиск через драйвер АТОЛ; " +
                         TraceKktCom(selected) + ".");
                     _statusLabel.Text = "Подключаем ККТ " + selected.KktSerial + " через драйвер АТОЛ…";
@@ -622,7 +631,7 @@ namespace EsmTspiot.WinForms.Shared
                     {
                         ValidateConnectedKkt(selected, device);
                         fresh = await ConfirmConnectedKktAsync(baseUrl, selected, cancellation);
-                    }, selected.KktSerial, KeepKktConnected);
+                    }, selected.KktSerial, KeepKktConnected, _connectedKkts.Values);
                     if (!scan.IsValid)
                     {
                         TraceDecision("VCOM: не удалось подключить ККТ " + selected.KktSerial +

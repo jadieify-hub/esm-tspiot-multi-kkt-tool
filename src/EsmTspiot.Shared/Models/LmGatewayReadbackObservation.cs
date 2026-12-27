@@ -14,6 +14,7 @@
         public string LmStatus { get; set; }
         public string LmVersion { get; set; }
         public string Details { get; set; }
+        public string VerifiedController { get; set; }
 
         /// <summary>
         /// Замаскированная выдержка из ответа /api/v2/info. Нужна, когда

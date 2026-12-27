@@ -1395,7 +1395,7 @@ namespace EsmTspiot.Shared.Tests
             };
             var client = new TspiotApiClient(new HttpClient(handler));
             ApiResponse response = client.InitializeLmAsync("http://127.0.0.1:51077/", "00105700000002",
-                CancellationToken.None).GetAwaiter().GetResult();
+                CancellationToken.None, "192.0.2.44:50064").GetAwaiter().GetResult();
 
             AssertEqual(2, handler.Requests.Count, "Read settings and send exactly one initialization request.");
             AssertRequest(handler.Requests[0], "GET", "http://127.0.0.1:51077/api/v1/settings/lm/00105700000002");
@@ -1416,7 +1416,7 @@ namespace EsmTspiot.Shared.Tests
             try
             {
                 client.InitializeLmAsync("http://127.0.0.1:51077", "00105700000002",
-                    CancellationToken.None).GetAwaiter().GetResult();
+                    CancellationToken.None, "127.0.0.1:50063").GetAwaiter().GetResult();
                 throw new Exception("Initialization must reject incomplete settings.");
             }
             catch (InvalidOperationException)
@@ -7161,7 +7161,8 @@ namespace EsmTspiot.Shared.Tests
                     : LmGatewayResponses.Dequeue());
             }
 
-            public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+            public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+                string expectedController)
             {
                 throw new InvalidOperationException("This workflow must not initialize the local module.");
             }

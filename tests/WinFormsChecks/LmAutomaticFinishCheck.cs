@@ -2192,6 +2192,33 @@ internal static class LmAutomaticFinishCheck
         string settings = "{\"address\":\"192.0.2.44\",\"port\":50064,\"login\":\"operator\"," +
             "\"password\":\"test-password\"}";
 
+        string[] shiftedControllers = { "192.0.2.45:50064", "192.0.2.44:50065" };
+        for (int shift = 0; shift < shiftedControllers.Length; shift++)
+        {
+            StubHttpMessageHandler shiftHandler = new StubHttpMessageHandler(clock);
+            shiftHandler.Enqueue(HttpJson(HttpStatusCode.OK, settings));
+            TspiotApiClient shiftClient = new TspiotApiClient(new HttpClient(shiftHandler));
+            LmInitializationNotSentException shiftFailure = null;
+            try
+            {
+                if (shift == 0)
+                    shiftClient.InitializeLmAsync("http://127.0.0.1:51077", "00105700000001",
+                        CancellationToken.None, shiftedControllers[shift]).GetAwaiter().GetResult();
+                else
+                    ((ITspiotApiClientWithLmInitializationBudget)shiftClient).InitializeLmAsync(
+                        "http://127.0.0.1:51077", "00105700000001", CancellationToken.None,
+                        CancellationToken.None, null, shiftedControllers[shift]).GetAwaiter().GetResult();
+            }
+            catch (LmInitializationNotSentException ex) { shiftFailure = ex; }
+            Require(shiftFailure != null,
+                "AT-28 controller " + shiftedControllers[shift] + " must stop before POST");
+            Require(shiftHandler.Requests.Count == 1 && shiftHandler.Requests[0].Method == "GET" &&
+                shiftHandler.Posts == 0,
+                "AT-28 controller " + shiftedControllers[shift] + " must send GET only");
+            if (!_json) EmitClientMetrics("AT-28 shifted controller " + shiftedControllers[shift],
+                clock.Elapsed.TotalSeconds, shiftHandler);
+        }
+
         StubHttpMessageHandler handler = new StubHttpMessageHandler(clock);
         handler.Enqueue(HttpJson(HttpStatusCode.InternalServerError, "{\"error\":\"temporary\"}"));
         handler.Enqueue(HttpJson(HttpStatusCode.OK, settings));
@@ -2201,7 +2228,7 @@ internal static class LmAutomaticFinishCheck
         try
         {
             client.InitializeLmAsync("http://127.0.0.1:51077/", "00105700000001",
-                CancellationToken.None).GetAwaiter().GetResult();
+                CancellationToken.None, "192.0.2.44:50064").GetAwaiter().GetResult();
         }
         catch (Exception ex) { firstFailure = ex; }
         Require(firstFailure is LmInitializationNotSentException,
@@ -2210,7 +2237,7 @@ internal static class LmAutomaticFinishCheck
         Require(handler.Requests.Count == 1 && handler.Requests[0].Method == "GET",
             "AT-28 failed GET settings must not send POST");
         ApiResponse secondResult = client.InitializeLmAsync("http://127.0.0.1:51077",
-            "00105700000001", CancellationToken.None).GetAwaiter().GetResult();
+            "00105700000001", CancellationToken.None, "192.0.2.44:50064").GetAwaiter().GetResult();
         Require(secondResult != null && secondResult.IsSuccess,
             "AT-28 second call after failed GET must perform initialization POST");
         Require(handler.Requests.Count == 3 && handler.Posts == 1 &&
@@ -2225,7 +2252,7 @@ internal static class LmAutomaticFinishCheck
         try
         {
             invalidClient.InitializeLmAsync("http://127.0.0.1:51077", "00105700000001",
-                CancellationToken.None).GetAwaiter().GetResult();
+                CancellationToken.None, "127.0.0.1:50063").GetAwaiter().GetResult();
         }
         catch (Exception ex) { invalidFailure = ex; }
         Require(invalidFailure is LmInitializationNotSentException,
@@ -2242,7 +2269,7 @@ internal static class LmAutomaticFinishCheck
         });
         TspiotApiClient lostClient = new TspiotApiClient(new HttpClient(lostHandler));
         ApiResponse lost = lostClient.InitializeLmAsync("http://127.0.0.1:51077",
-            "00105700000002", CancellationToken.None).GetAwaiter().GetResult();
+            "00105700000002", CancellationToken.None, "192.0.2.44:50064").GetAwaiter().GetResult();
         Require(lost != null && lost.IsConnectionFailure,
             "AT-28 real client must return connection failure when POST response is lost");
         Require(lostHandler.Requests.Count == 2 && lostHandler.Posts == 1 &&
@@ -3614,7 +3641,8 @@ internal static class LmAutomaticFinishCheck
             return Task.FromResult(Success(json));
         }
 
-        public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+            string expectedController)
         {
             InitCalls++;
             KktSpec spec = _fixture.SpecForSerial(id);

@@ -23,7 +23,7 @@ namespace EsmTspiot.Shared.Services
     public interface ITspiotApiClientWithLmInitializationBudget
     {
         Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
-            CancellationToken preRequestCancellationToken, Func<bool> canSend);
+            CancellationToken preRequestCancellationToken, Func<bool> canSend, string expectedController);
     }
 
     public sealed class TspiotApiClient : ITspiotApiClient, ITspiotApiClientWithLmInitializationBudget
@@ -160,13 +160,14 @@ namespace EsmTspiot.Shared.Services
                 kktId: id);
         }
 
-        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken)
+        public Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
+            string expectedController)
         {
-            return InitializeLmAsync(baseUrl, id, cancellationToken, cancellationToken, null);
+            return InitializeLmAsync(baseUrl, id, cancellationToken, cancellationToken, null, expectedController);
         }
 
         public async Task<ApiResponse> InitializeLmAsync(string baseUrl, string id, CancellationToken cancellationToken,
-            CancellationToken preRequestCancellationToken, Func<bool> canSend)
+            CancellationToken preRequestCancellationToken, Func<bool> canSend, string expectedController)
         {
             if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Не указан ID экземпляра ЕСМ.", "id");
             string pathId = Uri.EscapeDataString(id.Trim());
@@ -196,6 +197,16 @@ namespace EsmTspiot.Shared.Services
                 string.IsNullOrEmpty(settings.Password))
                 throw new LmInitializationNotSentException(
                     "ЕСМ не вернул полные настройки подключения ЛМ ЧЗ. Проверьте его привязку.");
+
+            string actualController = settings.Address.Trim();
+            if (string.Equals(actualController, "localhost", StringComparison.OrdinalIgnoreCase))
+                actualController = "127.0.0.1";
+            actualController = actualController + ":" +
+                settings.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (string.IsNullOrWhiteSpace(expectedController) ||
+                !string.Equals(actualController, expectedController.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new LmInitializationNotSentException(
+                    "Контроллер ККТ изменился. Инициализация ЛМ остановлена. Обновите данные.");
 
             cancellationToken.ThrowIfCancellationRequested();
             if (preRequestCancellationToken.IsCancellationRequested ||

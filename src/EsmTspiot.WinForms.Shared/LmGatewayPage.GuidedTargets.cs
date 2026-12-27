@@ -181,7 +181,10 @@ namespace EsmTspiot.WinForms.Shared
             }
             try
             {
-                return BoundModuleState(kkt, target, proof, esm, module, KktLmStore.CreateDefault(url).ModuleId(kkt, target));
+                LmGatewayReadbackObservation bound = BoundModuleState(kkt, target, proof, esm, module,
+                    KktLmStore.CreateDefault(url).ModuleId(kkt, target));
+                if (bound != null) bound.VerifiedController = proof.ExpectedController;
+                return bound;
             }
             catch (InvalidDataException ex)
             {

@@ -323,6 +323,68 @@ public static class WizardFlowCheck
                     " fn=" + fnBlocked + " inn=" + innBlocked + " http500=" + errorBlocked);
             }
             finally { leases["00105700000002"] = externalLease; }
+            var selectedUnit = inventory.SelectedKkt;
+            var firstLease = leases["00105700000001"];
+            int markCount = markPorts.Count;
+            Action<string> assertFirst = delegate(string scenario)
+            {
+                if (!ReferenceEquals(firstLease, leases["00105700000001"]) || !ports.OpenIndexes.Contains(0))
+                    throw new Exception("The COM7 lease must survive every case: " + scenario);
+                Console.WriteLine("vcom-hold " + scenario + ": openPorts=" + ports.OpenIndexes.Count +
+                    " marks=" + (markPorts.Count - markCount));
+            };
+            IDisposable droppedUnit = (IDisposable)leases["00105700000002"];
+            leases.Remove("00105700000002");
+            droppedUnit.Dispose();
+            foreach (string fault in new[] { "foreign", "cancel", "http500" })
+            {
+                int sends = 0;
+                Exception failure = null;
+                int calls = 0;
+                Func<LmGatewayKkt, Task<string>> step = delegate(LmGatewayKkt kkt) { sends++; return Task.FromResult("sent"); };
+                using (CancellationTokenSource gate = new CancellationTokenSource())
+                {
+                    transport.DkktListReply = delegate
+                    {
+                        calls++;
+                        if (fault == "foreign")
+                            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(
+                                "{\"kkt\":[{\"kktSerial\":\"00105700000009\",\"fnSerial\":\"7300000000000001\",\"kktInn\":\"1234567894\"}]}") };
+                        if (calls == 1) return new HttpResponseMessage(System.Net.HttpStatusCode.NoContent);
+                        if (fault == "cancel") { gate.Cancel(); return new HttpResponseMessage(System.Net.HttpStatusCode.NoContent); }
+                        return new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError) { Content = new StringContent("{\"error\":{\"code\":2003}}") };
+                    };
+                    try { Await((Task)Invoke(inventory, "WithConnectedKktAsync", "http://127.0.0.1:51077", selectedUnit, gate.Token, step)); }
+                    catch (Exception ex) { failure = ex; }
+                    transport.DkktListReply = null;
+                }
+                bool expected = fault == "cancel"
+                    ? failure is OperationCanceledException
+                    : failure is InvalidOperationException;
+                if (!expected || sends != 0)
+                    throw new Exception("Unexpected " + fault + " result: " + (failure == null ? "no failure" : failure.GetType().Name) + " sends=" + sends);
+                assertFirst(fault);
+            }
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", selectedUnit));
+            if (markPorts.Count != markCount + 1 || markPorts[markCount] != 51402)
+                throw new Exception("The neighbour on COM7 must let the second KKT reopen COM8.");
+            assertFirst("reopen");
+            object heldSecond = leases["00105700000002"];
+            transport.DkktListReply = delegate
+            {
+                transport.DkktListReply = null;
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NoContent);
+            };
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", selectedUnit));
+            if (markPorts.Count != markCount + 2 || ReferenceEquals(heldSecond, leases["00105700000002"]))
+                throw new Exception("A stale dkktList session must replace only the second lease.");
+            assertFirst("stale");
+            transport.MismatchedIdentity = true;
+            Await((Task)Invoke(inventory, "CheckGismtForKktAsync", selectedUnit));
+            transport.MismatchedIdentity = false;
+            if (markPorts.Count != markCount + 2 || ports.OpenIndexes.Count != 2)
+                throw new Exception("A mismatched identity must block the send and keep both ports.");
+            assertFirst("identity");
             inventoryGrid.CurrentCell = inventoryGrid.Rows[0].Cells["KktSerial"];
             form.Size = new System.Drawing.Size(1000, 740);
             Application.DoEvents();
