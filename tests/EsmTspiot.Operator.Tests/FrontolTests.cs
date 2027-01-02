@@ -61,6 +61,13 @@ namespace EsmTspiot.Operator.Tests
                 FrontolSettings settings = FrontolConfiguration.LoadSettings(ini);
                 Equal("localhost:C:\\Касса\\MAIN.GDB", settings.Database, "Cashier DATABASE section");
                 Equal(7, settings.Workplace, "NPOS is the RMK code, not its internal ID");
+                var current = FrontolConfiguration.LoadSettings(ini);
+                Equal(true, settings.SameDestination(current), "Same cashier INI");
+                current.Workplace++;
+                Equal(false, settings.SameDestination(current), "A different workplace needs confirmation");
+                current.Workplace--;
+                current.Database = "other";
+                Equal(false, settings.SameDestination(current), "A different database needs confirmation");
                 Equal("COM4", FrontolConfiguration.ReadComPort("{\"Port\":0,\"ComFile\":\"4\",\"IPAddress\":\"192.168.1.10\"}"), "Numeric ComFile");
                 Equal("COM8", FrontolConfiguration.ReadComPort("{\"Port\":0,\"ComFile\":\"com8\"}"), "COM prefix");
                 Reject(delegate { FrontolConfiguration.ReadComPort("{\"Port\":2,\"ComFile\":\"4\"}"); });
@@ -102,6 +109,52 @@ namespace EsmTspiot.Operator.Tests
             Equal(51409, changes[0].NewPort, "Invalid softPort must use freshly read clientPort");
             Equal(51402, changes[1].NewPort, "Valid softPort must be preserved");
             Equal(0, api.LmInfoCalls, "Frontol discovery must not use /api/v2/info");
+        }
+
+        public static void CheckPlanScope()
+        {
+            const string url = "http://127.0.0.1:51077";
+            var devices = Devices();
+            devices[0].DriverStamp = FrontolDatabase.ReadDriverStamp("DRIVER_STAMP -4000000009");
+            devices[1].DriverStamp = FrontolDatabase.ReadDriverStamp("DRIVER_STAMP 0");
+            devices[1].Host = "127.0.0.1";
+            devices[1].Port = 51402;
+            var plan = FrontolConfiguration.BuildPlan(devices, Identities(), Instances(), url);
+            var database = new FrontolDatabase(new FrontolSettings { Workplace = 7 });
+            string block = database.BuildWriteBlock(plan, false);
+            Equal(true, block.Contains("KRS_TOTAL=2") && block.Contains("KRS_APPLIED=1;"),
+                "Only one of two confirmed rows should change");
+            Equal(true, block.Contains("E.ID=12 AND D.ID=102") && block.Contains("D.CHNG=91") &&
+                block.Contains("HASH(CAST(D.CONNECTIONSTRING AS VARCHAR(6000)))=0") &&
+                block.Contains("HASH(CAST(D.CONNECTIONSTRING AS VARCHAR(6000)))=-4000000009"),
+                "Guard both driver settings without disclosing the JSON");
+            Equal(true, block.Contains("WHERE ID=11;") && !block.Contains("WHERE ID=12;"), "Leave matching rows intact");
+            var snapshot = new FrontolBackup { Changes = plan.FindAll(c => c.NeedsWrite), Workplace = 7 };
+            string json = JsonHelper.Serialize(snapshot);
+            var restored = JsonHelper.Deserialize<FrontolBackup>(json);
+            Equal(-4000000009L, restored.Changes[0].Device.DriverStamp.Value, "Keep a signed BIGINT in the snapshot");
+            string undo = database.BuildWriteBlock(restored.Changes, true);
+            Equal(false, undo.Contains("KRS_TOTAL") || undo.Contains("E.ID=12 "), "Restore just the saved subset");
+            var entry = restored.Changes[0];
+            entry.OldHost = "other-node";
+            Reject(delegate { database.BuildWriteBlock(restored.Changes, true); });
+            entry.OldHost = entry.Device.Host = "abc;malformed data";
+            Reject(delegate { database.BuildWriteBlock(restored.Changes, true); });
+            entry.OldHost = entry.Device.Host = "";
+            entry.OldPort = entry.Device.Port = 99999;
+            Reject(delegate { database.BuildWriteBlock(restored.Changes, true); });
+            entry.OldPort = null;
+            Reject(delegate { database.BuildWriteBlock(restored.Changes, true); });
+            entry.Device.Port = null;
+            Equal(true, database.BuildWriteBlock(restored.Changes, true).Contains("ESMHOST='',ESMPORT=NULL"),
+                "Restore empty and null settings without substitution");
+            var reread = JsonHelper.Deserialize<List<FrontolChange>>(JsonHelper.Serialize(plan));
+            Equal(true, FrontolConfiguration.SamePlan(plan, reread), "Unchanged target");
+            reread[1].Device.DriverStamp++;
+            Equal(false, FrontolConfiguration.SamePlan(plan, reread), "New driver settings require a fresh plan");
+            reread[1].Device.DriverStamp = null;
+            Reject(delegate { database.BuildWriteBlock(reread, false); });
+            Reject(delegate { FrontolDatabase.ReadDriverStamp("DRIVER_STAMP <null>"); });
         }
 
         public static void RejectsUnsafeMatches()

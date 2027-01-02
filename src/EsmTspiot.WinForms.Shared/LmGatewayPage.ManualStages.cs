@@ -5,7 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
@@ -284,6 +284,7 @@ namespace EsmTspiot.WinForms.Shared
                 controllers,
                 cancellation, confirmManualScope: true).ConfigureAwait(true);
             FinalizeDirectControllerOutcome(controllers);
+            if (IsDisposed || Disposing) return;
             await RefreshAfterManualStageAsync(_statusLabel.Text, cancellation)
                 .ConfigureAwait(true);
         }

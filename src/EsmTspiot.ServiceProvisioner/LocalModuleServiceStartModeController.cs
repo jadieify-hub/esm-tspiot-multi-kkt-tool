@@ -86,8 +86,20 @@ namespace EsmTspiot.ServiceProvisioner
             WindowsServiceStartMode databaseStartMode)
         {
             if (layout == null) throw new ArgumentNullException("layout");
+            var api = _services.Query(layout.ApiServiceName);
+            var database = _services.Query(layout.DatabaseServiceName);
+            if (!layout.MatchesService(LocalModuleProcessRole.Api, api) ||
+                !layout.MatchesService(LocalModuleProcessRole.Database, database)) return;
+            VerifyRestoreMode(api.StartMode, apiStartMode);
+            VerifyRestoreMode(database.StartMode, databaseStartMode);
             RestoreExact(layout, LocalModuleProcessRole.Api, apiStartMode);
             RestoreExact(layout, LocalModuleProcessRole.Database, databaseStartMode);
+        }
+
+        internal static void VerifyRestoreMode(WindowsServiceStartMode current, WindowsServiceStartMode previous)
+        {
+            if (current != WindowsServiceStartMode.AutoStart && current != previous)
+                throw new InvalidOperationException("Режим запуска службы ЛМ изменён вручную. Проверьте службы перед снятием назначения.");
         }
 
         private WindowsServiceRecord RequireExact(
@@ -123,7 +135,10 @@ namespace EsmTspiot.ServiceProvisioner
             WindowsServiceRecord record = _services.Query(layout.ServiceName(role));
             if (record == null || !layout.MatchesService(role, record)) return;
             if (record.StartMode == startMode) return;
+            VerifyRestoreMode(record.StartMode, startMode);
             _services.SetStartMode(layout.ServiceName(role), startMode);
+            if (RequireExact(layout, role).StartMode != startMode)
+                throw new InvalidOperationException("Не удалось вернуть режим запуска службы ЛМ.");
         }
     }
 }

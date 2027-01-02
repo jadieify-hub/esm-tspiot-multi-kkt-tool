@@ -147,6 +147,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             Run("MSI local module failed restoration preserves the existing manifest", MsiLocalModuleFailedRestorationPreservesManifest);
             Run("Windows MSI platform restores an adopted base only with its original product and version", WindowsMsiPlatformRestoresAdoptedBase);
             Run("MSI local module removal preserves base and compensates EPMD", MsiLocalModuleRemovalPreservesBaseAndCompensatesEpmd);
+            Run("Server removal confirms dependent service pairs and reports both failures", MsiDependentRemoval);
+            Run("Failed base restart reports lost access and preserves the restricted neighbor", MsiFailedRestartWithRestrictedNeighbor);
             Run("Clone removal defers a locked directory to reboot", CloneRemovalDefersLockedDirectoryToReboot);
             Run("MSI local module ensure enables automatic start for an adopted base", MsiLocalModuleEnsureEnablesAutomaticStartForAdoptedBase);
             Run("MSI local module protocol v3 hashes and validates every item", MsiLocalModuleProtocolV3HashesAndValidatesEveryItem);
@@ -196,6 +198,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             Run("ESM instance config transaction backs up restores and defers", EsmInstanceConfigTransactionBacksUpRestoresAndDefers);
             Run("ESM instance service is startable but never mutable", EsmInstanceServiceIsStartableButNeverMutable);
             Run("ESM instance config reapplies over a vendor rewrite", EsmInstanceConfigReappliesOverVendorRewrite);
+            Run("ESM reset keeps foreign fields and verifies the live route", EsmResetKeepsForeignFieldsAndVerifiesRoute);
             Run("SCM handles are disposed on every failure", ScmHandlesAreDisposedOnEveryFailure);
             Run("SCM configures restricted service SID", ScmConfiguresRestrictedServiceSid);
             Run("Local module SCM creates exact restricted dependency pair", LocalModuleScmCreatesExactRestrictedDependencyPair);
@@ -213,6 +216,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             Run("Managed removal cleans complete stack in reverse", ManagedRemovalCleansCompleteStackInReverse);
             Run("Managed removal projects cleanup pending and retries", ManagedRemovalProjectsCleanupPendingAndRetries);
             Run("Managed removal journal survives deleted KKT stack", ManagedRemovalJournalSurvivesDeletedKktStack);
+            Run("Single removal verifies current files and listener ownership", SingleRemovalChecksScope);
             Run("Managed removal journal keeps operator read only access", ManagedRemovalJournalKeepsOperatorReadOnlyAccess);
             Run("Windows managed removal deletes owned stack and retry journal", WindowsManagedRemovalDeletesOwnedStackAndRetryJournal);
             Run("Direct controller profile stages only official CA pair", DirectControllerProfileStagesOnlyOfficialCaPair);
@@ -759,6 +763,13 @@ namespace EsmTspiot.ServiceProvisioner.Tests
 
             AssertTrue(ProvisioningRequestValidator.Validate(CreateRemovalRequest()).IsValid,
                 "A single immutable removal confirmation must be accepted.");
+            var scoped = CreateRemovalRequest();
+            scoped.RemovalConfirmation.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(null, new string[0]);
+            scoped.PlanHash = CanonicalLmPlanHasher.Compute(scoped);
+            AssertTrue(ProvisioningRequestValidator.Validate(scoped).IsValid, "Expected a scoped removal.");
+            scoped.RemovalConfirmation.RemovalScopeSha256 = "broken";
+            scoped.PlanHash = CanonicalLmPlanHasher.Compute(scoped);
+            AssertFalse(ProvisioningRequestValidator.Validate(scoped).IsValid, "Invalid scope must fail.");
             AssertTrue(ProvisioningRequestValidator.Validate(CreateCleanupRequest()).IsValid,
                 "A single displayed CleanupPending projection must be accepted.");
         }
@@ -3310,6 +3321,10 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 "Only the exact owned firewall rule may be removed.");
             AssertTrue(api.Rule == null,
                 "The exact owned firewall rule must disappear.");
+            AssertThrows<InvalidDataException>(delegate {
+                manager.EnsureApiRule(layout, ownershipId, "LocalSubnet", true, rule.ExpectedFieldHash);
+            }, "Restoration must not open additional network profiles.");
+            AssertTrue(api.Rule == null, "A different scope must be rejected before Add.");
             AssertThrows<ArgumentException>(delegate {
                 manager.EnsureApiRule(layout, ownershipId, "Any");
             }, "An unbounded remote address must be rejected.");
@@ -3655,6 +3670,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 provisioner.Ensure(failed, context);
             AssertEqual(LmServiceProvisioningStatus.Succeeded, recovered.Status,
                 "The next ensure must clean the partial install and retry.");
+            AssertFalse(platform.State(failed.Inn).FirewallPresent,
+                "A pending local install retry must not infer a new inbound rule from LocalSubnet.");
             AssertFalse(journals.Contains(failed.Inn),
                 "A successful retry must clear its lifecycle journal.");
 
@@ -3766,6 +3783,114 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 "A deferred folder must not leave the removal half-finished.");
         }
 
+        private static void MsiDependentRemoval()
+        {
+            var platform = new FakeLocalModuleMsiLifecyclePlatform();
+            var repository = new FakeLocalModuleMsiRepository();
+            var context = CreateMsiContext(platform, repository, new FakeLocalModuleMsiJournalStore());
+            var provisioner = new LocalModuleMsiProvisioner();
+            var removal = new LocalModuleMsiRemovalWorkflow();
+            var server = MsiRequest(LocalModuleServerKey.Format(1), 0, 5995, 5984, null);
+            var clone = MsiRequest("1234567890", 1, 6995, 7984, null);
+            var second = MsiRequest("7707083893", 2, 7995, 8984, null);
+            server.ExpectedManifestSha256 = provisioner.Ensure(server, context).ManifestSha256;
+            clone.RemoteAddress = second.RemoteAddress = LocalModuleTargetAddress.Local;
+            clone.ExpectedManifestSha256 = provisioner.Ensure(clone, context).ManifestSha256;
+            AssertTrue(platform.State(server.Inn).FirewallPresent, "A server still requires its rule.");
+            platform.Events.Clear();
+            AssertEqual(LmServiceProvisioningStatus.RemovalBlocked, removal.Remove(server, context).Status,
+                "Single removal must require consent for additional stops.");
+            AssertEqual(0, platform.Events.Count, "Unconfirmed removal must not stop even the selected pair.");
+            server.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(new[] { clone.ExpectedManifestSha256 });
+            second.ExpectedManifestSha256 = provisioner.Ensure(second, context).ManifestSha256;
+            platform.Events.Clear();
+            AssertEqual(LmServiceProvisioningStatus.RemovalBlocked, removal.RemoveAll(new[] { server }, context)[0].Status,
+                "Changing the set of dependent clones must invalidate confirmation.");
+            AssertEqual(0, platform.Events.Count, "No stop after a change of scope.");
+            server.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(
+                new[] { second.ExpectedManifestSha256, clone.ExpectedManifestSha256 });
+            platform.PartialForInn = clone.Inn;
+            AssertEqual(LmServiceProvisioningStatus.RemovalBlocked, removal.RemoveAll(new[] { server }, context)[0].Status,
+                "Do not replace a partially running clone with two running services.");
+            AssertEqual(0, platform.Events.Count, "No stop for an unsafe dependency.");
+            platform.PartialForInn = null;
+            platform.FailUninstallForInn = server.Inn;
+            platform.FailStartForInn = clone.Inn;
+            var result = removal.RemoveAll(new[] { server }, context)[0];
+            AssertEqual(LmServiceProvisioningStatus.CleanupPending, result.Status, "Removal requires cleanup.");
+            AssertContains(result.Message, "Simulated uninstall failure");
+            AssertContains(result.Message, "Simulated start failure");
+            AssertContains(result.Message, "regime1");
+            AssertContains(result.Message, "yenisei2");
+            AssertTrue(platform.State(second.Inn).Running && platform.State(server.Inn).Running,
+                "The failed restart must not hide another clone or the surviving base.");
+            AssertFalse(platform.State(clone.Inn).Running, "The failed restart must leave its own pair pending.");
+            AssertTrue(platform.State(server.Inn).FirewallPresent, "Restore the existing server rule after failed uninstall.");
+            AssertContains(result.Message, "regime и yenisei");
+
+            foreach (bool failRule in new[] { false, true })
+            {
+                platform = new FakeLocalModuleMsiLifecyclePlatform();
+                context = CreateMsiContext(platform, new FakeLocalModuleMsiRepository(), new FakeLocalModuleMsiJournalStore());
+                server = MsiRequest(LocalModuleServerKey.Format(1), 0, 5995, 5984, null);
+                server.ExpectedManifestSha256 = provisioner.Ensure(server, context).ManifestSha256;
+                clone = MsiRequest("1234567890", 1, 6995, 7984, null);
+                clone.RemoteAddress = LocalModuleTargetAddress.Local;
+                clone.ExpectedManifestSha256 = provisioner.Ensure(clone, context).ManifestSha256;
+                server.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(
+                    new[] { clone.ExpectedManifestSha256 });
+                platform.FailUninstallForInn = server.Inn;
+                if (failRule) platform.FailFirewallForInn = server.Inn;
+                result = removal.Remove(server, context);
+                AssertEqual(LmServiceProvisioningStatus.CleanupPending, result.Status, "Removal still requires cleanup.");
+                AssertContains(result.Message, "Simulated uninstall failure");
+                AssertContains(result.Message, "regime и yenisei");
+                AssertContains(result.Message, "regime1 и yenisei1");
+                AssertTrue(platform.State(server.Inn).Ready && platform.State(clone.Inn).Ready,
+                    "Single removal must restore the base as well as running clones.");
+                AssertEqual(!failRule, platform.State(server.Inn).FirewallPresent, "Server rule must match actual restoration.");
+                AssertFalse(platform.State(clone.Inn).FirewallPresent, "The local clone must stay local.");
+                if (failRule)
+                {
+                    AssertContains(result.Message, "Сетевой доступ не подтверждён");
+                    AssertFalse(result.Message.Contains("возвращён в работу"), "Services alone do not prove network access.");
+                }
+            }
+        }
+
+        private static void MsiFailedRestartWithRestrictedNeighbor()
+        {
+            foreach (bool batch in new[] { false, true })
+            {
+                var platform = new FakeLocalModuleMsiLifecyclePlatform();
+                var repository = new FakeLocalModuleMsiRepository();
+                var context = CreateMsiContext(platform, repository, new FakeLocalModuleMsiJournalStore());
+                var provisioner = new LocalModuleMsiProvisioner();
+                var removal = new LocalModuleMsiRemovalWorkflow();
+                var server = MsiRequest(LocalModuleServerKey.Format(1), 0, 5995, 5984, null);
+                var neighbor = MsiRequest(LocalModuleServerKey.Format(2), 1, 6995, 7984, null);
+                neighbor.RemoteAddress = "192.0.2.1";
+                server.ExpectedManifestSha256 = provisioner.Ensure(server, context).ManifestSha256;
+                neighbor.ExpectedManifestSha256 = provisioner.Ensure(neighbor, context).ManifestSha256;
+                server.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(
+                    new[] { neighbor.ExpectedManifestSha256 });
+                platform.Events.Clear();
+                platform.FailUninstallForInn = platform.FailStartForInn = server.Inn;
+                var result = batch ? removal.RemoveAll(new[] { server }, context)[0] : removal.Remove(server, context);
+                AssertEqual(LmServiceProvisioningStatus.RequiresAttention, result.Status, "Base did not return.");
+                AssertContains(result.Message, "Simulated uninstall failure");
+                AssertContains(result.Message, "Simulated start failure");
+                AssertContains(result.Message, "Сетевой доступ не подтверждён");
+                AssertContains(result.Message, "regime1 и yenisei1");
+                AssertTrue(platform.State(neighbor.Inn).Running && platform.State(neighbor.Inn).FirewallMatches,
+                    "The running neighbor must return with its original restricted rule.");
+                AssertEqual(neighbor.ExpectedManifestSha256, repository.Read(neighbor.Inn).ManifestSha256,
+                    "The neighbor assignment stays unchanged.");
+                AssertFalse(platform.Events.Contains("firewall:" + neighbor.Inn) ||
+                    platform.Events.Contains("remove-firewall:" + neighbor.Inn), "Do not replace a neighbor's rule.");
+            }
+        }
+
         private static void MsiLocalModuleRemovalPreservesBaseAndCompensatesEpmd()
         {
             FakeLocalModuleMsiLifecyclePlatform platform =
@@ -3790,6 +3915,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 provisioner.Ensure(cloneRequest, context);
             baseRequest.ExpectedManifestSha256 = baseCreated.ManifestSha256;
             cloneRequest.ExpectedManifestSha256 = cloneCreated.ManifestSha256;
+            baseRequest.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(
+                new[] { cloneCreated.ManifestSha256 });
             platform.Events.Clear();
 
             LocalModuleMsiProvisioningItemResult removedBase =
@@ -3825,6 +3952,9 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 stopFailureBase, stopFailureContext).ManifestSha256;
             provisioner.Ensure(firstRunningClone, stopFailureContext);
             provisioner.Ensure(secondRunningClone, stopFailureContext);
+            stopFailureBase.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(new[] {
+                stopFailureRepository.Read(firstRunningClone.Inn).ManifestSha256,
+                stopFailureRepository.Read(secondRunningClone.Inn).ManifestSha256 });
             stopFailurePlatform.FailStopForInn = secondRunningClone.Inn;
             stopFailurePlatform.Events.Clear();
             removal.Remove(stopFailureBase, stopFailureContext);
@@ -4061,6 +4191,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 selectedClone, selectiveContext).ManifestSha256;
             unlistedClone.ExpectedManifestSha256 = provisioner.Ensure(
                 unlistedClone, selectiveContext).ManifestSha256;
+            selectiveBase.DependentClonesSha256 = CanonicalLmPlanHasher.ComputeDependentClones(
+                new[] { unlistedClone.ExpectedManifestSha256 });
             IList<LocalModuleMsiProvisioningItemResult> selectiveResults =
                 removal.RemoveAll(
                     new[] { selectiveBase, selectedClone },
@@ -4197,6 +4329,12 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             }, "A disabled vendor service must be left to the administrator.");
             AssertEqual(events, services.Events.Count,
                 "A disabled pair must not be modified.");
+            AssertThrows<InvalidOperationException>(delegate {
+                controller.Restore(layout, WindowsServiceStartMode.DemandStart, WindowsServiceStartMode.DemandStart);
+            }, "Restoring the pair must preserve a manual change to Disabled.");
+            AssertEqual(WindowsServiceStartMode.Disabled, services.Query(layout.ApiServiceName).StartMode,
+                "A manual mode change must survive removal.");
+            AssertEqual(events, services.Events.Count, "No partial start mode change for a conflicting pair.");
 
             services.Delete(layout.ApiServiceName);
             services.Delete(layout.DatabaseServiceName);
@@ -4416,11 +4554,28 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             item.InstallIfMissing = null;
             request.LocalModuleInstallerSelection.InstallationConfirmed = true;
 
+            var removal = CreateMsiProtocolRequest();
+            removal.Operation = LmServiceOperation.RemoveAllMsiLocalModules;
+            removal.LocalModuleInstallerSelection = null;
+            foreach (var row in removal.LocalModuleMsiItems) row.ExpectedManifestSha256 = new string('b', 64);
+            removal.PlanHash = CanonicalLmPlanHasher.Compute(removal);
+            string originalHash = removal.PlanHash;
+            removal.LocalModuleMsiItems[0].DependentClonesSha256 = new string('a', 64);
+            removal.PlanHash = CanonicalLmPlanHasher.Compute(removal);
+            AssertTrue(removal.PlanHash != originalHash && ProvisioningRequestValidator.Validate(removal).IsValid,
+                "The additional scope must be accepted and covered by the removal hash.");
+            removal.LocalModuleMsiItems[0].DependentClonesSha256 = "broken";
+            removal.PlanHash = CanonicalLmPlanHasher.Compute(removal);
+            AssertFalse(ProvisioningRequestValidator.Validate(removal).IsValid, "Invalid dependency digest.");
+            removal.LocalModuleMsiItems[0].DependentClonesSha256 = null;
+            removal.LocalModuleMsiItems[1].DependentClonesSha256 = new string('a', 64);
+            removal.PlanHash = CanonicalLmPlanHasher.Compute(removal);
+            AssertFalse(ProvisioningRequestValidator.Validate(removal).IsValid, "Only the base may affect other pairs.");
             string[] exactFields =
             {
                 "Inn", "CloneOrdinal", "ApiPort", "DatabasePort",
                 "InstallVolumeRoot", "RemoteAddress",
-                "ExpectedManifestSha256", "InstallIfMissing"
+                "ExpectedManifestSha256", "InstallIfMissing", "DependentClonesSha256"
             };
             System.Reflection.PropertyInfo[] properties =
                 typeof(LocalModuleMsiProvisioningItemRequest).GetProperties();
@@ -7208,6 +7363,93 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 "Retry must finish zero-reference runtime cleanup.");
         }
 
+        private static void SingleRemovalChecksScope()
+        {
+            string root = CreateTemporaryDirectory();
+            try
+            {
+                LocalModuleManifestStore store;
+                LocalModuleRuntimeManifest runtime;
+                LocalModuleInstanceManifest instance;
+                CreateTestManagedLocalModuleOwnership(root, out store, out runtime, out instance);
+                var controllers = new ManagedServiceManifestStore(store.MachineRoot, new FakePathSafety(true), null);
+                var items = CreateManagedLocalModuleRequest(2).ManagedLocalModules;
+                var first = items[0];
+                var plan = new LmRemovalConfirmation { KktSerial = first.KktSerial,
+                    GrpcPort = first.ControllerGrpcPort, RestPort = first.ControllerRestPort,
+                    RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(null, new string[0]) };
+                LmRemovalConfirmation verified;
+                Action verify = delegate { WindowsManagedLocalModuleRemovalPlatform.VerifyInventory(plan, store, controllers, out verified); };
+                store.WriteStack(ManagedKktStackManifest.Create(first, instance.InstanceId, string.Empty,
+                    new string('7', 32), new string('a', 32)));
+                AssertThrows<InvalidDataException>(verify, "The unconfirmed stack must not be removed.");
+                plan.ManagedStateFingerprint = new LmManifestFingerprint { Sha256 =
+                    ManagedStateFileFingerprint.Compute(store.GetStackManifestPath(first.KktSerial)) };
+                string module = ManagedStateFileFingerprint.Compute(store.GetInstanceManifestPath(instance.InstanceId));
+                plan.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(module, new[] { first.KktSerial });
+                verify();
+                var other = items[1];
+                other.Inn = first.Inn;
+                store.WriteStack(ManagedKktStackManifest.Create(other, instance.InstanceId, string.Empty,
+                    new string('8', 32), new string('b', 32)));
+                AssertThrows<InvalidDataException>(verify, "A new neighbour changes the effect of removal.");
+                plan.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(module,
+                    new[] { other.KktSerial, first.KktSerial });
+                verify();
+                plan.GrpcPort++;
+                AssertThrows<InvalidDataException>(verify, "The assigned port must still match.");
+                plan.GrpcPort--;
+                var service = new WindowsServiceRecord { State = WindowsServiceState.Running, ProcessId = 51 };
+                var listeners = new FakeDirectTcpListenerOwnerReader();
+                var parents = new FakeProcessParentReader(52, 51);
+                listeners.SetOwners(plan.GrpcPort, 51);
+                listeners.SetOwners(plan.RestPort, 52);
+                Action verifyPorts = delegate
+                {
+                    WindowsManagedLocalModuleRemovalPlatform.VerifyPortOwners(plan, service, listeners, parents);
+                };
+                verifyPorts();
+                listeners.SetOwners(plan.RestPort, 52, 53);
+                AssertThrows<InvalidDataException>(verifyPorts, "A foreign listener must block the request.");
+                var services = new FakeWindowsServiceCollectionApi();
+                var supervisor = VerifiedProvisionerBinary.CreateForTesting(
+                    @"C:\Program Files\KRS\MultiKKT\Provisioner\EsmTspiot.ServiceProvisioner.exe");
+                var pair = new LocalModuleWindowsServicePair(supervisor);
+                Action verifyPair = delegate
+                {
+                    WindowsManagedLocalModuleRemovalPlatform.VerifyServicePair(instance, supervisor,
+                        services.Query(instance.DatabaseServiceName), services.Query(instance.ApiServiceName));
+                };
+                services.Create(pair.BuildDefinition(instance, LocalModuleProcessRole.Api, null));
+                AssertThrows<InvalidDataException>(verifyPair, "A half-installed pair must not pass preflight.");
+                services.Create(pair.BuildDefinition(instance, LocalModuleProcessRole.Database, null));
+                verifyPair();
+                var legacy = new LmRemovalConfirmation { KktSerial = first.KktSerial,
+                    ManagedStateFingerprint = plan.ManagedStateFingerprint, RetainedEsmWarningAccepted = true };
+                var selectedModule = WindowsManagedLocalModuleRemovalPlatform.VerifyInventory(
+                    legacy, store, controllers, out verified);
+                AssertEqual(instance.InstanceId, selectedModule.InstanceId, "A legacy request requires the same pair check.");
+                AssertEqual(first.ControllerGrpcPort, verified.GrpcPort, "Read the recorded gRPC port.");
+                AssertEqual(first.ControllerRestPort, verified.RestPort, "Read the recorded REST port.");
+                AssertEqual(0, legacy.RestPort, "Preflight must not rewrite the legacy request.");
+                AssertThrows<InvalidDataException>(delegate {
+                    WindowsManagedLocalModuleRemovalPlatform.VerifyPortOwners(verified, service, listeners, parents);
+                }, "A missing port in the original request must not suppress the listener check.");
+                foreach (string name in new[] { instance.ApiServiceName, instance.DatabaseServiceName })
+                {
+                    var record = services.Query(name);
+                    string image = record.ImagePath;
+                    record.ImagePath = @"C:\Other\Service.exe";
+                    AssertThrows<InvalidDataException>(verifyPair, "Both services must remain owned.");
+                    record.ImagePath = image;
+                }
+                AssertTrue(File.Exists(store.GetStackManifestPath(first.KktSerial)) &&
+                    !Directory.Exists(Path.Combine(store.MachineRoot, "ManagedLocalModuleRemoval")),
+                    "Preflight must not delete the stack or create a recovery journal.");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         private static void ManagedRemovalJournalSurvivesDeletedKktStack()
         {
             string root = CreateTemporaryDirectory();
@@ -8044,6 +8286,87 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             }
         }
 
+        private static void EsmResetKeepsForeignFieldsAndVerifiesRoute()
+        {
+            string root = CreateTemporaryDirectory();
+            try
+            {
+                const string serial = "00105700000002";
+                const string original = "settings:\n  ldbControl:\n    gRPCPort: 50063\n    RESTPort: 5063\n" +
+                    "    url: 'old-host'\ndkkt:\n  port: 4042\n";
+                string path = Path.Combine(root, "config_" + serial + ".yml");
+                var store = new DirectControllerManifestStore(Path.Combine(root, "controllers"),
+                    new FakePathSafety(true), null, Path.Combine(root, "data"));
+                var manifest = DirectControllerManifest.Create(serial, "7701234567", 2, "1.6.4.0",
+                    new string('b', 64), store.GetProfileEnvironmentRoot(2),
+                    Guid.NewGuid().ToString("N"), DirectControllerLifecycleState.Ready);
+                store.Write(manifest);
+                var services = new FakeWindowsServiceApi();
+                services.SetRecord(new WindowsServiceRecord { ServiceName = "esm-cm-" + serial,
+                    State = WindowsServiceState.Running, ProcessId = 125 });
+                var manager = new EsmInstanceConfigManager(root, store, services, new AtomicFileWriter(), delegate { });
+                var utf8 = new UTF8Encoding(false);
+                File.WriteAllText(path, original, utf8);
+                manager.ApplyAndRestart(manifest);
+                string backup = store.GetEsmConfigBackupPath(serial);
+                File.Move(backup, backup + ".held");
+                AssertThrows<InvalidDataException>(delegate { manager.ApplyAndRestart(store.Read(serial)); },
+                    "A missing live backup must not be replaced with a copy of the active route.");
+                AssertTrue(!File.Exists(backup) &&
+                    store.Read(serial).EsmConfigOriginalSha256 == manifest.EsmConfigOriginalSha256,
+                    "Preserve the expected original when its backup disappears.");
+                File.Move(backup + ".held", backup);
+                string edited = File.ReadAllText(path).Replace("4042", "4044");
+                File.WriteAllText(path, edited, utf8);
+                manager.ApplyAndRestart(store.Read(serial));
+                AssertEqual(manifest.EsmConfigAppliedSha256, store.Read(serial).EsmConfigAppliedSha256,
+                    "Repeat cannot take ownership of other settings.");
+                manager.RestoreAndRestart(store.Read(serial));
+                AssertEqual(original.Replace("4042", "4044"), File.ReadAllText(path),
+                    "Restore only the three controller values and retain the new driver port.");
+
+                string next = original.Replace("old-host", "second-host").Replace("50063", "50199");
+                File.WriteAllText(path, next, utf8);
+                manager.ApplyAndRestart(store.Read(serial));
+                string[] archived = Array.FindAll(Directory.GetFiles(Path.GetDirectoryName(backup)),
+                    file => file.StartsWith(backup + ".", StringComparison.OrdinalIgnoreCase));
+                AssertTrue(archived.Length == 1 && File.ReadAllText(archived[0]) == original,
+                    "The prior operator copy must survive a new cycle.");
+                string route = File.ReadAllText(path);
+                services.AfterStart = delegate { File.WriteAllText(path, route, utf8); };
+                AssertThrows<InvalidDataException>(delegate { manager.RestoreAndRestart(store.Read(serial)); },
+                    "The service rewrote its route on start. Keep the referenced clone.");
+                AssertTrue(File.Exists(backup) && store.Read(serial).EsmConfigAppliedSha256 != null,
+                    "The failed restore must remain recoverable.");
+                services.AfterStart = null;
+                bool removed = false;
+                AssertTrue(manager.RestoreAndRestart(store.Read(serial), delegate
+                {
+                    AssertThrows<IOException>(delegate { File.WriteAllText(path, route, utf8); },
+                        "A late writer cannot reattach ESM while the controller is being removed.");
+                    removed = true;
+                }), "Retry must finish the second cycle.");
+                AssertTrue(removed, "A detached controller must be removable.");
+                AssertEqual(next, File.ReadAllText(path), "A new cycle must not restore a previous backup.");
+
+                foreach (string conflict in new[] {
+                    next.Replace("second-host", "http://127.0.0.1:5064"), next.Replace("5063", "011710") })
+                {
+                    File.WriteAllText(path, conflict, utf8);
+                    AssertThrows<InvalidDataException>(delegate { manager.RestoreAndRestart(store.Read(serial)); },
+                        "An embedded port or ambiguous number is not evidence that the route was cleared.");
+                }
+                File.WriteAllText(path, next.Replace("5063", "'5064'"), utf8);
+                AssertThrows<InvalidDataException>(delegate { manager.RestoreAndRestart(store.Read(serial)); },
+                    "Even with no backup, a single live port prevents removal.");
+                File.WriteAllText(path, route, utf8);
+                manager.ApplyAndRestart(store.Read(serial));
+                AssertThrows<InvalidDataException>(delegate { manager.RestoreAndRestart(store.Read(serial)); },
+                    "The first copy may itself refer to the managed clone.");
+            }
+            finally { DeleteTestTreeWithReadOnlyFiles(root); }
+        }
+
         private static string Sha256Hex(byte[] value)
         {
             using (System.Security.Cryptography.SHA256 hash =
@@ -8397,6 +8720,22 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 AssertContains(File.ReadAllText(vendorConfig, Encoding.UTF8), "    url: 'http://127.0.0.1'\r\n");
                 AssertContains(File.ReadAllText(vendorConfig, Encoding.UTF8), "    port: 7995\r\n");
 
+                string assigned = File.ReadAllText(vendorConfig);
+                File.WriteAllText(vendorConfig, assigned.Replace("'http://127.0.0.1'", "http://127.0.0.1"),
+                    new UTF8Encoding(true));
+                AssertFalse(store.RetargetOfficial(official), "URL quoting does not change the selected endpoint.");
+                AssertTrue(store.RestoreOfficial(official), "Removing quotes cannot prevent restore of the same pair.");
+                AssertTrue(System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(vendorConfig), originalBytes),
+                    "An unquoted assigned address can be reset to the original pair.");
+                foreach (string changed in new[] {
+                    assigned.Replace("127.0.0.1", "localhost"), assigned.Replace("7995", "7996") })
+                {
+                    File.WriteAllText(vendorConfig, changed, new UTF8Encoding(true));
+                    AssertThrows<InvalidDataException>(delegate { store.RestoreOfficial(official); },
+                        "A later edit to either half of the LM target must block automatic reset.");
+                    AssertEqual(changed, File.ReadAllText(vendorConfig), "The current pair must stay intact.");
+                    AssertEqual("5995", official.OfficialLmPortOriginal, "Keep the original for a confirmed retry.");
+                }
                 official.TargetLocalModuleAddress = null;
                 official.TargetLocalModulePort = 5995;
                 AssertTrue(store.RetargetOfficial(official),
@@ -8466,8 +8805,10 @@ namespace EsmTspiot.ServiceProvisioner.Tests
 
         private static void WindowsDirectControllerResetPreservesOfficialServiceState()
         {
-            foreach (bool running in new[] { false, true })
+            foreach (string scenario in new[] { "stopped", "running", "failed-start" })
             {
+                bool running = scenario != "stopped";
+                bool retry = scenario == "failed-start";
                 string root = CreateTemporaryDirectory();
                 try
                 {
@@ -8480,6 +8821,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                         item.Ordinal, item.TargetLocalModulePort, item.TargetLocalModuleAddress,
                         "1.6.4.0", new string('a', 64), manifests.GetProfileEnvironmentRoot(1),
                         Guid.NewGuid().ToString("N"), DirectControllerLifecycleState.Ready);
+                    manifest.OfficialLmUrlOriginal = "http://localhost";
+                    manifest.OfficialLmPortOriginal = "5995";
                     manifests.Write(manifest);
                     item.ExpectedManifestSha256 = manifests.ComputeFingerprint(manifest);
                     var services = new FakeWindowsServiceApi();
@@ -8494,17 +8837,32 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                             FullPath = binaryPath, Version = "1.6.4.0", Sha256 = new string('a', 64),
                             SignerThumbprint = ControllerSignerThumbprint, Machine = PeMachine.Amd64 },
                         manifests, profiles, services, new FakeDirectControllerReadiness(true));
+                    if (retry)
+                    {
+                        services.FailNextStart = true;
+                        AssertThrows<IOException>(delegate {
+                            platform.RemoveForReset(item, Guid.NewGuid().ToString("N"), "S-1-5-21-111-222-333-1001");
+                        }, "A failed service start cannot complete the reset.");
+                        var interrupted = manifests.Read(item.KktSerial);
+                        AssertTrue(interrupted.OfficialRestartPending, "Remember the interrupted service restart.");
+                        AssertThrows<InvalidDataException>(delegate {
+                            platform.RemoveForReset(item, Guid.NewGuid().ToString("N"), "S-1-5-21-111-222-333-1001");
+                        }, "The old confirmation cannot be reused.");
+                        item.ExpectedManifestSha256 = manifests.ComputeFingerprint(interrupted);
+                    }
                     var result = platform.RemoveForReset(item, Guid.NewGuid().ToString("N"),
                         "S-1-5-21-111-222-333-1001");
                     AssertEqual(LmServiceProvisioningStatus.RemovedLocalArtifactsBindingRetained,
                         result.Status, "Official controller assignment must reset successfully.");
-                    AssertEqual(1, profiles.RestoreCalls, "The official profile must be restored once.");
+                    AssertEqual(retry ? 2 : 1, profiles.RestoreCalls, "Check the profile on every confirmed attempt.");
+                    AssertEqual(running ? WindowsServiceState.Running : WindowsServiceState.Stopped,
+                        services.Query("esm-lm-controller").State, "Reset must preserve the initial running state.");
                     AssertTrue(manifests.Read(item.KktSerial) == null,
                         "A completed reset must remove the controller assignment manifest.");
                     AssertTrue(services.Query("esm-lm-controller") != null,
                         "The official service must survive the reset.");
                     AssertEqual(0, services.DeleteCount, "Reset must never delete the official service.");
-                    AssertEqual(running ? 1 : 0,
+                    AssertEqual(retry ? 2 : running ? 1 : 0,
                         services.Events.FindAll(delegate(string value) { return value == "start:esm-lm-controller"; }).Count,
                         "Reset must restart a running official service once and leave a stopped one stopped.");
                     AssertEqual(running ? 1 : 0,
@@ -10496,6 +10854,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             internal int DeleteCount { get; private set; }
             internal int QueryCount { get; set; }
             internal Action<int> BeforeQuery { get; set; }
+            internal Action AfterStart { get; set; }
+            internal bool FailNextStart { get; set; }
             internal List<string> Events { get; private set; }
 
             internal void SetRecord(WindowsServiceRecord record)
@@ -10547,11 +10907,17 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 RequireLifecycleServiceName(serviceName);
                 EnsureExact(serviceName);
                 Events.Add("start:" + serviceName);
+                if (FailNextStart)
+                {
+                    FailNextStart = false;
+                    throw new IOException("Model start failure.");
+                }
                 _records[serviceName].State = WindowsServiceState.Running;
                 if (_records[serviceName].ProcessId == 0)
                 {
                     _records[serviceName].ProcessId = 1234;
                 }
+                if (AfterStart != null) AfterStart();
             }
 
             public void RequestStop(string serviceName)
@@ -10627,7 +10993,13 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             internal int RestoreCalls { get; private set; }
             public string PrepareClone(DirectControllerManifest manifest) { throw new InvalidOperationException("Unexpected clone preparation during reset."); }
             public bool RetargetOfficial(DirectControllerManifest manifest) { throw new InvalidOperationException("Unexpected retarget during reset."); }
-            public bool RestoreOfficial(DirectControllerManifest manifest) { RestoreCalls++; return true; }
+            public bool RestoreOfficial(DirectControllerManifest manifest, Action beforeWrite)
+            {
+                RestoreCalls++;
+                if (RestoreCalls > 1) return false;
+                beforeWrite();
+                return true;
+            }
         }
 
         private sealed class FakeDirectControllerReadiness :
@@ -11252,7 +11624,9 @@ namespace EsmTspiot.ServiceProvisioner.Tests
             internal string FailStartForInn { get; set; }
             internal string FailStopForInn { get; set; }
             internal string FailUninstallForInn { get; set; }
+            internal string FailFirewallForInn { get; set; }
             internal string FailStartModeForInn { get; set; }
+            internal string PartialForInn { get; set; }
 
             internal FakeLocalModuleMsiState State(string inn)
             {
@@ -11300,6 +11674,7 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     FirewallPresent = state.FirewallPresent,
                     FirewallMatches = state.FirewallMatches,
                     Running = state.Running,
+                    PartiallyRunning = request.Inn == PartialForInn,
                     Ready = state.Ready,
                     AutomaticStart = state.AutomaticStart,
                     ApiStartMode = state.AutomaticStart
@@ -11378,6 +11753,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                 LocalModuleMsiManifest manifest)
             {
                 Events.Add("firewall:" + request.Inn);
+                if (request.Inn == FailFirewallForInn)
+                    throw new InvalidOperationException("Simulated firewall failure.");
                 State(request.Inn).FirewallPresent = true;
                 State(request.Inn).FirewallMatches = true;
                 return LocalModuleFirewallRule.Create(
@@ -11385,7 +11762,8 @@ namespace EsmTspiot.ServiceProvisioner.Tests
                     Path.Combine(manifest.InstallRoot,
                         "erts-13.0.4", "bin", "erl.exe"),
                     request.ApiPort,
-                    request.RemoteAddress);
+                    request.RemoteAddress,
+                    LocalModuleServerKey.IsServerKey(request.Inn));
             }
 
             public LocalModuleStartModeAdjustment EnsureAutomaticStart(

@@ -15,6 +15,7 @@ namespace EsmTspiot.WinForms.Shared
     internal sealed class FrontolDatabase
     {
         private readonly FrontolSettings _settings;
+        private const string DriverStamp = "HASH(CAST(D.CONNECTIONSTRING AS VARCHAR(6000)))";
         private const string EquipmentJoin =
             " FROM ECRDEV E JOIN DEVICES D ON D.ID=E.DEVICEID" +
             " JOIN RMKDEV RD ON RD.DEVICEID=D.ID JOIN RMK R ON R.ID=RD.RMKID";
@@ -40,7 +41,7 @@ namespace EsmTspiot.WinForms.Shared
             string output = RunSql(
                 "ROLLBACK;\nSET TRANSACTION READ ONLY;\n" +
                 "SELECT E.ID AS ECR_ID,D.ID AS DEVICE_ID,D.CODE AS DEVICE_CODE," +
-                "D.CHNG AS CHANGE_STAMP,D.NAME AS DEVICE_NAME," +
+                "D.CHNG AS CHANGE_STAMP," + DriverStamp + " AS DRIVER_STAMP,D.NAME AS DEVICE_NAME," +
                 "CASE WHEN E.ESMHOST IS NULL THEN 1 ELSE 0 END AS HOST_IS_NULL," +
                 "E.ESMHOST,E.ESMPORT,CAST(D.CONNECTIONSTRING AS VARCHAR(6000)) AS DRIVER_JSON" +
                 EquipmentJoin + where + " ORDER BY D.CODE;\n" +
@@ -59,6 +60,7 @@ namespace EsmTspiot.WinForms.Shared
                     DeviceId = ReadInteger(row, "DEVICE_ID"),
                     Code = ReadInteger(row, "DEVICE_CODE"),
                     ChangeStamp = ReadInteger(row, "CHANGE_STAMP"),
+                    DriverStamp = ReadDriverStamp(row),
                     Name = ReadField(row, "DEVICE_NAME"),
                     Host = ReadInteger(row, "HOST_IS_NULL") == 1 ? null : ReadField(row, "ESMHOST"),
                     Port = port == "<null>" ? (int?)null : ReadInteger(row, "ESMPORT"),
@@ -73,14 +75,13 @@ namespace EsmTspiot.WinForms.Shared
         public string Apply(IList<FrontolChange> plan, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            List<FrontolChange> changes = plan.Where(c =>
-                !string.Equals(c.OldHost, c.NewHost, StringComparison.Ordinal) || c.OldPort != c.NewPort).ToList();
+            List<FrontolChange> changes = plan.Where(c => c.NeedsWrite).ToList();
             if (changes.Count == 0)
             {
                 VerifySettings(plan, false, token);
                 return string.Empty;
             }
-            string block = BuildWriteBlock(changes, false);
+            string block = BuildWriteBlock(plan, false);
             string directory = BackupDirectory;
             Directory.CreateDirectory(directory);
             string path = Path.Combine(directory, "frontol-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
@@ -107,14 +108,59 @@ namespace EsmTspiot.WinForms.Shared
 
         public void Restore(string path, CancellationToken token)
         {
+            RestoreSnapshot(ReadSnapshot(path), token);
+        }
+
+        internal FrontolBackup ReadSnapshot(string path)
+        {
             if (new FileInfo(path).Length > 1024 * 1024)
                 throw new InvalidOperationException("Слишком большой файл отката Frontol.");
             FrontolBackup backup = JsonHelper.Deserialize<FrontolBackup>(File.ReadAllText(path, Encoding.UTF8));
-            if (backup == null || !string.Equals(backup.Database, _settings.Database, StringComparison.OrdinalIgnoreCase) ||
+            if (backup == null || !string.Equals(backup.Database, _settings.Database, StringComparison.Ordinal) ||
                 backup.Workplace != _settings.Workplace)
                 throw new InvalidOperationException("Этот снимок относится к другой базе или РМ Frontol. Откат отменён.");
+            if (backup.Changes == null || backup.Changes.Count == 0 ||
+                backup.Changes.Any(c => c == null || c.Device == null || !c.NeedsWrite ||
+                    string.IsNullOrEmpty(c.ComPort) || c.Device.ComPort != c.ComPort ||
+                    string.IsNullOrWhiteSpace(c.KktSerial) || !ValidPreviousSettings(c)) ||
+                backup.Changes.Select(c => c.KktSerial).Distinct().Count() != backup.Changes.Count ||
+                backup.Changes.Select(c => c.ComPort).Distinct().Count() != backup.Changes.Count)
+                throw new InvalidOperationException("Некорректный снимок Frontol.");
+            return backup;
+        }
+
+        private static bool ValidPreviousSettings(FrontolChange change)
+        {
+            return change.OldHost == change.Device.Host && change.OldPort == change.Device.Port &&
+                (string.IsNullOrEmpty(change.OldHost) || Uri.CheckHostName(change.OldHost) != UriHostNameType.Unknown) &&
+                (!change.OldPort.HasValue || (change.OldPort >= 1 && change.OldPort <= 65535));
+        }
+
+        internal void RestoreSnapshot(FrontolBackup backup, CancellationToken token)
+        {
+            if (backup.Database != _settings.Database || backup.Workplace != _settings.Workplace)
+                throw new InvalidOperationException("Изменились база или рабочее место. Откат отменён.");
+            var actual = ReadDevices(token);
+            foreach (var change in backup.Changes)
+            {
+                var saved = change.Device;
+                var device = actual.SingleOrDefault(d => d.Id == saved.Id && d.DeviceId == saved.DeviceId);
+                if (device == null || device.ComPort != change.ComPort || device.Name != saved.Name ||
+                    device.Code != saved.Code || device.ChangeStamp != saved.ChangeStamp ||
+                    device.Host != change.NewHost || device.Port != change.NewPort ||
+                    (saved.DriverStamp.HasValue && saved.DriverStamp != device.DriverStamp))
+                    throw new InvalidOperationException("Карточка ККТ не соответствует снимку. Откат отменён.");
+                // В прежних снимках есть COM, но нет метки для проверки внутри транзакции.
+                if (!saved.DriverStamp.HasValue) saved.DriverStamp = device.DriverStamp;
+            }
             ApplyBlock(BuildWriteBlock(backup.Changes, true), backup.Changes, token);
             VerifySettings(backup.Changes, true, CancellationToken.None);
+        }
+
+        private void RequireCurrentDestination()
+        {
+            if (!_settings.SameDestination(FrontolConfiguration.LoadSettings(_settings.IniPath)))
+                throw new InvalidOperationException("База или рабочее место в Frontol.ini изменились. Перечитайте настройки Frontol.");
         }
 
         private void ApplyBlock(string block, IList<FrontolChange> changes, CancellationToken token)
@@ -122,21 +168,28 @@ namespace EsmTspiot.WinForms.Shared
             // Cancellation is accepted before this short atomic phase, not between
             // COMMIT and its readback: the caller must receive the actual outcome.
             token.ThrowIfCancellationRequested();
+            RequireCurrentDestination();
             string output = RunSql("ROLLBACK;\nSET TRANSACTION SNAPSHOT NO WAIT;\n" + block + "\nCOMMIT;\n", CancellationToken.None);
             if (ReadInteger(output, "KRS_APPLIED") != changes.Count)
-                throw new InvalidOperationException("Настройки Frontol изменились после чтения. Вся запись отменена; перечитайте базу.");
+                throw new InvalidOperationException("Настройки Frontol изменились после чтения. Запись отменена. Перечитайте базу.");
         }
 
         private void VerifySettings(IList<FrontolChange> changes, bool restore, CancellationToken token)
         {
             List<FrontolDevice> actual = ReadDevices(token);
+            RequireCurrentDestination();
+            if (!restore && changes.Count != actual.Count)
+                throw new InvalidOperationException("Состав касс в Frontol изменился. Перечитайте базу.");
             foreach (FrontolChange change in changes)
             {
                 FrontolDevice device = actual.SingleOrDefault(d => d.Id == change.Device.Id && d.DeviceId == change.Device.DeviceId);
                 string host = restore ? change.OldHost : change.NewHost;
                 int? port = restore ? change.OldPort : change.NewPort;
-                if (device == null || device.Host != host || device.Port != port)
-                    throw new InvalidOperationException("Контрольное чтение Frontol не подтвердило ожидаемые адреса и порты. Перечитайте базу; прежние значения можно восстановить из снимка.");
+                if (device == null || device.Host != host || device.Port != port ||
+                    device.ComPort != change.ComPort || device.DriverStamp != change.Device.DriverStamp ||
+                    device.Code != change.Device.Code || device.ChangeStamp != change.Device.ChangeStamp)
+                    throw new InvalidOperationException("Контрольное чтение не подтвердило настройки ККТ в Frontol. " +
+                        "Перечитайте базу перед повтором или откатом.");
             }
         }
 
@@ -144,12 +197,21 @@ namespace EsmTspiot.WinForms.Shared
         {
             if (changes == null || changes.Count == 0 ||
                 changes.Any(c => c == null || c.Device == null || c.Device.Id < 1 || c.Device.DeviceId < 1 ||
+                    !c.Device.DriverStamp.HasValue || c.ComPort != c.Device.ComPort ||
+                    (restore && !ValidPreviousSettings(c)) ||
                     string.IsNullOrEmpty(c.NewHost) || c.NewHost.Length > 256 || c.NewHost.IndexOf('\0') >= 0 ||
                     (c.OldHost != null && (c.OldHost.Length > 256 || c.OldHost.IndexOf('\0') >= 0)) ||
                     c.NewPort < 1 || c.NewPort > 65535) ||
                 changes.Select(c => c.Device.Id).Distinct().Count() != changes.Count)
                 throw new InvalidOperationException("Некорректный план изменения настроек Frontol.");
             var guards = new List<string>();
+            string count = string.Empty;
+            if (!restore)
+            {
+                count = "SELECT COUNT(*)" + EquipmentJoin + " WHERE R.CODE=" + Number(_settings.Workplace) +
+                    " AND D.TYPEDEV=1 AND D.ISFOLDER=0 INTO :KRS_TOTAL;\n";
+                guards.Add("KRS_TOTAL=" + Number(changes.Count));
+            }
             var updates = new StringBuilder();
             foreach (FrontolChange change in changes)
             {
@@ -162,18 +224,22 @@ namespace EsmTspiot.WinForms.Shared
                     " AND E.ID=" + Number(change.Device.Id) +
                     " AND D.ID=" + Number(change.Device.DeviceId) +
                     " AND D.CHNG=" + Number(change.Device.ChangeStamp) +
+                    " AND D.CODE=" + Number(change.Device.Code) +
+                    " AND " + DriverStamp + "=" + change.Device.DriverStamp.Value.ToString(CultureInfo.InvariantCulture) +
                     " AND D.TYPEDEV=1 AND D.ISFOLDER=0" +
                     " AND E.ESMHOST IS NOT DISTINCT FROM " + Quote(expectedHost) +
                     " AND E.ESMPORT IS NOT DISTINCT FROM " + Number(expectedPort) + ")");
+                if (!change.NeedsWrite) continue;
                 updates.Append("UPDATE ECRDEV SET ESMHOST=").Append(Quote(targetHost))
                     .Append(",ESMPORT=").Append(Number(targetPort))
                     .Append(" WHERE ID=").Append(Number(change.Device.Id)).AppendLine(";");
             }
             // One guarded statement in SNAPSHOT: a stale row prevents the whole batch.
             // Any SQL/lock failure rolls back this entire block.
-            return "SET TERM ^;\nEXECUTE BLOCK RETURNS (KRS_APPLIED INTEGER) AS\nBEGIN\nKRS_APPLIED=0;\nIF (" +
+            return "SET TERM ^;\nEXECUTE BLOCK RETURNS (KRS_APPLIED INTEGER) AS\n" +
+                (restore ? "" : "DECLARE VARIABLE KRS_TOTAL INTEGER;\n") + "BEGIN\nKRS_APPLIED=0;\n" + count + "IF (" +
                 string.Join(" AND ", guards) + ") THEN BEGIN\n" + updates +
-                "KRS_APPLIED=" + Number(changes.Count) + ";\nEND\nSUSPEND;\nEND^\nSET TERM ;^\n";
+                "KRS_APPLIED=" + Number(changes.Count(c => c.NeedsWrite)) + ";\nEND\nSUSPEND;\nEND^\nSET TERM ;^\n";
         }
 
         internal string RunSql(string sql, CancellationToken token)
@@ -255,6 +321,14 @@ namespace EsmTspiot.WinForms.Shared
                 }
             }
             throw new InvalidOperationException("Не найдена isql.exe штатного Firebird. Проверьте установку Firebird, поставляемого с Frontol.");
+        }
+
+        internal static long ReadDriverStamp(string row)
+        {
+            long stamp;
+            if (!long.TryParse(ReadField(row, "DRIVER_STAMP"), NumberStyles.Integer, CultureInfo.InvariantCulture, out stamp))
+                throw new InvalidOperationException("Не удалось сверить настройки драйвера Frontol.");
+            return stamp;
         }
 
         internal static int ReadInteger(string output, string field)

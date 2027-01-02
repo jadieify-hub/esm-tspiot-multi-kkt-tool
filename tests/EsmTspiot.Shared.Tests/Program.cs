@@ -226,11 +226,13 @@ namespace EsmTspiot.Shared.Tests
             Run("Sequential registration disposes its VCOM before returning", SequentialRegistrationDisposesVcomBeforeReturning);
             Run("Sequential cancellation keeps the completed KKT", SequentialCancellationKeepsCompletedKkt);
             Run("Sequential final verification closes every VCOM on failure", SequentialFinalVerificationClosesEveryVcomOnFailure);
+            Run("Targeted refresh uses its own port and verifies the fiscal identity", SequentialRefreshVerifiesIdentity);
             Run("Sequential final verification closes a VCOM whose serial changed", SequentialFinalVerificationClosesVcomWhoseSerialChanged);
             Run("Bulk discovery waits out and names a DKKT agent outage", BulkDiscoveryWaitsOutAndNamesDkktAgentOutage);
             Run("Diagnostic masker hides fiscal identifiers", DiagnosticMaskerHidesFiscalIdentifiers);
             Run("Diagnostic masker hides local user paths", DiagnosticMaskerHidesLocalUserPaths);
             Run("Diagnostic masker hides common secrets", DiagnosticMaskerHidesCommonSecrets);
+            Run("Diagnostic copies preserve labelled fields across masking passes", DiagnosticCopiesPreserveTechnicalFields);
             Run("Sensitive masker redacts JSON credentials", SensitiveMaskerRedactsJsonCredentials);
             Run("Sensitive masker redacts derived token fields", SensitiveMaskerRedactsDerivedTokenFields);
             Run("Sensitive masker redacts LM info pass", SensitiveMaskerRedactsLmInfoPass);
@@ -268,6 +270,7 @@ namespace EsmTspiot.Shared.Tests
             Run("LM automatic setup reports incomplete controller configuration", LmAutomaticSetupReportsIncompleteControllerConfiguration);
             Run("LM removal workflow removes one selected managed service", LmRemovalWorkflowRemovesOneSelectedManagedService);
             Run("LM removal workflow accepts managed stack fingerprint", LmRemovalWorkflowAcceptsManagedStackFingerprint);
+            Run("Single removal rechecks neighbours and ports before elevation", LmRemovalChecksScope);
             Run("LM cleanup workflow locks the displayed managed stack fingerprint", LmCleanupWorkflowLocksDisplayedManagedStackFingerprint);
             Run("LM removal workflow blocks batch and official removal", LmRemovalWorkflowBlocksBatchAndOfficialRemoval);
             Run("LM removal outcome warns that ESM binding remains", LmRemovalOutcomeWarnsThatEsmBindingRemains);
@@ -5431,12 +5434,40 @@ namespace EsmTspiot.Shared.Tests
 
             AssertFalse(verified,
                 "A partial final dkktList must not be reported as complete.");
+            AssertEqual(1, discovery.VisibleAtFinalCheck ?? -1,
+                "The wizard needs the number of actually visible cash registers from the final read.");
             AssertEqual(2, connections.DisposedCount,
                 "Every final-verification lease must close after failure.");
             AssertEqual("COM11", connections.DisposeOrder[0],
                 "Final verification must unwind leases in reverse order.");
             AssertEqual("COM9", connections.DisposeOrder[1],
                 "The first lease must be the last one released.");
+        }
+
+        private static void SequentialRefreshVerifiesIdentity()
+        {
+            const string url = "http://127.0.0.1:51077", serial = "00105700000001";
+            var api = new FakeTspiotApiClient();
+            var connections = new FakeKktConnectionProvider();
+            connections.Add("COM7", "00105700000002");
+            connections.Add("COM9", serial);
+            var coordinator = CreateSequentialCoordinator(api, connections);
+            for (int i = 0; i < 3; i++) api.DkktResponses.Enqueue(NoContent());
+            api.DkktResponses.Enqueue(Success(DkktListJson(serial, "7300000000000001", "1234567894")));
+            var discovery = coordinator.DiscoverAsync(url, null, CancellationToken.None,
+                targetSerial: serial, targetPort: "com9").Result;
+            AssertTrue(discovery.IsValid, "The original port must be recoverable.");
+            AssertEqual(1, connections.OpenCount, "Do not touch an unrelated VCOM.");
+            api.DkktResponses.Enqueue(Success(DkktListJson(serial, "7300000000000002", "1234567894")));
+            bool rejected = false, callback = false;
+            try
+            {
+                coordinator.VerifyAllAsync(url, discovery, null, CancellationToken.None,
+                    delegate { callback = true; return Task.FromResult(0); }).GetAwaiter().GetResult();
+            }
+            catch (InvalidOperationException ex) { rejected = ex.Message.Contains("dkktList"); }
+            AssertTrue(rejected && !callback, "A new fiscal drive must not confirm the original group.");
+            AssertEqual(2, connections.DisposedCount, "No lease should survive rejection.");
         }
 
         private static void SequentialFinalVerificationClosesVcomWhoseSerialChanged()
@@ -5688,6 +5719,99 @@ namespace EsmTspiot.Shared.Tests
             AssertFalse(masked.Contains("Server=local"), "Connection string must be masked.");
             AssertFalse(masked.Contains("BearerValue"), "Authorization value must be masked.");
             AssertFalse(masked.Contains("KeyValue"), "API key value must be masked.");
+        }
+
+        private static void DiagnosticCopiesPreserveTechnicalFields()
+        {
+            const string operation = "011234567890123421abcdefabcdefab";
+            const string dashed = "12345678-9abc-4def-bcde-123456789012";
+            const string mark = "011234567890123421PRIVATE";
+            const string number = "12345678901234";
+            string text =
+                "password=\"one\" HRESULT=-2147024891; ErrorCode=4294967295; код ошибки: 0x80070005\r\n" +
+                "client_secret=one two;OperationId=abcdef1234567890abcdefabcdefabcd\r\n" +
+                "client_secret: 'one \"two\"'; ID операции: " + dashed + "\r\n" +
+                "{\"client_secret\":\"one'two\",\"ErrorCode\":-2147024891,\"OperationId\":\"" + operation + "\"}\n" +
+                "{\"client_secret\":12345,\"credentials\":[{\"a\":\"one}\\\"\"},\"two\"],\"ok\":true}\n" +
+                "{\"message\":\"client_secret=one two\",\"ErrorCode\":-2147024890}\n" +
+                "{\"data\":\"{\\\"client_secret\\\":12345,\\\"ErrorCode\\\":-2147024888}\"}\n" +
+                "{\"message\":\"password=\\\"two\\\" HRESULT=-2147024889\",\"ok\":true}\n" +
+                mark + ";OperationId=" + operation + " at Service.Action(); " + mark + "\n" +
+                "ФН " + number + " ИНН 0123456789 ККТ 1234567890123456";
+            string full = FieldTrace.Mask(text);
+            AssertContains(full, number);
+            AssertEqual(text.Split('\n').Length, full.Split('\n').Length,
+                "Nested JSON must not escape the entire journal.");
+            AssertEqual(full, FieldTrace.Mask(full), "A second pass must preserve the masked log.");
+            string fragment = "начало " + mark + "\r\nданные {\\\"client_secret\\\":\\\"one'two\\\"," +
+                "\\\"ErrorCode\\\":-2147024887} {\"password\":\"two\",\"ok\":true}\r\nконец";
+            string safe = FieldTrace.Mask(fragment);
+            AssertEqual("начало ***\r\nданные {\\\"client_secret\\\":\\\"***\\\"," +
+                "\\\"ErrorCode\\\":-2147024887} {\"password\":\"***\",\"ok\":true}\r\nконец", safe,
+                "Re-escape only the escaped fragment.");
+            AssertEqual(safe, DiagnosticMasker.Mask(safe), "Copy must retain escaped fields and line breaks.");
+            foreach (string field in new[] { "HRESULT=-2147024889", "ErrorCode=4294967295", "OperationId=" + operation,
+                "ID операции: " + dashed, "код ошибки: 2147483647" })
+            {
+                string message = "{\"message\":\"" + field + "\",\"next\":\"Ошибка. " + field + ".\"}";
+                AssertEqual(message, DiagnosticMasker.Mask(message), "Preserve complete fields on JSON string boundaries.");
+                string envelope = "{\"data\":" + JsonHelper.Serialize(message) + "}";
+                AssertEqual(envelope, DiagnosticMasker.Mask(envelope), "Preserve fields inside escaped JSON strings.");
+            }
+            foreach (string masked in new[] { full, FieldTrace.Mask(full),
+                DiagnosticMasker.Mask(text), DiagnosticMasker.Mask(DiagnosticMasker.Mask(full)) })
+            {
+                foreach (string secret in new[] { "one", "two", "PRIVATE", "\":12345" })
+                    AssertFalse(masked.Contains(secret), "A secret or mark survived.");
+                foreach (string expected in new[] { "HRESULT=-2147024891", "ErrorCode=4294967295",
+                    "код ошибки: 0x80070005", "OperationId=abcdef1234567890abcdefabcdefabcd",
+                    "ID операции: " + dashed, "\"ErrorCode\":-2147024891", "\"OperationId\":\"" + operation + "\"",
+                    "\"ErrorCode\":-2147024890", "HRESULT=-2147024889", "\\\"ErrorCode\\\":-2147024888",
+                    "\"ok\":true", "OperationId=" + operation + " at Service.Action()" })
+                    AssertContains(masked, expected);
+            }
+            const string maxCode = "4294967295";
+            string longMark = "0112345678901234211234567890123\u001d91ABCD\u001d92" + new string('Q', 78) + "HIDDEN99==";
+            foreach (string input in new[]
+            {
+                "1/2\" size\r\n{\"password\":\"HIDDEN1\",\"token\":\"HIDDEN2\",\"ErrorCode\":" + maxCode + "}",
+                "Сбой: password: \"HIDDEN3\"; ErrorCode=" + maxCode,
+                "Event: token: \"HIDDEN4\"; ErrorCode=" + maxCode,
+                "token=\"HIDDEN5\r\nHIDDEN6\"; ErrorCode=" + maxCode,
+                "password: 'HIDDEN7\nHIDDEN8'; ErrorCode=" + maxCode,
+                "{\"log\":\"Event: token: \\\"HIDDEN9\\\"; ErrorCode=" + maxCode + "\"}",
+                longMark + "; ErrorCode=" + maxCode,
+                "{\"mark\":\"" + longMark.Replace("\u001d", "\\u001d") + "\",\"ErrorCode\":" + maxCode + "}",
+                "q?mark=" + longMark.Replace("\u001d", "%1D") + "&ErrorCode=" + maxCode,
+                "mark=" + longMark.Replace("\u001d", "\\u001D") + "; ErrorCode=" + maxCode
+            })
+            {
+                string log = FieldTrace.Mask(input);
+                foreach (string masked in new[] { log, DiagnosticMasker.Mask(input), DiagnosticMasker.Mask(log) })
+                {
+                    AssertFalse(masked.Contains("HIDDEN"), "Secret or marking suffix left in log.");
+                    AssertContains(masked, maxCode);
+                    AssertEqual(input.Split('\n').Length, masked.Split('\n').Length, "Preserve log lines.");
+                    AssertEqual(masked, FieldTrace.Mask(masked), "Masking an export must be stable.");
+                }
+            }
+            foreach (string input in new[] { "client_secret=***two", "client_secret='one\\'two'",
+                "client_secret=\"one;two", "client_secret='one;two",
+                "token=\"one\r\ntwo", "password: 'one\ntwo",
+                "{\"client_secret\":{\"data\":[1,\"two\"]}}", "{\"info\":\"{\\\"client_secret\\\":\\\"two\\\"}\"}" })
+                AssertFalse(FieldTrace.Mask(input).Contains("two"), "Incomplete secret masking.");
+            AssertFalse(FieldTrace.Mask("password=\"OperationId=" + operation + "\"").Contains(operation),
+                "An operation label inside a credential must not reveal it.");
+            string copy = DiagnosticMasker.Mask(text);
+            AssertEqual(copy, DiagnosticMasker.Mask(copy), "Repeated copy must remain readable.");
+            foreach (string id in new[] { number, "0123456789", "1234567890123456" })
+                AssertFalse(copy.Contains(" " + id), "Fiscal identifier survived.");
+            foreach (string invalid in new[] { "BadOperationId=" + operation, "OperationId=" + operation + "Z",
+                "OperationId=" + operation + ".more", "{\"message\":\"ErrorCode=1234567890text\"}",
+                "OperationId=" + number, "HRESULT=9999999999", "ErrorCode=2147483647bad" })
+                AssertFalse(DiagnosticMasker.Mask(invalid) == invalid, "Invalid technical field was exempted.");
+            AssertEqual("123456789 12345678901234567", DiagnosticMasker.Mask("123456789 12345678901234567"),
+                "Number masking must respect both length boundaries.");
         }
 
         private static void SensitiveMaskerRedactsJsonCredentials()
@@ -6036,6 +6160,45 @@ namespace EsmTspiot.Shared.Tests
 
             AssertEqual(1, provisioner.RemoveCalls, "Exactly one managed service must be removed.");
             AssertEqual(LmGatewayLifecycleStatus.RemovedLocalArtifactsBindingRetained, result.Status, "Expected verified local removal.");
+        }
+
+        private static void LmRemovalChecksScope()
+        {
+            var selected = CreateManagedInventoryItem();
+            var fresh = CreateManagedInventoryItem();
+            var confirmation = CreateRemovalConfirmation(selected);
+            var provisioner = new FakeLmProvisioner();
+            var inventory = new List<LmServiceInventoryItem> { fresh };
+            var workflow = new LmGatewayRemovalWorkflow(provisioner, delegate { return inventory; });
+            string operation = Guid.NewGuid().ToString("N");
+            string oldHash = ComputeRemovalHash(confirmation, operation);
+            string module = new string('b', 64);
+            confirmation.RemovalScopeSha256 = selected.RemovalScopeSha256 =
+                CanonicalLmPlanHasher.ComputeRemovalScope(module, new[] { selected.KktSerial, "00105700000002" });
+            string hash = ComputeRemovalHash(confirmation, operation);
+            AssertTrue(hash != oldHash, "The complete scope must participate in the immutable request.");
+            fresh.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(
+                module, new[] { "00105700000003", selected.KktSerial });
+            Action blocked = delegate
+            {
+                var result = workflow.RemoveAsync(new[] { selected }, confirmation, operation, hash,
+                    CancellationToken.None).GetAwaiter().GetResult();
+                AssertEqual(LmGatewayLifecycleStatus.Blocked, result.Status, "Changed selection must be blocked.");
+                AssertEqual(0, provisioner.RemoveCalls, "Changed selection must not elevate.");
+            };
+            blocked();
+            fresh.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(
+                module, new[] { "00105700000002", selected.KktSerial });
+            AssertTrue(LmGatewayRemovalWorkflow.MatchesConfirmation(fresh, confirmation), "Order is immaterial.");
+            inventory.Add(new LmServiceInventoryItem { KktSerial = "00105700000002",
+                Ports = new LmGatewayPorts(43001, selected.Ports.GrpcPort) });
+            blocked();
+            inventory.RemoveAt(1);
+            fresh.Ports = new LmGatewayPorts(43001, selected.Ports.RestPort);
+            blocked();
+            fresh.Ports = selected.Ports;
+            fresh.Status = LmServiceProvisioningStatus.CleanupPending;
+            blocked();
         }
 
         private static void LmRemovalWorkflowAcceptsManagedStackFingerprint()

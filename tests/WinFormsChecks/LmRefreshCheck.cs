@@ -46,12 +46,12 @@ public static class LmRefreshCheck
                     session.Rows[0].Kkt.KktSerial != "00105700000001" ||
                     session.Rows[1].Kkt.KktSerial != "00105700000002")
                     throw new Exception("Both registered KKTs must remain in the table.");
-                CheckUninstalledModuleRows(page, session);
                 if (!fmuMode)
                 {
                     var grid = (DataGridView)typeof(LmGatewayPage)
                         .GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic)
                         .GetValue(page);
+                    if (!grid.StandardTab) throw new Exception("Tab must leave the overview without selecting another KKT.");
                     foreach (DataGridViewRow row in grid.Rows)
                     {
                         if ((string)row.Cells["KktSerial"].Value == "00105700000002" &&
@@ -60,18 +60,29 @@ public static class LmRefreshCheck
                     }
                     if (!Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Не инициализирован"))
                         throw new Exception("Refresh must show the uninitialized LM.");
+                    CheckUninstalledModuleRows(page, session);
                     api.LmStatus = "ready";
+                var contexts = (Dictionary<string, string>)typeof(LmGatewayPage)
+                    .GetField("_markContexts", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
+                contexts["00105700000001"] = "previous registration";
+                bool? staleAtFirstRead = null;
+                api.BeforeInfo = delegate { if (staleAtFirstRead == null) staleAtFirstRead = contexts.Count != 0; };
                     WaitForRefresh(page.RefreshAsync());
+                api.BeforeInfo = null;
+                if (staleAtFirstRead != false)
+                    throw new Exception("Invalidate stale marks before resolving or reading the selected LM.");
                     if (!Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Готов"))
                         throw new Exception("Refresh must replace the old LM status without explicit diagnosis.");
                     api.LmStatus = null;
                     WaitForRefresh(page.RefreshAsync());
                     if (Convert.ToString(grid.Rows[0].Cells["LmObservedState"].Value).Contains("Готов"))
                         throw new Exception("A failed read must not leave the previous LM state current.");
-                    CheckBindingResult(page, api, session);
+                CheckAsyncBinding(session.Rows[0].Kkt, session.Rows[1].Kkt);
+                CheckBindingResult(page, api, session);
                     CheckSelectedDiagnosis(page, api);
                     CheckPartialSetupOutcome();
                 }
+                else CheckUninstalledModuleRows(page, session);
                 CheckUnavailableInstanceRows(page, api);
             }
         }
@@ -154,6 +165,18 @@ public static class LmRefreshCheck
             view.Select("KKT1", "192.0.2.10:5995", "127.0.0.1:50063");
             if (headline.Text != "Ready" || !view.SelectedDetails.Contains("Поздний ответ первой кассы"))
                 throw new Exception("Returning to a KKT must show its own last result.");
+            view.Select("KKT1", "192.0.2.10:5995", "127.0.0.1:50063", "Адреса ЛМ различаются");
+            view.Record("KKT1", "Диагностика ЛМ", "Ready", "Ответ", checkedTarget: "192.0.2.11:6995");
+            if (!headline.Text.Contains("различаются") || !view.SelectedDetails.Contains("192.0.2.11:6995") ||
+                view.SelectedDetails.Contains("192.0.2.10:5995"))
+                throw new Exception("A ready response must stay attributed to the actual diagnostic target.");
+            view.InvalidateDiagnosis("KKT1");
+            if (!caption.Text.Contains("Прошлая") || headline.Text.Contains("Ready"))
+                throw new Exception("Historical diagnosis must not confirm a new registration.");
+            view.Record("KKT1", "Проверка марки", "Ответ получен", "Исходный маршрут", true);
+            view.InvalidateMark("KKT1");
+            if (view.SelectedDetails != null || !headline.Text.Contains("неактуален"))
+                throw new Exception("A stale mark must no longer expose a result as current.");
             view.Clear();
             view.Select("KKT1", "Автоматически на этом ПК", "Не подтверждён");
             if (view.SelectedDetails != null) throw new Exception("Results must not cross ESM destinations.");
@@ -288,6 +311,9 @@ public static class LmRefreshCheck
                     .Invoke(page, new object[] { string.Empty });
                 if (grid.Rows.Count != 2 || items.Count != 2)
                     throw new Exception("Uninstall must preserve KKTs and saved LM assignments.");
+                var recorded = (Label)typeof(LmGatewayPage).GetField("_recordedAddress", flags).GetValue(page);
+                if (recorded.Text.Contains("5995") || recorded.Text.Contains("6995"))
+                    throw new Exception("Installed module inventory cannot prove the controller's configured LM.");
                 for (int index = 0; index < 2; index++)
                 {
                     string expectedState = index < removedCount
@@ -304,6 +330,37 @@ public static class LmRefreshCheck
         {
             inventoryField.SetValue(page, savedInventory);
             session.Rows[1].Kkt.KktInn = savedInn;
+        }
+    }
+
+    private static void CheckAsyncBinding(params LmGatewayKkt[] kkts)
+    {
+        int ui = Thread.CurrentThread.ManagedThreadId;
+        int callbacks = 0, wrongThread = 0;
+        var first = new TaskCompletionSource<ApiResponse>();
+        var api = new DiscoveryOnlyApi { AcceptBinding = true, FirstBinding = first };
+        using (var page = new LmGatewayPage(delegate {
+            if (Thread.CurrentThread.ManagedThreadId != ui) Interlocked.Increment(ref wrongThread);
+            return "http://127.0.0.1:51077";
+        }, api, delegate {
+            if (Thread.CurrentThread.ManagedThreadId != ui) Interlocked.Increment(ref wrongThread);
+            Interlocked.Increment(ref callbacks);
+        }))
+        {
+            page.CreateControl();
+            var plan = DirectControllerPlanner.Build(kkts, null, new[] {
+                new DirectControllerServiceInventoryItem { ServiceName = "esm-lm-controller", IsVerifiedOfficial = true }
+            }, null, null, null);
+            var outcome = new DirectControllerSetupOutcome { ExpectedKktCount = kkts.Length, ReadyCount = kkts.Length };
+            foreach (var target in plan.Assignments) outcome.ReadyAssignments.Add(target.KktSerial, target);
+            Task task = page.BindReadyDirectControllersAsync(kkts, outcome, CancellationToken.None);
+            int before = callbacks;
+            Task.Run(delegate { first.SetResult(new ApiResponse { IsSuccess = true, StatusCode = 201 }); });
+            WaitForRefresh(task);
+            Application.DoEvents();
+            if (wrongThread != 0 || callbacks <= before || api.BindingCalls != kkts.Length ||
+                outcome.BindingStates.Count != kkts.Length)
+                throw new Exception("Async binding must log on the UI thread and finish every target.");
         }
     }
 
@@ -358,6 +415,8 @@ public static class LmRefreshCheck
         if (method == null) throw new Exception("Selected-cash diagnostics need an explicit serial scope.");
         api.InfoPorts.Clear();
         api.DetailIds.Clear();
+        var saved = (Dictionary<string, string>)typeof(LmGatewayPage).GetField("_savedControllerEndpoints", flags).GetValue(page);
+        saved.Add("00105700000002", "127.0.0.1:50063");
         Task diagnosis = (Task)method.Invoke(page, new object[] { "00105700000002" });
         DateTime deadline = DateTime.UtcNow.AddSeconds(15);
         while (!diagnosis.IsCompleted && DateTime.UtcNow < deadline)
@@ -372,6 +431,22 @@ public static class LmRefreshCheck
         var report = (KktSelectionReport)typeof(LmGatewayPage).GetField("_selectionReport", flags).GetValue(page);
         if (!report.SelectedDetails.Contains("00105700000002") || (string)grid.CurrentRow.Cells["KktSerial"].Value != "00105700000002")
             throw new Exception("Wizard diagnostics must select and report on the requested KKT in inventory.");
+        if (!report.SelectedDetails.Contains("Контроллер по учёту: 127.0.0.1:50063") ||
+            report.SelectedDetails.Contains("Контроллер отличается"))
+            throw new Exception("Retain the saved controller without asserting an unverified mismatch.");
+        var controller = grid.CurrentRow.Cells["ControllerEndpoint"];
+        object previous = controller.Value;
+        var kkt = page.SelectedKkt;
+        controller.Value = saved[kkt.KktSerial];
+        typeof(LmGatewayPage).GetMethod("RecordLmState", flags).Invoke(page, new object[] {
+            kkt, new LmGatewayReadbackObservation { VerifiedController = "127.0.0.1:50064" }, "127.0.0.1:5995", true });
+        typeof(LmGatewayPage).GetMethod("UpdateSelectionSummary", flags).Invoke(page, null);
+        var address = (Label)typeof(LmGatewayPage).GetField("_controllerAddress", flags).GetValue(page);
+        var hint = (Label)typeof(LmGatewayPage).GetField("_selectionActionHintLabel", flags).GetValue(page);
+        if (!address.Text.Contains("127.0.0.1:50064") || !hint.Text.Contains("127.0.0.1:50063"))
+            throw new Exception("Show the controller from readback separately from the saved one.");
+        controller.Value = previous;
+        saved.Remove(kkt.KktSerial);
         var selectedCell = grid.CurrentRow.Cells["KktInn"];
         grid.CurrentCell = selectedCell;
         string details = report.SelectedDetails;
@@ -441,7 +516,7 @@ public static class LmRefreshCheck
                 { "7701234567", new LocalModuleMsiProvisioningItemResult { Status = LmServiceProvisioningStatus.Cancelled } } },
             new Dictionary<string, LmGatewayBindingStatus>() });
         if (states["A"] != "ЛМ подготовлен; контроллеры пропущены" || states["B"] != "Установлен, требуется перезагрузка" ||
-            states["C"] != "Адрес готового ЛМ учтён; контроллеры пропущены" || states["D"] != "Установка ЛМ отложена" ||
+            states["C"] != "Адрес ЛМ учтён; контроллеры пропущены" || states["D"] != "Установка ЛМ отложена" ||
             failed.Count != 1 || failed[0] != "B")
             throw new Exception("FMU-mode results must retain per-INN success, remote choices and operator deferrals despite another INN failure.");
         outcomeType.GetProperty("FmuApiMode", flags).SetValue(outcome, false, null);
@@ -463,8 +538,10 @@ public static class LmRefreshCheck
     private sealed class DiscoveryOnlyApi : ITspiotApiClient
     {
         public int InfoCalls;
+        public Action BeforeInfo;
         public string LmStatus = "not_configured";
         public int BindingCalls;
+        public TaskCompletionSource<ApiResponse> FirstBinding;
         public readonly List<string> InfoPorts = new List<string>();
         public readonly List<string> DetailIds = new List<string>();
         public bool AcceptBinding;
@@ -520,6 +597,7 @@ public static class LmRefreshCheck
         public Task<ApiResponse> GetLmInfoAsync(
             string url, string port, string softPort, CancellationToken cancellation)
         {
+            if (BeforeInfo != null) BeforeInfo();
             InfoCalls++;
             InfoPorts.Add(softPort);
             if (LmStatus == null) return Task.FromResult(new ApiResponse { IsConnectionFailure = true });
@@ -546,6 +624,7 @@ public static class LmRefreshCheck
             string url, string id, LmConnectionRequest request, CancellationToken cancellation)
         {
             BindingCalls++;
+            if (BindingCalls == 1 && FirstBinding != null) return FirstBinding.Task;
             return Task.FromResult(new ApiResponse {
                 IsSuccess = AcceptBinding, StatusCode = AcceptBinding ? 201 : 500,
                 DecodedMessage = AcceptBinding ? string.Empty : "error 2025: LM controller not ready" });

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
 using EsmTspiot.Shared.Validation;
@@ -96,8 +96,9 @@ namespace EsmTspiot.WinForms.Shared
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var context = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3,
+            var context = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4,
                 Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap) };
+            context.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             context.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             context.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             context.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -118,13 +119,15 @@ namespace EsmTspiot.WinForms.Shared
                 UpdateGuidedState();
             });
             _guidedRefresh.Name = "guided-refresh";
-            context.Controls.Add(new Label { Text = "ККТ", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-            context.Controls.Add(_guidedCash, 1, 0);
-            context.Controls.Add(_guidedRefresh, 2, 0);
+            var cashLabel = new Label { Text = "ККТ", AutoSize = true, Anchor = AnchorStyles.Left };
+            context.Controls.Add(_guidedSteps.Picker, 0, 0);
+            context.Controls.Add(cashLabel, 1, 0);
+            context.Controls.Add(_guidedCash, 2, 0);
+            context.Controls.Add(_guidedRefresh, 3, 0);
             _guidedInventory.Anchor = AnchorStyles.Left;
             _guidedInventory.AutoSize = true;
             _guidedInventory.Margin = new Padding(8, 0, 0, 2);
-            context.Controls.Add(_guidedInventory, 1, 1);
+            context.Controls.Add(_guidedInventory, 2, 1);
             root.Controls.Add(context, 0, 0);
 
             var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
@@ -172,6 +175,21 @@ namespace EsmTspiot.WinForms.Shared
             _manualStopButton.Click += delegate { RequestWizardStop(); };
             article.Controls.Add(OperatorTheme.DialogActions(_guidedNext, _guidedFrontol, _manualStopButton), 0, 3);
             content.Controls.Add(article, 1, 0);
+            content.SizeChanged += delegate
+            {
+                bool compact = content.ClientSize.Height < _guidedSteps.RequiredHeight;
+                if (compact == (content.ColumnStyles[0].Width == 0)) return;
+                bool moveFocus = _guidedSteps.ContainsFocus || _guidedSteps.Picker.Focused;
+                content.ColumnStyles[0].Width = compact ? 0 : 202;
+                _guidedSteps.Picker.Visible = compact;
+                cashLabel.Visible = _guidedSteps.Visible = _guidedHeading.Visible = !compact;
+                article.Padding = compact ? Padding.Empty : new Padding(14, 0, 0, 0);
+                if (moveFocus && !_busy)
+                {
+                    if (compact) _guidedSteps.Picker.Focus();
+                    else _guidedSteps.Controls[_guidedStep - 1].Focus();
+                }
+            };
             root.Controls.Add(content, 0, 1);
             article.SizeChanged += delegate
             {
@@ -472,7 +490,7 @@ namespace EsmTspiot.WinForms.Shared
             bool unavailable = _guidedUnavailable.TryGetValue(_manualSelectedSerial ?? _kktSerialTextBox.Text.Trim(), out issue);
             string reason = unavailable && issue.DkktUnavailable ? LmGatewayPage.DkktHint(issue) : UnavailableKkt;
             bool canWriteRegistration = !unavailable && !_busy && !_esmDataStale && kkt == null && block == null;
-            _guidedCash.Enabled = _guidedSteps.Enabled = _guidedManualEntry.Enabled = !_busy;
+            _guidedCash.Enabled = _guidedSteps.Enabled = _guidedSteps.Picker.Enabled = _guidedManualEntry.Enabled = !_busy;
             _guidedFmuMode.Enabled = _overviewMode.Enabled = !_busy;
             _loadDkktButton.Visible = _manualSelectedSerial == null;
             _guidedFmuMode.Checked = fmu;

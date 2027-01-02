@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 
 namespace EsmTspiot.WinForms.Shared
 {
@@ -122,7 +122,7 @@ namespace EsmTspiot.WinForms.Shared
             return BuildOverviewTextDialog("Сведения о кассе", "kkt-details-dialog", text.ToString());
         }
 
-        private Form BuildOverviewTextDialog(string title, string name, string text)
+        internal Form BuildOverviewTextDialog(string title, string name, string text)
         {
             var dialog = new Form { Text = title, Name = name,
                 Icon = OperatorTheme.AppIcon,
@@ -144,7 +144,8 @@ namespace EsmTspiot.WinForms.Shared
             dialog.AcceptButton = dialog.CancelButton = close;
             dialog.ActiveControl = close;
             dialog.AccessibleName = title;
-            dialog.AccessibleDescription = "Все поля выбранной строки обзора ККТ.";
+            dialog.AccessibleDescription = name == "wizard-result" ? "Итог настройки и дальнейшие действия." :
+                "Все поля выбранной строки обзора ККТ.";
             return dialog;
         }
     }

@@ -22,5 +22,8 @@ namespace EsmTspiot.Shared.Models
 
         [DataMember(Order = 6, EmitDefaultValue = false)]
         public LmManifestFingerprint ManagedStateFingerprint { get; set; }
+
+        [DataMember(Order = 7, EmitDefaultValue = false)]
+        public string RemovalScopeSha256 { get; set; }
     }
 }

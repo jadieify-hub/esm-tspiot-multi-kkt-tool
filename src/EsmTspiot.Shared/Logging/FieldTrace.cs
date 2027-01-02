@@ -17,22 +17,6 @@ namespace EsmTspiot.Shared.Logging
         private static string _httpLogPath = string.Empty;
         private static long _nextRequestId;
 
-        private static readonly string[] ExtraSensitiveKeys =
-        {
-            "pwd", "passwd", "passphrase",
-            "credential", "credentials", "auth", "x-auth", "user", "username",
-            "access_token", "refresh_token", "id_token", "auth_token", "session_token",
-            "accessToken", "refreshToken", "idToken", "authToken", "sessionToken",
-            "api_key", "api-key", "x-api-key",
-            "client_secret", "clientSecret", "secret_key", "secretKey",
-            "private_key", "privateKey", "private-key",
-            "cert_key", "certKey", "certificate_key", "certificateKey",
-            "certificate", "cert", "pem", "pfx", "p12", "pkcs12",
-            "cert_password", "certPassword",
-            "cookie", "cookies", "set-cookie",
-            "session", "sessionid", "session_id", "sid",
-            "signature", "sig", "key"
-        };
 
         private static readonly Regex PemBlockPattern = new Regex(
             @"-----BEGIN [A-Z0-9 ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*-----|$)",
@@ -51,7 +35,7 @@ namespace EsmTspiot.Shared.Logging
             RegexOptions.Compiled);
 
         private static readonly Regex Gs1MarkPattern = new Regex(
-            @"(?<![0-9A-Za-z])01[0-9]{14}21[^\s""'<>\\]{1,64}",
+            @"(?<![0-9A-Za-z])01[0-9]{14}21(?:[^\s""'<>\\]|\\+u001[dD])+",
             RegexOptions.Compiled);
 
         private static readonly Regex Base64CandidatePattern = new Regex(
@@ -70,15 +54,11 @@ namespace EsmTspiot.Shared.Logging
             @"(?<![A-Za-z0-9_-])(?:sk|rk)-[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{20,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}",
             RegexOptions.Compiled);
 
-        private static readonly Regex PlainExtraKeyPattern = BuildPlainExtraKeyPattern();
-        private static readonly Regex QuotedExtraKeyPattern = BuildQuotedExtraKeyPattern();
-
+        // В журнал попадают и обычные JSON-строки, и экранированные поля без внешних кавычек.
+        // Переводы строк и соседние неэкранированные поля не входят в такой фрагмент.
         private static readonly Regex JsonStringTokenPattern = new Regex(
-            @"""(?:\\.|[^""\\])*""",
-            RegexOptions.Compiled);
-
-        private static readonly Regex EscapedJsonKeyHint = new Regex(
-            @"\\""[^""\\]{1,80}\\""\s*:",
+            @"""(?:\\[^\r\n]|[^""\\\r\n])*""|" +
+            @"(?<escaped>\\""[^""\\\r\n]{1,80}\\""[ \t]*:(?:[^""\\\r\n]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)",
             RegexOptions.Compiled);
 
         public static string HttpLogPath
@@ -352,42 +332,21 @@ namespace EsmTspiot.Shared.Logging
             if (string.IsNullOrEmpty(text)) return text ?? string.Empty;
             string masked = SensitiveDataMasker.Mask(text);
             masked = ReplaceKnownVariants(masked, values);
-            if (depth >= 5) return ApplyPatternMasks(masked);
-
-            bool nestedChanged;
-            string nested = MaskNestedJsonStrings(masked, values, depth, out nestedChanged);
-            if (nestedChanged)
-            {
-                masked = nested;
-            }
-            else if (EscapedJsonKeyHint.IsMatch(masked))
-            {
-                string decoded;
-                if (TryDecodeJsonContent(masked, out decoded))
-                {
-                    string inner = MaskText(decoded, values, depth + 1);
-                    if (!string.Equals(inner, decoded, StringComparison.Ordinal))
-                        masked = EscapeJsonContent(inner);
-                }
-            }
-
+            if (depth < 5) masked = MaskNestedJsonStrings(masked, values, depth);
             return ApplyPatternMasks(masked);
         }
 
-        private static string MaskNestedJsonStrings(string text, string[] values, int depth,
-            out bool changed)
+        private static string MaskNestedJsonStrings(string text, string[] values, int depth)
         {
-            changed = false;
             if (text.IndexOf('"') < 0) return text;
             MatchCollection matches = JsonStringTokenPattern.Matches(text);
-            if (matches.Count == 0) return text;
-
-            StringBuilder builder = new StringBuilder(text.Length);
+            StringBuilder builder = null;
             int copyStart = 0;
             for (int index = 0; index < matches.Count; index++)
             {
                 Match match = matches[index];
-                string raw = match.Value.Substring(1, match.Value.Length - 2);
+                bool escaped = match.Groups["escaped"].Success;
+                string raw = escaped ? match.Value : match.Value.Substring(1, match.Value.Length - 2);
                 string decoded;
                 if (!TryDecodeJsonContent(raw, out decoded)) continue;
                 bool worthChecking = raw.IndexOf('\\') >= 0 ||
@@ -396,13 +355,13 @@ namespace EsmTspiot.Shared.Logging
                 if (!worthChecking) continue;
                 string remasked = MaskText(decoded, values, depth + 1);
                 if (string.Equals(remasked, decoded, StringComparison.Ordinal)) continue;
+                if (builder == null) builder = new StringBuilder(text.Length);
                 builder.Append(text, copyStart, match.Index - copyStart);
-                builder.Append(EscapeJsonString(remasked));
+                builder.Append(escaped ? EscapeJsonContent(remasked) : EscapeJsonString(remasked));
                 copyStart = match.Index + match.Length;
-                changed = true;
             }
 
-            if (!changed) return text;
+            if (builder == null) return text;
             if (copyStart < text.Length) builder.Append(text, copyStart, text.Length - copyStart);
             return builder.ToString();
         }
@@ -417,24 +376,9 @@ namespace EsmTspiot.Shared.Logging
             masked = JwtPattern.Replace(masked, "***");
             masked = CookieHeaderPattern.Replace(masked,
                 delegate(Match match) { return match.Groups["prefix"].Value + "***"; });
-            masked = Gs1MarkPattern.Replace(masked, "***");
+            masked = DiagnosticMasker.MaskOutsideTechnicalFields(masked, Gs1MarkPattern, delegate { return "***"; });
             masked = MaskBase64Markings(masked);
             masked = StandaloneKeyPattern.Replace(masked, "***");
-            masked = QuotedExtraKeyPattern.Replace(masked, delegate(Match match)
-            {
-                return match.Groups["prefix"].Value + match.Groups["open"].Value +
-                    "***" + match.Groups["close"].Value;
-            });
-            masked = PlainExtraKeyPattern.Replace(masked, delegate(Match match)
-            {
-                string prefix = match.Groups["prefix"].Value;
-                string value = match.Groups["value"].Value;
-                if (value.Length >= 2 &&
-                    ((value[0] == '"' && value[value.Length - 1] == '"') ||
-                     (value[0] == '\'' && value[value.Length - 1] == '\'')))
-                    return prefix + value[0] + "***" + value[0];
-                return prefix + "***";
-            });
             return masked;
         }
 
@@ -602,31 +546,6 @@ namespace EsmTspiot.Shared.Logging
             return "\"" + EscapeJsonContent(value) + "\"";
         }
 
-        private static string BuildKeyAlternation()
-        {
-            string[] escaped = new string[ExtraSensitiveKeys.Length];
-            for (int index = 0; index < ExtraSensitiveKeys.Length; index++)
-                escaped[index] = Regex.Escape(ExtraSensitiveKeys[index]);
-            return string.Join("|", escaped);
-        }
-
-        private static Regex BuildPlainExtraKeyPattern()
-        {
-            string keys = BuildKeyAlternation();
-            return new Regex(
-                @"(?<prefix>(?i)(?<![A-Za-z0-9_-])(?:" + keys +
-                @")[\s]*[:=][\s]*)(?<value>""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|[^\s&;,}""']+)",
-                RegexOptions.Compiled);
-        }
-
-        private static Regex BuildQuotedExtraKeyPattern()
-        {
-            string keys = BuildKeyAlternation();
-            return new Regex(
-                @"(?<prefix>(?i)(?<![A-Za-z0-9_-])\\*[""'](?:" + keys +
-                @")\\*[""']\s*:\s*)(?<open>\\*[""'])(?<value>(?:\\.|[^""'\\])*)(?<close>\\*[""'])",
-                RegexOptions.Compiled);
-        }
 
         private sealed class PendingRequest
         {

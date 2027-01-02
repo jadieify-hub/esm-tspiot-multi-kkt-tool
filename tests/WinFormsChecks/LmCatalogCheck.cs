@@ -12,6 +12,14 @@ internal static class LmCatalogCheck
     internal static void Run()
     {
         CheckNewInstallPlans();
+        const long mib = 1024L * 1024L;
+        Assert(LmGatewayPage.GuidedSpaceShortage(@"C:\", @"c:\", 960 * mib, 960 * mib) == "" &&
+            LmGatewayPage.GuidedSpaceShortage(@"C:\", @"C:\", 960 * mib - 1, 960 * mib - 1).Contains("не хватает 1 МиБ"),
+            "The shared volume must fit both the LM and MSI cache, with byte precision.");
+        string both = LmGatewayPage.GuidedSpaceShortage(@"D:\", @"C:\", 100 * mib, 100 * mib);
+        Assert(both.Contains(@"D:\ не хватает 284 МиБ") && both.Contains(@"C:\ не хватает 476 МиБ") &&
+            !LmGatewayPage.GuidedSpaceShortage(@"D:\", @"C:\", 384 * mib, 0).Contains(@"D:\"),
+            "Only deficient volumes should be listed, each with its own requirement.");
         CheckCompactActions();
         const string inn = "7712345678";
         const string anotherInn = "7812345678";
@@ -188,6 +196,15 @@ internal static class LmCatalogCheck
             control.SetContext("7712345678", null, null, "restored");
             Assert(control.Controls.Find("lm-mode-2", true).Single().Enabled && control.Controls.Find("lm-grid", true).Single().Visible,
                 "Restoring the KKT must make the picker available again.");
+            ((Button)control.Controls.Find("lm-mode-1", true).Single()).PerformClick();
+            var host = (TextBox)control.Controls.Find("lm-address-host", true).Single();
+            host.Text = "lm.example.invalid";
+            control.ShowUnavailable("Нет подтверждения регистрации");
+            control.SetContext("7712345678", null, null, "restored");
+            Assert(host.Visible && host.Text == "lm.example.invalid" && !control.CanUseSelectedModule,
+                "A transient error must retain the input, without implicitly trusting the address.");
+            control.SetContext("7712345678", null, null, "another");
+            Assert(host.Text.Length == 0, "Never carry an address draft over to a different registration.");
         }
     }
 

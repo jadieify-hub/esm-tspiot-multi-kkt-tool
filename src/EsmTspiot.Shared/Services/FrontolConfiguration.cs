@@ -12,9 +12,18 @@ namespace EsmTspiot.Shared.Services
 {
     public sealed class FrontolSettings
     {
+        public string IniPath { get; set; }
         public string Database { get; set; }
         public string User { get; set; }
         public int Workplace { get; set; }
+
+        public bool SameDestination(FrontolSettings other)
+        {
+            return other != null && Workplace == other.Workplace &&
+                string.Equals(IniPath, other.IniPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Database, other.Database, StringComparison.Ordinal) &&
+                string.Equals(User, other.User, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     public sealed class FrontolDevice
@@ -23,6 +32,7 @@ namespace EsmTspiot.Shared.Services
         public int DeviceId { get; set; }
         public int Code { get; set; }
         public int ChangeStamp { get; set; }
+        public long? DriverStamp { get; set; }
         public string Name { get; set; }
         public string ComPort { get; set; }
         public string Host { get; set; }
@@ -38,6 +48,8 @@ namespace EsmTspiot.Shared.Services
         public int? OldPort { get; set; }
         public string NewHost { get; set; }
         public int NewPort { get; set; }
+
+        public bool NeedsWrite { get { return OldHost != NewHost || OldPort != NewPort; } }
     }
 
     public static class FrontolConfiguration
@@ -63,6 +75,7 @@ namespace EsmTspiot.Shared.Services
             if (!string.Equals(user, "SYSDBA", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Автонастройка Frontol рассчитана на стандартное подключение SYSDBA.");
             return new FrontolSettings {
+                IniPath = Path.GetFullPath(path),
                 Database = directory.TrimEnd('\\', '/') + "\\" + file,
                 User = user,
                 Workplace = workplace
@@ -141,6 +154,16 @@ namespace EsmTspiot.Shared.Services
             if (result.GroupBy(c => c.NewPort).Any(g => g.Count() > 1))
                 throw new InvalidOperationException("Нескольким ККТ назначен один порт ПО ЕСМ.");
             return result;
+        }
+
+        public static bool SamePlan(IList<FrontolChange> approved, IList<FrontolChange> current)
+        {
+            return approved.Count == current.Count && approved.All(a => current.Any(b =>
+                a.Device.Id == b.Device.Id && a.Device.DeviceId == b.Device.DeviceId &&
+                a.Device.ChangeStamp == b.Device.ChangeStamp && a.Device.DriverStamp == b.Device.DriverStamp &&
+                a.Device.Name == b.Device.Name && a.Device.Code == b.Device.Code &&
+                a.ComPort == b.ComPort && a.KktSerial == b.KktSerial &&
+                a.OldHost == b.OldHost && a.OldPort == b.OldPort && a.NewHost == b.NewHost && a.NewPort == b.NewPort));
         }
 
         private static string ReadIni(string path, string section, string key)

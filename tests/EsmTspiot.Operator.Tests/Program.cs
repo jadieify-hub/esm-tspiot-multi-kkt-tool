@@ -28,6 +28,7 @@ namespace EsmTspiot.Operator.Tests
             Run("Frontol uses confirmed API v1 client ports", FrontolTests.UsesConfirmedApi1ClientPorts);
             Run("Frontol maps physical serials to software ports", FrontolTests.MapsSoftwarePorts);
             Run("Frontol rejects ambiguous or missing KKT matches", FrontolTests.RejectsUnsafeMatches);
+            Run("Frontol guards the complete plan and only changes differing rows", FrontolTests.CheckPlanScope);
 
             if (_failed != 0)
             {

@@ -177,6 +177,7 @@ namespace EsmTspiot.WinForms.Shared
                         item => GetLmCredentialsForEndpoint(item.KktInn, target));
                 }
                 FinalizeDirectControllerOutcome(outcome);
+                if (IsDisposed || Disposing) return;
                 TraceDecision("Шаг " + step + ", итог: " + TraceKktCom(kkt) +
                     " · ожидаемый контроллер " + (proof.ExpectedController ?? string.Empty) +
                     " · ЛМ в контроллере " + (proof.ControllerTarget ?? string.Empty) +

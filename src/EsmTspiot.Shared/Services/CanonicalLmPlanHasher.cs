@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -116,6 +117,8 @@ namespace EsmTspiot.Shared.Services
                         item == null ? null : item.ExpectedManifestSha256);
                     if (item != null && item.InstallIfMissing.HasValue)
                         Append(canonical, "msi-lm-install", item.InstallIfMissing.Value ? "1" : "0");
+                    if (item != null && item.DependentClonesSha256 != null)
+                        Append(canonical, "msi-lm-dependent-clones", item.DependentClonesSha256);
                 }
             }
 
@@ -130,6 +133,30 @@ namespace EsmTspiot.Shared.Services
                         Append(canonical, "reset-image", service == null ? null : service.ExpectedImagePath);
                     }
             }
+            return Digest(canonical);
+        }
+
+        public static string ComputeRemovalScope(string moduleHash, IEnumerable<string> serials)
+        {
+            var canonical = new StringBuilder();
+            Append(canonical, "module", moduleHash);
+            var ordered = new List<string>(serials);
+            ordered.Sort(StringComparer.Ordinal);
+            foreach (string serial in ordered) Append(canonical, "reference", serial);
+            return Digest(canonical);
+        }
+
+        public static string ComputeDependentClones(IEnumerable<string> manifestHashes)
+        {
+            var ordered = new List<string>(manifestHashes);
+            ordered.Sort(StringComparer.Ordinal);
+            var canonical = new StringBuilder();
+            foreach (string hash in ordered) Append(canonical, "msi-lm-clone", hash);
+            return Digest(canonical);
+        }
+
+        private static string Digest(StringBuilder canonical)
+        {
             using (SHA256 algorithm = SHA256.Create())
             {
                 byte[] digest = algorithm.ComputeHash(Encoding.UTF8.GetBytes(canonical.ToString()));
@@ -215,6 +242,8 @@ namespace EsmTspiot.Shared.Services
                 ? null
                 : confirmation.ManagedStateFingerprint.Sha256);
             Append(canonical, "warning-accepted", confirmation != null && confirmation.RetainedEsmWarningAccepted ? "1" : "0");
+            if (confirmation != null && confirmation.RemovalScopeSha256 != null)
+                Append(canonical, "removal-scope", confirmation.RemovalScopeSha256);
         }
 
         private static void AppendCleanup(StringBuilder canonical, LmCleanupConfirmation confirmation)

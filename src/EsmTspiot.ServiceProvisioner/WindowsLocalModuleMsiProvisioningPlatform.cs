@@ -271,6 +271,8 @@ namespace EsmTspiot.ServiceProvisioner
                 FirewallPresent = firewallPresent,
                 FirewallMatches = firewallMatches,
                 Running = running,
+                PartiallyRunning = running && (api == null || database == null ||
+                    api.State != WindowsServiceState.Running || database.State != WindowsServiceState.Running),
                 Ready = ready,
                 AutomaticStart = automaticStart,
                 ApiStartMode = api == null
@@ -497,7 +499,8 @@ namespace EsmTspiot.ServiceProvisioner
                 Layout(request, manifest),
                 manifest.OwnershipNonce,
                 request.RemoteAddress,
-                LocalModuleServerKey.IsServerKey(request.Inn));
+                LocalModuleServerKey.IsServerKey(request.Inn),
+                manifest.FirewallRuleHash);
         }
 
         public LocalModuleStartModeAdjustment EnsureAutomaticStart(

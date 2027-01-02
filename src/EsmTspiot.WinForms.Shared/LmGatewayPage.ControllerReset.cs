@@ -12,7 +12,7 @@ namespace EsmTspiot.WinForms.Shared
 {
     public sealed partial class LmGatewayPage
     {
-        private readonly AntdUI.Button _resetControllersButton = new AntdUI.Button();
+        private readonly OperatorButton _resetControllersButton = new OperatorButton();
 
         private Task ConfirmAndResetControllersAsync()
         {

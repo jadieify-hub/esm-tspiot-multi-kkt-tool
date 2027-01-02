@@ -310,6 +310,11 @@ namespace EsmTspiot.ServiceProvisioner
                     result.Add("Порт повторяется в плане MSI ЛМ.");
                 if (!ensure && item.InstallIfMissing.HasValue)
                     result.Add("Разрешение установки допустимо только при подготовке ЛМ.");
+                if (item.DependentClonesSha256 != null &&
+                    (item.CloneOrdinal != 0 || !CanonicalLmPlanHasher.IsWellFormedSha256(item.DependentClonesSha256) ||
+                     (request.Operation != LmServiceOperation.RemoveMsiLocalModule &&
+                      request.Operation != LmServiceOperation.RemoveAllMsiLocalModules)))
+                    result.Add("Список зависимых служб допустим только при снятии базового ЛМ.");
                 if (ensure && item.InstallIfMissing == true && (request.LocalModuleInstallerSelection == null ||
                     !request.LocalModuleInstallerSelection.InstallationConfirmed))
                     result.Add("Установка ЛМ требует подтверждения выбранного MSI.");
@@ -557,7 +562,10 @@ namespace EsmTspiot.ServiceProvisioner
                 result.Add(
                     "Не задан отпечаток показанного управляемого состояния.");
             }
-            if (legacy &&
+            if (confirmation.RemovalScopeSha256 != null &&
+                !CanonicalLmPlanHasher.IsWellFormedSha256(confirmation.RemovalScopeSha256))
+                result.Add("Неверный отпечаток состава удаления.");
+            if ((legacy || confirmation.RemovalScopeSha256 != null) &&
                 (confirmation.GrpcPort < 1 ||
                  confirmation.GrpcPort > 65535 ||
                  confirmation.RestPort < 1 ||

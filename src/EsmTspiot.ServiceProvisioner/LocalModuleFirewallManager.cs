@@ -18,7 +18,8 @@ namespace EsmTspiot.ServiceProvisioner
             LocalModuleInstalledLayout layout,
             string ownershipId,
             string remoteAddress,
-            bool allProfiles = false)
+            bool allProfiles = false,
+            string expectedFieldHash = null)
         {
             if (layout == null) throw new ArgumentNullException("layout");
             if (!layout.ErtsDiscovered)
@@ -31,6 +32,8 @@ namespace EsmTspiot.ServiceProvisioner
                 layout.ApiPort,
                 remoteAddress,
                 allProfiles);
+            if (!string.IsNullOrEmpty(expectedFieldHash) && expected.ExpectedFieldHash != expectedFieldHash)
+                throw new InvalidDataException("Параметры сетевого правила отличаются от сохранённых.");
             WindowsFirewallRuleRecord existing =
                 _firewall.FindByName(expected.RuleName);
             if (existing != null)

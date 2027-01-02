@@ -13,26 +13,40 @@ namespace EsmTspiot.WinForms.Shared
 {
     public sealed partial class LmGatewayPage
     {
-        private readonly AntdUI.Button _showServiceOperationsButton = new AntdUI.Button();
-        private readonly AntdUI.Button _showDetailsButton = new AntdUI.Button();
-        private readonly AntdUI.Button _initializeLmButton = new AntdUI.Button();
-        private readonly AntdUI.Button _checkGismtButton = new AntdUI.Button();
-        private readonly AntdUI.Button _serviceCancelButton = new AntdUI.Button();
+        private readonly OperatorButton _showServiceOperationsButton = new OperatorButton();
+        private readonly OperatorButton _showDetailsButton = new OperatorButton();
+        private readonly OperatorButton _initializeLmButton = new OperatorButton();
+        private readonly OperatorButton _checkGismtButton = new OperatorButton();
+        private readonly OperatorButton _serviceCancelButton = new OperatorButton();
         private Form _serviceOperationsWindow;
         private readonly Panel _serviceOperations = new Panel();
-        private readonly AntdUI.Button _showOverviewResult = new AntdUI.Button();
-        private readonly AntdUI.Button _saveOverviewLm = new AntdUI.Button();
-        private readonly AntdUI.Button _applyOverviewLm = new AntdUI.Button();
+        private readonly OperatorButton _showOverviewResult = new OperatorButton();
+        private readonly OperatorButton _saveOverviewLm = new OperatorButton();
+        private readonly OperatorButton _applyOverviewLm = new OperatorButton();
         private readonly TableLayoutPanel _overviewEditorHost = new TableLayoutPanel();
         private readonly Panel _overviewEditorPanel = new Panel();
         private FlowLayoutPanel _overviewActions;
         private LmSetupEditor _overviewLmEditor;
-        private readonly Dictionary<string, KeyValuePair<LmGatewayKkt, string>> _lastLmStates =
-            new Dictionary<string, KeyValuePair<LmGatewayKkt, string>>(StringComparer.Ordinal);
+        private sealed class LmReading
+        {
+            internal LmGatewayKkt Kkt;
+            internal string Context;
+            internal string Target;
+            internal string Controller;
+            internal string State;
+        }
+
+        private readonly Dictionary<string, LmReading> _lastLmStates =
+            new Dictionary<string, LmReading>(StringComparer.Ordinal);
+        private LmReading _diagnosing;
         private LmGatewayKkt _overviewEditTarget;
         private string _overviewEditUrl;
         private readonly Label _selectionSummary = new Label();
         private readonly Label _selectionCaption = new Label();
+        private readonly Label _chosenAddress = new Label();
+        private readonly Label _recordedAddress = new Label();
+        private readonly Label _controllerAddress = new Label();
+        private readonly Label _observedAddress = new Label();
         private readonly KktSelectionReport _selectionReport;
         internal event Action KktSelectionChanged;
 
@@ -71,6 +85,7 @@ namespace EsmTspiot.WinForms.Shared
             _lastInventoryRead = null;
             _serviceFreshness.Text = string.Empty;
             _lastLmStates.Clear();
+            _diagnosing = null;
             _lastConfirmed.Clear();
             _guidedChecks.Clear();
             ++_guidedRevision;
@@ -84,6 +99,7 @@ namespace EsmTspiot.WinForms.Shared
             _currentDiscovery = null;
             _hasLoaded = false;
             _selectionReport.Clear();
+            _markContexts.Clear();
             _grid.Rows.Clear();
             _statusLabel.Text = "Адрес ЕСМ изменён. Обновите данные касс.";
             UpdateActionState();
@@ -112,7 +128,7 @@ namespace EsmTspiot.WinForms.Shared
             _applyOverviewLm.Height = 29;
             _applyOverviewLm.Name = "overview-lm-apply";
             _applyOverviewLm.Click += async delegate { await ApplyOverviewLmAsync(true); };
-            var close = new AntdUI.Button { Name = "overview-lm-close" };
+            var close = new OperatorButton { Name = "overview-lm-close" };
             ConfigureButton(close, "Закрыть");
             close.Click += delegate { DisposeOverviewLmEditor(); UpdateActionState(); };
             actions.Controls.Add(_saveOverviewLm);
@@ -185,7 +201,7 @@ namespace EsmTspiot.WinForms.Shared
             string problem;
             _saveOverviewLm.Enabled = _applyOverviewLm.Enabled = _overviewLmEditor.TryReadValues(out endpoints, out credentials, out problem);
             LmSetupEditor.ClearCredentials(credentials);
-            _selectionActionHintLabel.Text = problem ?? "Сохранённый выбор применится при следующей автоматической настройке.";
+            _selectionActionHintLabel.Text = problem ?? "Выбор применится при следующей автонастройке.";
         }
 
         private async Task ApplyOverviewLmAsync(bool apply)
@@ -260,7 +276,11 @@ namespace EsmTspiot.WinForms.Shared
                     if (!SelectOverviewKkt(serial))
                         throw new InvalidOperationException("ККТ " + serial + " отсутствует в обзоре или её регистрация не подтверждена.");
                 }
+                var request = new LmReading { Kkt = SelectedKkt };
+                request.Context = MarkContext(request.Kkt);
+                _diagnosing = request;
                 LmGatewayKkt selected = await ReadDiagnosticKktAsync(baseUrl, serial, cancellation);
+                RequireCurrentDiagnosis(request, selected);
                 LmGatewayTarget expected;
                 _appliedLmTargets.TryGetValue(serial, out expected);
                 string expectedTarget = expected == null ? GuidedTarget(selected)
@@ -272,6 +292,9 @@ namespace EsmTspiot.WinForms.Shared
                 LmGatewayReadbackObservation observation = await ReadDisplayedModuleAsync(baseUrl, selected,
                     expectedTarget,
                     cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                if (IsDisposed || Disposing) return;
+                RequireCurrentDiagnosis(request, selected);
                 TraceDecision("Диагностика ККТ: итог; " + TraceKktCom(selected) +
                     " · ожидался ЛМ " + expectedTarget +
                     " · фактически ЛМ " + (observation.LmAddress ?? string.Empty) + ":" + (observation.LmPort ?? string.Empty) +
@@ -282,21 +305,34 @@ namespace EsmTspiot.WinForms.Shared
                     " · конфигурация ЛМ=" + observation.HasLmConfiguration +
                     " · " + SensitiveDataMasker.Mask(observation.Details));
                 var text = new StringBuilder();
-                text.AppendLine("ККТ " + serial + " · ИНН " + selected.KktInn);
+                text.AppendLine("ККТ " + serial + " · ФН " + selected.FnSerial + " · ИНН " + selected.KktInn);
                 text.AppendLine("ЕСМ доступен. ККТ зарегистрирована.");
+                string saved;
+                if (ControllerDiffers(serial, observation.VerifiedController, out saved))
+                    text.AppendLine("Контроллер отличается. Сверьте адрес в ЕСМ.");
+                if (!string.IsNullOrEmpty(saved))
+                    text.AppendLine("Контроллер по учёту: " + saved);
+                if (!string.IsNullOrEmpty(observation.VerifiedController))
+                    text.AppendLine("Проверен контроллер: " + observation.VerifiedController);
                 text.AppendLine(SensitiveDataMasker.Mask(observation.Details));
-                string observed = observation.Details;
-                if (observation.IdentityMatches && !string.IsNullOrWhiteSpace(observation.LmStatus))
-                    observed = observation.LmStatus + (string.IsNullOrEmpty(observation.LmAddress)
-                        ? string.Empty : " · " + observation.LmAddress + ":" + observation.LmPort);
                 report = text.ToString();
                 RecordGuidedCheck(selected, observation);
-                RecordLmState(selected, observation);
-                _selectionReport.Record(serial, "Диагностика ЛМ", observed, report);
+                RecordLmState(selected, observation, expectedTarget);
+                _selectionReport.Record(serial, "Диагностика ЛМ", ObservedModuleState(observation), report,
+                    checkedTarget: _lastLmStates[serial].Target);
                 _statusLabel.Text = "Диагностика ККТ " + serial + " завершена.";
                 Log(report + Environment.NewLine);
             }, "Диагностика выбранной ККТ " + serial + "...");
+            _diagnosing = null;
             return report ?? (IsDisposed || Disposing ? null : _statusLabel.Text);
+        }
+
+        private void RequireCurrentDiagnosis(LmReading request, LmGatewayKkt fresh)
+        {
+            if (_diagnosing == request && SameRegisteredKkt(request.Kkt, fresh) &&
+                SameRegisteredKkt(request.Kkt, SelectedKkt) && request.Context == MarkContext(fresh)) return;
+            InvalidateLmReading(request.Kkt.KktSerial);
+            throw new InvalidOperationException("Касса или маршрут изменились. Обновите список и повторите диагностику ЛМ.");
         }
 
         private async Task RefreshLmStatesAsync(string url, LmGatewayDiscovery discovery,
@@ -304,19 +340,21 @@ namespace EsmTspiot.WinForms.Shared
         {
             if (FmuApiMode) return;
             var reads = new List<Task<LmGatewayReadbackObservation>>();
-            var kkts = new List<LmGatewayKkt>();
+            var requests = new List<LmReading>();
             foreach (var kkt in discovery.Items)
             {
                 if (!kkt.RegistrationConfirmed) continue;
-                kkts.Add(kkt);
-                reads.Add(ReadDisplayedModuleAsync(url, kkt, GuidedTarget(kkt), cancellation));
+                string target = GuidedTarget(kkt);
+                requests.Add(new LmReading { Kkt = kkt, Target = target, Context = MarkContext(kkt) });
+                reads.Add(ReadDisplayedModuleAsync(url, kkt, target, cancellation));
             }
             var observations = await Task.WhenAll(reads);
             cancellation.ThrowIfCancellationRequested();
             if (IsDisposed || Disposing || (background && LiveReadInterrupted()) ||
                 url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
-            for (int i = 0; i < kkts.Count; i++)
-                RecordLmState(kkts[i], observations[i], false);
+            for (int i = 0; i < requests.Count; i++)
+                if (requests[i].Context == MarkContext(requests[i].Kkt))
+                    RecordLmState(requests[i].Kkt, observations[i], requests[i].Target, false);
         }
 
         private async Task<LmGatewayReadbackObservation> ReadDisplayedModuleAsync(string url, LmGatewayKkt kkt,
@@ -348,21 +386,45 @@ namespace EsmTspiot.WinForms.Shared
             return state;
         }
 
-        private void RecordLmState(LmGatewayKkt kkt, LmGatewayReadbackObservation observation, bool updateRow = true)
+        private void RecordLmState(LmGatewayKkt kkt, LmGatewayReadbackObservation observation,
+            string target = null, bool updateRow = true)
         {
-            string state = ObservedModuleState(observation) + " · проверено в " + DateTime.Now.ToString("HH:mm:ss");
-            _lastLmStates[kkt.KktSerial] = new KeyValuePair<LmGatewayKkt, string>(kkt, state);
+            if (string.IsNullOrEmpty(target) && observation.IdentityMatches && !string.IsNullOrEmpty(observation.LmAddress))
+                target = observation.LmAddress + ":" + observation.LmPort;
+            string state = ObservedModuleState(observation) + " · " + DateTime.Now.ToString("HH:mm:ss");
+            _lastLmStates[kkt.KktSerial] = new LmReading {
+                Kkt = CopyKktForPlanning(kkt), State = state, Target = string.IsNullOrEmpty(target) ? "через ЕСМ" : target,
+                Controller = observation.VerifiedController,
+                Context = updateRow ? MarkContext(kkt) : null
+            };
             if (!updateRow) return;
             foreach (DataGridViewRow row in _grid.Rows)
-                if (string.Equals(Convert.ToString(row.Cells["KktSerial"].Value), kkt.KktSerial, StringComparison.Ordinal))
+            {
+                var item = row.Tag as LmGatewayGridRow;
+                if (item != null && item.SessionRow != null && SameRegisteredKkt(kkt, item.SessionRow.Kkt))
                     row.Cells["LmObservedState"].Value = state;
+            }
         }
 
         private string LastObservedLmState(LmGatewayKkt kkt)
         {
-            KeyValuePair<LmGatewayKkt, string> last;
-            return _lastLmStates.TryGetValue(kkt.KktSerial, out last) && SameRegisteredKkt(last.Key, kkt)
-                ? last.Value : "Не проверено";
+            LmReading last;
+            return _lastLmStates.TryGetValue(kkt.KktSerial, out last) && SameRegisteredKkt(last.Kkt, kkt)
+                ? last.State : "Не проверено";
+        }
+
+        private void InvalidateLmReading(string serial)
+        {
+            if (_diagnosing != null && _diagnosing.Kkt.KktSerial == serial) _diagnosing = null;
+            _selectionReport.InvalidateDiagnosis(serial);
+            if (!_lastLmStates.Remove(serial)) return;
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                var item = row.Tag as LmGatewayGridRow;
+                if (item != null && item.SessionRow != null && item.SessionRow.Kkt.KktSerial == serial)
+                    row.Cells["LmObservedState"].Value = "Не проверено";
+            }
+            UpdateSelectionSummary();
         }
 
         private string DirectCheckAddress(LmGatewayDiscoveryIssue issue)
@@ -405,7 +467,10 @@ namespace EsmTspiot.WinForms.Shared
                         " · адрес " + address + " · состояние " + SensitiveDataMasker.Mask(state) +
                         " · привязка через ЕСМ не проверялась.");
                     string report = "API ЛМ " + address + " · " + state + ". Привязка через ЕСМ не проверялась.";
-                    _selectionReport.Record(issue.InstanceId, "Прямая проверка ЛМ", report, report);
+                    if (_grid.CurrentRow == null || _grid.CurrentRow.Tag != issue || DirectCheckAddress(issue) != address)
+                        throw new InvalidOperationException("Касса или адрес изменились. Повторите проверку.");
+                    _selectionReport.Record(issue.InstanceId, "Прямая проверка ЛМ", report, report,
+                        checkedTarget: address);
                     _statusLabel.Text = report;
                     Log(report + Environment.NewLine);
                 }, "Проверяем ЛМ " + address + "…");
@@ -482,7 +547,7 @@ namespace EsmTspiot.WinForms.Shared
                     if (observation != null)
                     {
                         observation = await ReadBoundModuleAsync(baseUrl, selected, target, cancellation, esm: observation);
-                        RecordLmState(selected, observation);
+                        RecordLmState(selected, observation, target);
                         RecordGuidedCheck(selected, observation);
                         message = "ЕСМ принял запрос. " + observation.Details;
                     }
@@ -499,7 +564,7 @@ namespace EsmTspiot.WinForms.Shared
                 });
                 string report = title + " · ККТ " + kkt.KktSerial + Environment.NewLine + result;
                 summary = InitializationSummary(initResponse);
-                _selectionReport.Record(kkt.KktSerial, title, summary, report);
+                _selectionReport.Record(kkt.KktSerial, title, summary, report, checkedTarget: target);
                 _statusLabel.Text = "ККТ " + kkt.KktSerial + " · " + result;
                 Log(report + Environment.NewLine);
             }, title + " · ККТ " + kkt.KktSerial + "…");
@@ -536,8 +601,73 @@ namespace EsmTspiot.WinForms.Shared
             return "ЕСМ отклонил запрос (HTTP " + response.StatusCode + "). Откройте подробности.";
         }
 
+        private readonly Dictionary<string, string> _markContexts = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        private string MarkContext(LmGatewayKkt kkt)
+        {
+            string serial = kkt.KktSerial;
+            string controller;
+            _savedControllerEndpoints.TryGetValue(serial, out controller);
+            string selected = null;
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                var context = row.Tag as LmGatewayGridRow;
+                if (context == null || context.SessionRow == null || context.SessionRow.Kkt.KktSerial != serial) continue;
+                selected = Convert.ToString(row.Cells["DesiredLmEndpoint"].Value);
+                break;
+            }
+            return "ФН: " + kkt.FnSerial + " · ИНН: " + kkt.KktInn + "\r\nID: " + kkt.InstanceId +
+                " · ЕСМ: " + (_baseUrlProvider() ?? "").Trim().TrimEnd('/') +
+                "\r\nПорты ЕСМ / ПО / ДККТ: " + kkt.Port + " / " + kkt.SoftPort + " / " + kkt.DkktPort +
+                "\r\nВыбранный ЛМ: " + selected + "\r\nПрименённый ЛМ: " + DescribeAppliedLmTarget(serial) +
+                "\r\nКонтроллер: " + (controller ?? "Не подтверждён");
+        }
+
+        private void InvalidateMark(string serial)
+        {
+            if (!_markContexts.Remove(serial)) return;
+            _selectionReport.InvalidateMark(serial);
+            GuidedCheck check;
+            if (_guidedChecks.TryGetValue(serial, out check))
+            {
+                check.Mark = check.MarkDetails = null;
+                check.MarkFailed = false;
+            }
+            if (_statusLabel.Text.StartsWith("ККТ " + serial + " · связь с ЧЗ", StringComparison.Ordinal))
+                _statusLabel.Text = "ККТ " + serial + " · результат неактуален. Проверьте марку заново.";
+        }
+
+        private void CheckMarkContexts(LmGatewayDiscovery discovery)
+        {
+            if (discovery == null) return;
+            var serials = new HashSet<string>(_markContexts.Keys, StringComparer.Ordinal);
+            serials.UnionWith(_lastLmStates.Keys);
+            if (_diagnosing != null) serials.Add(_diagnosing.Kkt.KktSerial);
+            foreach (string serial in serials)
+            {
+                LmGatewayKkt found = null;
+                foreach (var kkt in discovery.Items)
+                    if (kkt.RegistrationConfirmed && kkt.KktSerial == serial)
+                    {
+                        if (found != null) { found = null; break; }
+                        found = kkt;
+                    }
+                string context = found == null ? null : MarkContext(found);
+                string mark;
+                if (_markContexts.TryGetValue(serial, out mark) && context != mark) InvalidateMark(serial);
+                LmReading last;
+                if (_diagnosing != null && _diagnosing.Kkt.KktSerial == serial && _diagnosing.Context != context)
+                    _diagnosing = null;
+                if (!_lastLmStates.TryGetValue(serial, out last)) continue;
+                if (!SameRegisteredKkt(last.Kkt, found) || last.Context != null && last.Context != context)
+                    InvalidateLmReading(serial);
+                else last.Context = context;
+            }
+        }
+
         private Task CheckGismtForKktAsync(LmGatewayKkt selected)
         {
+            if (_running || _hostBusy) return Task.FromResult(0);
             ++_guidedRevision;
             string serial = selected.KktSerial;
             TraceEnvironmentOnce();
@@ -546,6 +676,8 @@ namespace EsmTspiot.WinForms.Shared
             return RunOperationAsync(async delegate(CancellationToken cancellation)
             {
                 string baseUrl = ValidateAndReadBaseUrl();
+                string destination = MarkContext(selected);
+                _markContexts[serial] = destination;
                 string result;
                 try
                 {
@@ -562,7 +694,9 @@ namespace EsmTspiot.WinForms.Shared
                     TraceDecision("Проверка марки: ошибка подключения/выполнения; " + TraceKktCom(selected) +
                         " · " + SensitiveDataMasker.Mask(ex.Message));
                 }
-                string report = "Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result;
+                if (IsDisposed || Disposing) return;
+                string report = "Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result +
+                    Environment.NewLine + destination;
                 TraceDecision("Проверка марки: итог; " + TraceKktCom(selected) +
                     " · " + (result.StartsWith("ЕСМ вернул онлайн-ответ ГИС МТ.", StringComparison.Ordinal)
                         ? "получен онлайн-ответ ГИС МТ"
@@ -570,6 +704,14 @@ namespace EsmTspiot.WinForms.Shared
                         : result.Contains("(офлайн)") ? "ответил только ЛМ"
                         : "связь не подтверждена") +
                     " · " + SensitiveDataMasker.Mask(result) + ".");
+                Log("Проверка связи с ЧЗ · ККТ " + serial + Environment.NewLine + result + Environment.NewLine);
+                CheckMarkContexts(_currentDiscovery);
+                if (!_markContexts.ContainsKey(serial) || destination != MarkContext(selected))
+                {
+                    InvalidateMark(serial);
+                    _statusLabel.Text = "ККТ " + serial + " · результат неактуален. Проверьте марку заново.";
+                    return;
+                }
                 GuidedCheck check;
                 if (_guidedChecks.TryGetValue(serial, out check) && SameRegisteredKkt(selected, check.Kkt))
                 {
@@ -579,9 +721,8 @@ namespace EsmTspiot.WinForms.Shared
                         "   ·   " + DateTime.Now.ToString("HH:mm:ss");
                     check.MarkDetails = "\r\n\r\n" + check.Mark + "\r\n" + report;
                 }
-                _selectionReport.Record(serial, "Проверка связи с ЧЗ", result, report);
-                _statusLabel.Text = "Связь с ЧЗ · " + SensitiveDataMasker.Mask(result);
-                Log(report + Environment.NewLine);
+                _selectionReport.Record(serial, "Проверка связи с ЧЗ", result, report, true);
+                _statusLabel.Text = "ККТ " + serial + " · связь с ЧЗ · " + SensitiveDataMasker.Mask(result);
             }, "Проверка связи с ЧЗ для ККТ " + serial + "...");
         }
 
@@ -611,14 +752,7 @@ namespace EsmTspiot.WinForms.Shared
                     TraceDecision("VCOM: ККТ не найдена в dkktList; " + TraceKktCom(selected) +
                         " · требуется повторное подключение.");
                     cancellation.ThrowIfCancellationRequested();
-                    string staleSerial = selected.KktSerial ?? string.Empty;
-                    IKktConnectionLease stale;
-                    if (_connectedKkts.TryGetValue(staleSerial, out stale))
-                    {
-                        _connectedKkts.Remove(staleSerial);
-                        stale.Dispose();
-                        TraceDecision("VCOM освобождён точечно: ККТ " + staleSerial + "; соседние подключения сохранены.");
-                    }
+                    ReleaseKktConnection(selected.KktSerial ?? string.Empty);
                     TraceDecision("VCOM: ККТ не удерживается — поиск через драйвер АТОЛ; " +
                         TraceKktCom(selected) + ".");
                     _statusLabel.Text = "Подключаем ККТ " + selected.KktSerial + " через драйвер АТОЛ…";
@@ -686,14 +820,66 @@ namespace EsmTspiot.WinForms.Shared
             return false;
         }
 
+        private bool ControllerDiffers(string serial, string verified, out string saved)
+        {
+            return _savedControllerEndpoints.TryGetValue(serial, out saved) &&
+                !string.IsNullOrEmpty(saved) && !string.IsNullOrEmpty(verified) &&
+                !string.Equals(verified, saved, StringComparison.OrdinalIgnoreCase);
+        }
+
         private void UpdateSelectionSummary()
         {
             var selected = GetSelectedSessionRow();
             var row = _grid.CurrentRow;
             var issue = row == null ? null : row.Tag as LmGatewayDiscoveryIssue;
-            _selectionReport.Select(issue != null ? issue.InstanceId : selected == null ? null : selected.Kkt.KktSerial,
-                row == null ? null : Convert.ToString(row.Cells["DesiredLmEndpoint"].Value),
-                row == null ? null : Convert.ToString(row.Cells["ControllerEndpoint"].Value));
+            string serial = issue != null ? issue.InstanceId : selected == null ? null : selected.Kkt.KktSerial;
+            string chosen = row == null ? null : Convert.ToString(row.Cells["DesiredLmEndpoint"].Value);
+            string controller = row == null ? null : Convert.ToString(row.Cells["ControllerEndpoint"].Value);
+            var item = row == null ? null : row.Tag as LmGatewayGridRow;
+            bool? same = item == null ? null : item.MatchesSaved;
+            bool stale = _esmDataStale || _serviceInventoryStale;
+            string title = null;
+            _selectionSummary.ForeColor = OperatorTheme.Ink;
+            if (string.IsNullOrEmpty(serial))
+            {
+                _chosenAddress.Text = _recordedAddress.Text = _observedAddress.Text = _controllerAddress.Text = "";
+            }
+            else
+            {
+                string fn = selected != null ? selected.Kkt.FnSerial :
+                    issue.LastKnown == null ? null : issue.LastKnown.Fn;
+                LmReading last = null;
+                bool observed = selected != null && !FmuApiMode && _lastLmStates.TryGetValue(serial, out last) &&
+                    SameRegisteredKkt(last.Kkt, selected.Kkt);
+                string verified = observed ? last.Controller : null;
+                string saved;
+                bool different = ControllerDiffers(serial, verified, out saved);
+                string status = stale ? "Данные устарели" : issue != null ? "Регистрация не подтверждена" :
+                    FmuApiMode ? "Режим FMU-API" : same == false ? "Адреса ЛМ различаются" :
+                    different ? "Контроллер отличается" :
+                    same == true ? "Адрес ЛМ совпадает" : "Адрес ЛМ не подтверждён";
+                title = status + " · ККТ " + serial + (string.IsNullOrEmpty(fn) ? "" :
+                    (issue == null ? " · ФН " : " · ранее ФН ") + fn);
+                if (same == false || different || issue != null || stale) _selectionSummary.ForeColor = OperatorTheme.Warning;
+                _chosenAddress.Text = "Выбрано   " + (string.IsNullOrEmpty(chosen) ? "не указано" : chosen);
+                _recordedAddress.Text = "В учёте   " + (FmuApiMode ? "не применяется" : DescribeAppliedLmTarget(serial));
+                _controllerAddress.ForeColor = different ? OperatorTheme.Warning : OperatorTheme.Ink;
+                _controllerAddress.Text = FmuApiMode ? "Контроллер не применяется" :
+                    !string.IsNullOrEmpty(verified) ? (stale ? "Ранее" : "Проверен") + " контроллер   " + verified :
+                    "Контроллер по учёту   " + (string.IsNullOrEmpty(controller) ? "не подтверждён" : controller);
+                if (issue != null)
+                    _observedAddress.Text = issue.DkktUnavailable ? "ДККТ недоступен (2003)" : "Связь не проверена";
+                else if (FmuApiMode) _observedAddress.Text = "Готовность ЛМ проверяется отдельно";
+                else if (observed)
+                    _observedAddress.Text = (stale ? "Ранее · " : "") + last.State + " · " + last.Target;
+                else _observedAddress.Text = "Состояние ЛМ не проверено";
+                if (!_running && !_hostBusy && !FmuApiMode && !stale)
+                {
+                    if (different) _selectionActionHintLabel.Text = "Сверьте контроллер. В учёте " + saved + ".";
+                    else if (same == false) _selectionActionHintLabel.Text = "«Диагностика ЛМ» проверит адрес из учёта.";
+                }
+            }
+            _selectionReport.Select(serial, chosen, controller, title);
         }
 
         internal string DescribeAppliedLmTarget(string serial)

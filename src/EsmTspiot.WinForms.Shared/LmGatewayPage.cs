@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
@@ -107,7 +107,9 @@ namespace EsmTspiot.WinForms.Shared
             cancellation.ThrowIfCancellationRequested();
             if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
 
-            if (_grid.Visible && discovery != null && discovery.IsSuccessful)
+            bool fresh = discovery != null && discovery.IsSuccessful;
+            if (fresh) CheckMarkContexts(discovery);
+            if (_grid.Visible && fresh)
             {
                 await RefreshLmStatesAsync(url, discovery, cancellation, true);
                 if (LiveReadInterrupted() || url != (_baseUrlProvider() ?? string.Empty).Trim()) return;
@@ -138,7 +140,6 @@ namespace EsmTspiot.WinForms.Shared
                 _lastLocalRead = DateTime.Now;
             }
 
-            bool fresh = discovery != null && discovery.IsSuccessful;
             if (fresh)
             {
                 AcceptInventory(discovery);
@@ -461,7 +462,7 @@ namespace EsmTspiot.WinForms.Shared
                     _cancellation = null;
                 }
                 _running = false;
-                if (raiseOperationState)
+                if (raiseOperationState && !IsDisposed && !Disposing)
                 {
                     RaiseOperationStateChanged(false);
                 }
@@ -482,33 +483,58 @@ namespace EsmTspiot.WinForms.Shared
             return discovery;
         }
 
-        private async Task ReadUnavailableCardsAsync(string url, LmGatewayDiscovery discovery, CancellationToken cancellation)
+        private KktConnectionIdentity ReleaseKktConnection(string serial)
         {
-            if (_connectedKkts.Count != 0 || KktConnections == null || !new Uri(url).IsLoopback) return;
+            IKktConnectionLease lease;
+            if (!_connectedKkts.TryGetValue(serial, out lease)) return null;
+            var identity = lease.Identity;
+            _connectedKkts.Remove(serial);
+            lease.Dispose();
+            TraceDecision("VCOM освобождён точечно: ККТ " + serial + "; соседние подключения сохранены.");
+            return identity;
+        }
+
+        private async Task ReadUnavailableCardsAsync(string url, LmGatewayDiscovery discovery,
+            CancellationToken cancellation, bool refreshHeld = false)
+        {
+            bool targeted = _connectedKkts.Count != 0;
+            if ((targeted && !refreshHeld) || KktConnections == null || !new Uri(url).IsLoopback) return;
             var missing = new Dictionary<string, LmGatewayDiscoveryIssue>(StringComparer.Ordinal);
             foreach (var issue in discovery.Issues)
-                if (issue.DkktUnavailable) missing[issue.InstanceId] = issue;
+                if (issue.DkktUnavailable && (!targeted || _connectedKkts.ContainsKey(issue.InstanceId)))
+                    missing[issue.InstanceId] = issue;
             if (missing.Count == 0) return;
 
             _statusLabel.Text = "Проверяем ККТ через драйвер АТОЛ…";
             TraceDecision("VCOM-проверка недоступных ККТ (2003): " +
                 string.Join(", ", new List<string>(missing.Keys).ToArray()));
             var coordinator = new SequentialKktRegistrationCoordinator(_apiClient, KktConnections);
-            var scan = await coordinator.DiscoverAsync(url, null, cancellation, async device =>
+            Func<DkktDeviceInfo, Task> confirm = async device =>
             {
                 LmGatewayDiscoveryIssue issue;
                 if (!missing.TryGetValue(device.KktSerial, out issue)) return;
                 var read = await _discoveryWorkflow.DiscoverAsync(url, null, cancellation, device.KktSerial);
-                if (read.Items.Count != 1) return;
-                var item = read.Items[0];
-                if (!item.RegistrationConfirmed || item.KktSerial != device.KktSerial ||
-                    item.KktInn != device.KktInn || item.FnSerial != device.FnSerial || item.Port != issue.Instance.Port) return;
+                var item = read.Items.Count == 1 ? read.Items[0] : null;
+                if (item == null || !item.RegistrationConfirmed || item.KktSerial != device.KktSerial ||
+                    item.KktInn != device.KktInn || item.FnSerial != device.FnSerial || item.Port != issue.Instance.Port ||
+                    (targeted && (item.InstanceId != issue.InstanceId || item.SoftPort != issue.Instance.SoftPort ||
+                        item.DkktPort != issue.Instance.DkktPort)))
+                {
+                    if (targeted) throw new InvalidOperationException("Регистрация ККТ изменилась. Повторите поиск.");
+                    return;
+                }
                 discovery.Issues.Remove(issue);
                 discovery.Items.Add(item);
                 Log("ККТ " + device.KktSerial + " · регистрация подтверждена ЕСМ через VCOM.\r\n");
-            });
-            if (!scan.IsValid)
+            };
+            foreach (string serial in targeted ? new List<string>(missing.Keys) : new List<string> { null })
             {
+                cancellation.ThrowIfCancellationRequested();
+                var held = targeted ? ReleaseKktConnection(serial) : null;
+                var scan = await coordinator.DiscoverAsync(url, null, cancellation, confirm, serial,
+                    targeted ? (Action<IKktConnectionLease>)KeepKktConnected : null, _connectedKkts.Values,
+                    held == null ? null : held.PortName);
+                if (scan.IsValid) continue;
                 TraceDecision("VCOM-проверка не подтвердила ККТ: " +
                     SensitiveDataMasker.Mask(scan.ErrorMessage));
                 Log("Проверка VCOM: " + SensitiveDataMasker.Mask(scan.ErrorMessage) + "\r\n");
@@ -540,18 +566,9 @@ namespace EsmTspiot.WinForms.Shared
                 throw new InvalidOperationException(discovery.ErrorMessage);
             }
 
-            if (checkDriver)
-            {
-                // User refresh after USB loss must be able to rebuild the VCOM map.
-                if (readLmStates)
-                    foreach (var issue in discovery.Issues)
-                        if (issue.DkktUnavailable && _connectedKkts.ContainsKey(issue.InstanceId))
-                        {
-                            ReleaseKktConnections();
-                            break;
-                        }
-                await ReadUnavailableCardsAsync(baseUrl, discovery, cancellationToken);
-            }
+            // A saved LM assignment may reject a changed registration before the rows can be rebuilt.
+            CheckMarkContexts(discovery);
+            if (checkDriver) await ReadUnavailableCardsAsync(baseUrl, discovery, cancellationToken, readLmStates);
             if (readLmStates) await RefreshLmStatesAsync(baseUrl, discovery, cancellationToken, false);
             cancellationToken.ThrowIfCancellationRequested();
             if (IsDisposed || Disposing) return;
@@ -718,7 +735,7 @@ namespace EsmTspiot.WinForms.Shared
                     _grid.Rows[rowIndex].Tag = new LmGatewayGridRow(
                         item,
                         removable ?? inventory,
-                        item.Kkt.KktInn, isRemoteLm);
+                        item.Kkt.KktInn, isRemoteLm, matchesSaved);
                     if (item.LastBindingStatus == LmGatewayBindingStatus.BindingVerified)
                     {
                         _grid.Rows[rowIndex].Cells["EsmLinkState"].Style.ForeColor = OperatorTheme.Green;
@@ -831,7 +848,11 @@ namespace EsmTspiot.WinForms.Shared
                     _grid.CurrentCell = _grid.Rows[0].Cells["KktSerial"];
                 }
                 if (top >= 0 && _grid.Rows.Count > 0 && _grid.Visible)
+                {
                     _grid.FirstDisplayedScrollingRowIndex = Math.Min(top, _grid.Rows.Count - 1);
+                    if (rowToSelect >= 0 && !_grid.Rows[rowToSelect].Displayed)
+                        _grid.FirstDisplayedScrollingRowIndex = rowToSelect;
+                }
                 if (left > 0 && _grid.Visible) _grid.HorizontalScrollingOffset = left;
             }
             finally
@@ -839,6 +860,7 @@ namespace EsmTspiot.WinForms.Shared
                 _loadingGrid = false;
             }
 
+            CheckMarkContexts(_currentDiscovery);
             UpdateActionState();
         }
 
@@ -993,7 +1015,10 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (InvokeRequired)
                 {
-                    BeginInvoke(action);
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (!IsDisposed && !Disposing) action();
+                    }));
                 }
                 else
                 {

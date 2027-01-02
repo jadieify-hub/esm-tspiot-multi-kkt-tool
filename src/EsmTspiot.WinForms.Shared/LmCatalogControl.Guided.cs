@@ -61,7 +61,7 @@ namespace EsmTspiot.WinForms.Shared
                 }
                 e.Handled = true;
             };
-            _grid.Columns[0].DefaultCellStyle.Padding = new Padding(21, 4, 1, 4);
+            _grid.Columns[0].DefaultCellStyle.Padding = new Padding(21, 2, 1, 2);
         }
 
         private static Label Caption(string text, bool strong = false)
@@ -87,7 +87,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 1, RowCount = 6 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 24, 36, 0, 25, 24, 38 })
+            foreach (int height in new[] { 20, 31, 0, 22, 20, 35 })
                 root.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
             _connection = Caption("Подключение ЛМ не подтверждено");
             root.Controls.Add(_connection, 0, 0);
@@ -109,6 +109,10 @@ namespace EsmTspiot.WinForms.Shared
             }
             root.Controls.Add(tabs, 0, 1);
             found.Margin = Padding.Empty;
+            found.RowStyles[0].Height = 27;
+            _grid.Margin = Padding.Empty;
+            _grid.ColumnHeadersHeight = _grid.RowTemplate.Height = Math.Max(25, _grid.DefaultCellStyle.Font.Height + 7);
+            _grid.DefaultCellStyle.Padding = new Padding(6, 2, 6, 2);
             found.ColumnCount = 2;
             found.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 142));
             found.SetColumnSpan(_grid, 2);
@@ -272,6 +276,8 @@ namespace EsmTspiot.WinForms.Shared
             _addressAccess.Enabled = !_checking && EnteredAddress().Length > 0;
             _status.Text = _loading ? "Обновляем список…" : _result.IsIncomplete ? "Найдены не все ЛМ" :
                 Entries.Count == 0 ? "Модули не найдены" : "Найдено ЛМ: " + Entries.Count;
+            if (!_loading && _mode == Page.Found && item != null && !string.IsNullOrEmpty(item.Endpoint))
+                _status.Text += " · выбран " + item.Endpoint;
             string title, hint, action;
             bool enabled;
             if (_mode == Page.Install)

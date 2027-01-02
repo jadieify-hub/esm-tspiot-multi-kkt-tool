@@ -359,7 +359,7 @@ namespace EsmTspiot.WinForms.Shared
             internal readonly Label PortError = new Label {
                 Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true, ForeColor = OperatorTheme.Error };
             internal readonly AntdUI.Segmented Placement = new OperatorSegments();
-            internal readonly AntdUI.Button Parameters = new AntdUI.Button { AutoSize = true, Text = "Параметры…" };
+            internal readonly OperatorButton Parameters = new OperatorButton { AutoSize = true, Text = "Параметры…" };
             internal readonly TableLayoutPanel EndpointFields = new TableLayoutPanel {
                 Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
             internal readonly TextBox Host = new TextBox();

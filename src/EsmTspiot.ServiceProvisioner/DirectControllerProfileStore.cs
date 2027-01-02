@@ -22,7 +22,7 @@ namespace EsmTspiot.ServiceProvisioner
         /// Возвращает запомненные lmConfig.url/port штатного контроллера.
         /// Возвращает true, если файл изменён.
         /// </summary>
-        bool RestoreOfficial(DirectControllerManifest manifest);
+        bool RestoreOfficial(DirectControllerManifest manifest, Action beforeWrite);
     }
 
     internal sealed class DirectControllerProfileStore : IDirectControllerProfileStore
@@ -95,7 +95,12 @@ namespace EsmTspiot.ServiceProvisioner
             if (automaticLocal && remembered &&
                 MatchesOfficialTarget(manifest.OfficialLmUrlOriginal,
                     manifest.OfficialLmPortOriginal, url, port, true))
-                return RestoreOfficial(manifest);
+            {
+                bool changed = RestoreValues(manifest, true, null);
+                manifest.OfficialLmUrlOriginal = null;
+                manifest.OfficialLmPortOriginal = null;
+                return changed;
+            }
 
             OfficialConfig config = ReadOfficial();
             if (MatchesOfficialTarget(config.Value(config.UrlLine),
@@ -112,32 +117,32 @@ namespace EsmTspiot.ServiceProvisioner
             return true;
         }
 
-        public bool RestoreOfficial(DirectControllerManifest manifest)
+        public bool RestoreOfficial(DirectControllerManifest manifest, Action beforeWrite = null)
         {
             if (manifest == null) throw new ArgumentNullException("manifest");
             if (string.IsNullOrEmpty(manifest.OfficialLmUrlOriginal)) return false;
+            return RestoreValues(manifest, false, beforeWrite);
+        }
+
+        private bool RestoreValues(DirectControllerManifest manifest, bool explicitAssignment, Action beforeWrite)
+        {
             if (!File.Exists(_officialConfigPath))
                 throw new InvalidDataException("Не найден config.yml штатного контроллера; исходные настройки сохранены для повторного сброса.");
-            bool changed = false;
-            if (File.Exists(_officialConfigPath))
-            {
-                OfficialConfig config = ReadOfficial();
-                if (!string.Equals(config.Value(config.UrlLine),
-                        manifest.OfficialLmUrlOriginal, StringComparison.Ordinal) ||
-                    !string.Equals(config.Value(config.PortLine),
-                        manifest.OfficialLmPortOriginal, StringComparison.Ordinal))
-                {
-                    Replace(config.Lines, config.UrlLine, "url",
-                        manifest.OfficialLmUrlOriginal);
-                    Replace(config.Lines, config.PortLine, "port",
-                        manifest.OfficialLmPortOriginal);
-                    WriteOfficial(config);
-                    changed = true;
-                }
-            }
-            manifest.OfficialLmUrlOriginal = null;
-            manifest.OfficialLmPortOriginal = null;
-            return changed;
+            OfficialConfig config = ReadOfficial();
+            string url = config.Value(config.UrlLine);
+            string port = config.Value(config.PortLine);
+            if (url == manifest.OfficialLmUrlOriginal && port == manifest.OfficialLmPortOriginal)
+                return false;
+            if (!explicitAssignment &&
+                (!SameUrl(url, "http://" + LocalModuleTargetAddress.Describe(manifest.TargetLocalModuleAddress)) ||
+                 Unquote(port) != manifest.TargetLocalModulePort.ToString()))
+                throw new InvalidDataException("Адрес или порт ЛМ изменён после настройки. " +
+                    "Штатный профиль сохранён. Проверьте settings.lmConfig в " + _officialConfigPath + ".");
+            Replace(config.Lines, config.UrlLine, "url", manifest.OfficialLmUrlOriginal);
+            Replace(config.Lines, config.PortLine, "port", manifest.OfficialLmPortOriginal);
+            if (beforeWrite != null) beforeWrite();
+            WriteOfficial(config);
+            return true;
         }
 
         private OfficialConfig ReadOfficial()
@@ -163,6 +168,7 @@ namespace EsmTspiot.ServiceProvisioner
             return new OfficialConfig
             {
                 Lines = lines,
+                Source = raw,
                 NewLine = newline,
                 Bom = bom,
                 UrlLine = targets["settings.lmConfig.url"],
@@ -182,6 +188,8 @@ namespace EsmTspiot.ServiceProvisioner
                 payload[2] = 0xBF;
                 Buffer.BlockCopy(body, 0, payload, 3, body.Length);
             }
+            if (!System.Linq.Enumerable.SequenceEqual(config.Source, File.ReadAllBytes(_officialConfigPath)))
+                throw new InvalidDataException("Во время настройки изменился файл " + _officialConfigPath + ".");
             _writer.WriteBytes(_officialConfigPath, payload);
         }
 
@@ -192,15 +200,22 @@ namespace EsmTspiot.ServiceProvisioner
             string port,
             bool automaticLocal)
         {
-            return string.Equals(currentPort, port, StringComparison.Ordinal) &&
+            return string.Equals(Unquote(currentPort), port, StringComparison.Ordinal) &&
                 (SameUrl(currentUrl, url) ||
                     (automaticLocal && SameUrl(currentUrl, "http://localhost")));
         }
 
         private static bool SameUrl(string current, string expected)
         {
-            string value = (current ?? string.Empty).Trim().Trim('\'', '"').TrimEnd('/');
+            string value = Unquote(current).TrimEnd('/');
             return string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string Unquote(string value)
+        {
+            value = (value ?? string.Empty).Trim();
+            return value.Length >= 2 && (value[0] == '\'' || value[0] == '"') && value[value.Length - 1] == value[0]
+                ? value.Substring(1, value.Length - 2) : value;
         }
 
         public string PrepareClone(DirectControllerManifest manifest)
@@ -403,7 +418,9 @@ namespace EsmTspiot.ServiceProvisioner
         private static void Replace(string[] lines, int index, string key, string value)
         {
             int indent = LeadingSpaces(lines[index]);
-            lines[index] = new string(' ', indent) + key + ": " + value;
+            int comment = lines[index].IndexOf(" #", StringComparison.Ordinal);
+            string tail = comment < 0 ? string.Empty : lines[index].Substring(comment);
+            lines[index] = new string(' ', indent) + key + ": " + value + tail;
         }
 
         private static bool IsTarget(string path)
@@ -441,6 +458,7 @@ namespace EsmTspiot.ServiceProvisioner
 
         private sealed class OfficialConfig
         {
+            internal byte[] Source { get; set; }
             internal string[] Lines { get; set; }
             internal string NewLine { get; set; }
             internal bool Bom { get; set; }

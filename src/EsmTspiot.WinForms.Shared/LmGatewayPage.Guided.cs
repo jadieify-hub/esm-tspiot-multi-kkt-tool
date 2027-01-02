@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 
 namespace EsmTspiot.WinForms.Shared
 {
@@ -350,7 +350,6 @@ namespace EsmTspiot.WinForms.Shared
             {
                 if (step == 3)
                 {
-                    _guidedCatalog.SetContext(null, null, null);
                     _guidedCatalog.ShowUnavailable("Обновите список и выберите зарегистрированную кассу.");
                 }
                 else _guidedReports[step].Message("Данные кассы недоступны", "Обновите список и выберите зарегистрированную кассу.");
@@ -407,10 +406,14 @@ namespace EsmTspiot.WinForms.Shared
                 if (checkDriver && check.InitPending && MatchesLm(observed, target))
                     check.InitPending = false;
                 check.RecoveryStep = 0;
+                if (previous != null && (previous.Target != target || previous.Proof != null &&
+                    (proof == null || previous.Proof.EsmController != proof.EsmController ||
+                    previous.Proof.ControllerTarget != proof.ControllerTarget ||
+                    previous.Proof.ExpectedController != proof.ExpectedController))) InvalidateMark(kkt.KktSerial);
                 check.Proof = proof;
                 _guidedChecks[kkt.KktSerial] = check;
                 RecordGuidedCheck(kkt, observed);
-                RecordLmState(kkt, observed);
+                RecordLmState(kkt, observed, target);
                 PresentGuidedCheck(step, check);
                 _guidedActions[step].Enabled = true;
                 string resultKey = kkt.KktSerial + "|" + target;

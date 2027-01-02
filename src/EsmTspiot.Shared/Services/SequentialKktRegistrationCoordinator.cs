@@ -66,7 +66,8 @@ namespace EsmTspiot.Shared.Services
             Func<DkktDeviceInfo, Task> whileConnected = null,
             string targetSerial = null,
             Action<IKktConnectionLease> retain = null,
-            IEnumerable<IKktConnectionLease> neighbors = null)
+            IEnumerable<IKktConnectionLease> neighbors = null,
+            string targetPort = null)
         {
             SequentialKktDiscovery discovery = new SequentialKktDiscovery();
             HashSet<string> ignoredSerials = null;
@@ -145,6 +146,7 @@ namespace EsmTspiot.Shared.Services
                     return discovery;
                 }
                 if (ignoredPorts != null && ignoredPorts.Contains(portName)) continue;
+                if (targetPort != null && !string.Equals(portName, targetPort, StringComparison.OrdinalIgnoreCase)) continue;
 
                 IKktConnectionLease lease = null;
                 try
@@ -299,6 +301,7 @@ namespace EsmTspiot.Shared.Services
             {
                 throw new ArgumentNullException("discovery");
             }
+            discovery.VisibleAtFinalCheck = null;
             List<IKktConnectionLease> leases =
                 new List<IKktConnectionLease>();
             try
@@ -328,6 +331,7 @@ namespace EsmTspiot.Shared.Services
 
                 for (int attempt = 1; attempt <= _targetPollAttempts; attempt++)
                 {
+                    discovery.VisibleAtFinalCheck = null;
                     Snapshot snapshot = await ReadSnapshotAsync(
                         baseUrl,
                         "Итоговая проверка всех ККТ",
@@ -339,6 +343,7 @@ namespace EsmTspiot.Shared.Services
                     {
                         return false;
                     }
+                    discovery.VisibleAtFinalCheck = snapshot.Devices.Count;
                     if (ContainsExactlyTargets(snapshot.Devices, discovery.Targets))
                     {
                         if (whileConnected != null) await whileConnected();
@@ -552,10 +557,12 @@ namespace EsmTspiot.Shared.Services
             {
                 return false;
             }
-            HashSet<string> actual = new HashSet<string>(StringComparer.Ordinal);
+            var actual = new Dictionary<string, DkktDeviceInfo>(StringComparer.Ordinal);
             for (int index = 0; index < devices.Count; index++)
             {
-                actual.Add((devices[index].KktSerial ?? string.Empty).Trim());
+                string key = (devices[index].KktSerial ?? string.Empty).Trim();
+                if (key.Length == 0 || actual.ContainsKey(key)) return false;
+                actual.Add(key, devices[index]);
             }
             for (int index = 0; index < targets.Count; index++)
             {
@@ -563,12 +570,15 @@ namespace EsmTspiot.Shared.Services
                     targets[index].Device == null
                     ? string.Empty
                     : (targets[index].Device.KktSerial ?? string.Empty).Trim();
-                if (!actual.Contains(serial))
+                DkktDeviceInfo device;
+                if (!actual.TryGetValue(serial, out device))
                 {
                     return false;
                 }
+                EnsureDeviceMatches(targets[index].Device, device);
+                actual.Remove(serial);
             }
-            return actual.Count == targets.Count;
+            return actual.Count == 0;
         }
 
         private static void ReportConnection(

@@ -12,11 +12,14 @@ public static class AntdWorkingCheck
 {
     public static void Run()
     {
+        CheckSpaceOwnership();
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var ports = new SetupFlowCheck.Connections();
+        System.Drawing.Size screenSize;
         using (var form = new MainForm(new TspiotApiClient(new HttpClient(new SetupFlowCheck.Transport(ports))), ports))
         {
             form.Show();
+            screenSize = Screen.FromControl(form).Bounds.Size;
             var log = (TextBox)typeof(MainForm).GetField("_logTextBox", flags).GetValue(form);
             var copy = (Control)typeof(MainForm).GetField("_copyDiagnosticsButton", flags).GetValue(form);
             typeof(MainForm).GetMethod("ShowJournal", flags).Invoke(form, null);
@@ -24,6 +27,11 @@ public static class AntdWorkingCheck
             Application.DoEvents();
             var copyFull = FindControl(journal, "copy-full-journal-button");
             var collect = FindControl(journal, "collect-diagnostics-button");
+            typeof(MainForm).GetMethod("AppendLog", flags).Invoke(form, new object[] {
+                "client_secret=synthetic hidden; ErrorCode=-2147024891\r\nИНН 1234567890\r\n" });
+            if (log.Text.Contains("synthetic hidden") || !log.Text.Contains("ErrorCode=-2147024891") ||
+                !log.Text.Contains("ИНН 1234567890"))
+                throw new Exception("The local log must mask secrets and preserve diagnostic fields.");
             CheckJournalLayout(journal, log, copy, copyFull, collect);
             journal.Size = journal.MinimumSize;
             journal.PerformLayout();
@@ -67,7 +75,7 @@ public static class AntdWorkingCheck
             if ((int)navigation.GetType().GetProperty("SelectIndex").GetValue(navigation, null) != 0)
                 throw new Exception("Workflow-driven navigation must update the visible selector too.");
         }
-        CheckScaledSteps();
+        CheckScaledSteps(screenSize);
     }
 
     private static Control FindControl(Control parent, string name)
@@ -81,11 +89,21 @@ public static class AntdWorkingCheck
     private static void CheckJournalLayout(Form journal, TextBox log, Control copy,
         Control copyFull, Control collect)
     {
-        if (copy.Bottom > copy.Parent.ClientSize.Height ||
+        if (!log.Visible || log.Height < 110 || log.Bottom > log.Parent.ClientSize.Height ||
+                copy.Bottom > copy.Parent.ClientSize.Height ||
             copy.RectangleToScreen(copy.ClientRectangle).IntersectsWith(log.RectangleToScreen(log.ClientRectangle)))
             throw new Exception("Log toolbar buttons must fit above the log without overlap.");
-        AssertJournalButtonVisible(journal, log, copyFull);
-        AssertJournalButtonVisible(journal, log, collect);
+            AssertJournalButtonVisible(journal, log, copy);
+            AssertJournalButtonVisible(journal, log, copyFull);
+            AssertJournalButtonVisible(journal, log, collect);
+            Control warning = FindControl(journal, "journal-privacy");
+            if (copy.Parent.Controls[0] != copy || copy.Text != "Копировать с маскировкой" ||
+                copyFull.Text != "Скопировать журнал и HTTP" || collect.Text != "Сохранить ZIP" ||
+                !warning.Visible || !warning.Text.Contains("реквизиты") ||
+                warning.Top < copy.Parent.Bottom || warning.Bottom > log.Top ||
+                warning.Right > warning.Parent.ClientSize.Width ||
+                warning.GetPreferredSize(new System.Drawing.Size(warning.Width, 0)).Height > warning.Height)
+                throw new Exception("Journal must identify the masked copy and show the privacy notice before export.");
     }
 
     private static void AssertJournalButtonVisible(Form journal, TextBox log, Control button)
@@ -143,12 +161,14 @@ public static class AntdWorkingCheck
         throw new Exception("Copy full journal must put the log marker and HTTP heading into the clipboard.");
     }
 
-    private static void CheckScaledSteps()
+    private static void CheckScaledSteps(System.Drawing.Size screenSize)
     {
         Type type = typeof(MainForm).Assembly.GetType("EsmTspiot.WinForms.Shared.SetupStepStrip", true);
         try
         {
-            foreach (float factor in new[] { 1F, 1.25F, 1.5F })
+            var factors = screenSize.Width < 1280 || screenSize.Height < 720
+                ? new[] { 1F } : new[] { 1F, 1.25F, 1.5F };
+            foreach (float factor in factors)
             {
                 AntdUI.Config.SetDpi(factor);
                 using (var host = new Form())
@@ -177,6 +197,45 @@ public static class AntdWorkingCheck
             }
         }
         finally { AntdUI.Config.SetDpi(null); }
+    }
+
+    internal static void CheckSpaceOwnership()
+    {
+        using (var window = new Form())
+        {
+            var first = new OperatorButton { Text = "A", TabIndex = 0 };
+            var other = new OperatorButton { Text = "B", TabIndex = 1, Top = 55 };
+            int a = 0, b = 0;
+            first.Click += delegate { a++; };
+            other.Click += delegate { b++; };
+            window.Controls.AddRange(new Control[] { first, other });
+            window.Show();
+            Application.DoEvents();
+            Action<Control> up = button => SendMessage(button.Handle, 0x101, (IntPtr)Keys.Space,
+                (IntPtr)unchecked((int)0xc0000001));
+            Action<Control> repeat = button => SendMessage(button.Handle, 0x100, (IntPtr)Keys.Space,
+                (IntPtr)0x40000001);
+            first.Focus();
+            PressKey(first, Keys.Space);
+            other.Focus();
+            repeat(other);
+            up(other);
+            first.Focus();
+            up(first);
+            PressKey(first, Keys.Space);
+            first.Enabled = false;
+            first.Enabled = true;
+            first.Focus();
+            up(first);
+            if (a != 0 || b != 0)
+                throw new Exception("A transferred or cancelled Space must not run either command.");
+            PressKey(first, Keys.Space);
+            repeat(first);
+            up(first);
+            up(first);
+            if (a != 1 || b != 0)
+                throw new Exception("A held Space on one button must run that command exactly once.");
+        }
     }
 
     internal static void PressKey(Control control, Keys key)

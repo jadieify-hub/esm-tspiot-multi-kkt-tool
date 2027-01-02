@@ -77,7 +77,7 @@ internal static class LmAutomaticFinishCheck
             "AT-13", "AT-14", "AT-15", "AT-16", "AT-17", "AT-18",
             "AT-19", "AT-20", "AT-21", "AT-22", "AT-23",
             "AT-24", "AT-25", "AT-26", "AT-27", "AT-28",
-            "AT-29", "AT-30", "AT-31", "AT-32", "AT-33", "AT-34"
+            "AT-29", "AT-30", "AT-31", "AT-32", "AT-33", "AT-34", "AT-35"
         };
         if (listOnly)
         {
@@ -172,6 +172,7 @@ internal static class LmAutomaticFinishCheck
         if (Want(scenario, "AT-32")) Run("AT-32 shared LM one INN controlled retry shared per address", RunAt32);
         if (Want(scenario, "AT-33")) Run("AT-33 controlled retry safety after lost response and changed INN", RunAt33);
         if (Want(scenario, "AT-34")) Run("AT-34 initialization started with ESM 5995 direct INN confirmed", RunAt34);
+        if (Want(scenario, "AT-35")) Run("AT-35 verify neighbours, live inst and resumed address budget", RunAt35);
 
         if (_failed)
         {
@@ -539,6 +540,7 @@ internal static class LmAutomaticFinishCheck
             });
             FullAutomaticLocalSetupOutcome outcome = new FullAutomaticLocalSetupOutcome();
             outcome.Complete = true;
+            outcome.KktStates[waiting.Serial] = "Параметры применены";
             bool canceled = false;
             try { f.Run(new[] { ready, waiting }, plan, outcome, cts.Token); }
             catch (OperationCanceledException) { canceled = true; }
@@ -547,6 +549,9 @@ internal static class LmAutomaticFinishCheck
             Require(outcome.KktStates.ContainsKey(ready.Serial) &&
                 outcome.KktStates[ready.Serial] == ReadyText, "AT-08 confirmed first KKT must be preserved");
             Require(outcome.EsmLines.Count == 1, "AT-08 completed result line must be preserved");
+            Require(outcome.EsmLines[0].Contains(ready.Serial) && outcome.EsmVerifiedCount == 1 &&
+                outcome.EsmLocalModulePendingCount == 0 && outcome.EsmAttentionCount == 0,
+                "AT-08 only completed observations count, even with preliminary binding results");
             Require(outcome.FailedSerials.Count == 0, "AT-08 cancellation must not mark the first KKT failed");
             Require(plan.Assignments.Count == 1, "AT-08 existing planned components must be preserved");
             Require(f.Api.InitCalls == 0, "AT-08 cancellation must not send initialization");
@@ -2755,6 +2760,69 @@ internal static class LmAutomaticFinishCheck
         }
     }
 
+    private static void RunAt35()
+    {
+        const string endpoint = "127.0.0.1:17995";
+        const string inn = "1234567894";
+        for (int position = 1; position <= 3; position++)
+        using (var f = new Fixture())
+        {
+            var a = f.AddKkt("00105700000001", inn, 1, endpoint);
+            var b = f.AddKkt("00105700000002", "7701234560", 2, "127.0.0.1:17997");
+            f.ExternalKkt = a;
+            f.Target(f.Route(b)).State = "ready";
+            f.ProofTargetSelector = (k, n) => k.KktSerial == b.Serial && f.Api.DkktListCalls >= position
+                ? endpoint : null;
+            var result = f.Run(new[] { b, a });
+            Require(f.Api.PostCalls == position - 1 && !result.Complete &&
+                result.KktStates[b.Serial] != ReadyText && result.FailedSerials.Contains(b.Serial) &&
+                result.EsmVerifiedCount == 0 && result.EsmLines.Count == 2 &&
+                !string.Join(" ", result.EsmLines).Contains(ReadyText),
+                "AT-35 a route change on connection must invalidate even an earlier completed neighbour");
+        }
+        foreach (int change in new[] { 2, 3, 5 })
+        using (var f = new Fixture())
+        {
+            var a = f.AddKkt("00105700000001", inn, 1, endpoint);
+            var module = f.Target(endpoint);
+            f.DirectReadHook = delegate(KktSpec k, int n)
+            {
+                module.Id = n < change ? "first" : "replacement";
+                if (n >= change) module.State = "ready";
+            };
+            var result = f.Run(new[] { a });
+            Require(!result.Complete && result.KktStates[a.Serial] != ReadyText &&
+                f.Api.PostCalls == (change == 2 ? 0 : 1), "AT-35 changed inst must invalidate the old observation");
+            Require(f.Run(new[] { a }).KktStates[a.Serial] == ReadyText, "AT-35 allow a new read of a replaced LM");
+        }
+        foreach (string mode in new[] { "resume", "lost", "ready" })
+        using (var f = new Fixture())
+        using (var stop = new CancellationTokenSource())
+        {
+            var a = f.AddKkt("00105700000001", inn, 1, endpoint);
+            var second = f.AddKkt("00105700000002", inn, 2, "localhost:17995");
+            if (mode == "lost") f.OnInitialize = delegate { throw new HttpRequestException("lost"); };
+            f.Clock.OnDelay = delegate { stop.Cancel(); };
+            try
+            {
+                f.Run(new[] { a }, new LocalModuleMsiPlan(),
+                    new FullAutomaticLocalSetupOutcome { Complete = true }, stop.Token);
+            }
+            catch (OperationCanceledException) { Require(stop.IsCancellationRequested, "Unexpected cancellation"); }
+            Require(f.Api.PostCalls == 1, "AT-35 first operation must reach the transport");
+            f.Clock.OnDelay = null;
+            f.Clock.Now = f.Clock.Now.AddSeconds(5);
+            if (mode == "ready") f.Target(endpoint).State = "ready";
+            var result = f.Run(new[] { second });
+            Require(f.Api.PostCalls == (mode == "resume" ? 3 : 1), "AT-35 resume duplicated an earlier request");
+            if (mode == "resume")
+                Require(f.Api.InitEvents[1].At == f.Clock.Start.AddSeconds(60) &&
+                    f.Api.InitEvents[2].At == f.Clock.Start.AddSeconds(120) && f.Clock.Now == f.Clock.Start.AddSeconds(180),
+                    "AT-35 resuming must not restart any timer");
+            Require(result.Complete == (mode == "ready"), "AT-35 only fresh ready observation completes the run");
+        }
+    }
+
     private static void RunAt34()
     {
         using (Fixture f = new Fixture())
@@ -3251,6 +3319,7 @@ internal static class LmAutomaticFinishCheck
 
     private sealed class TargetModel
     {
+        internal string Id;
         internal string Endpoint;
         internal string State = "not_configured";
         internal string Inn;
@@ -3435,7 +3504,7 @@ internal static class LmAutomaticFinishCheck
                     {
                         return ReadDirectAsync(kkt, endpoint, cancellation);
                     };
-                    _page.AutomaticWaitElapsed = delegate { return Clock.Now - WaitOrigin; };
+                    _page.AutomaticWaitElapsed = delegate { return Clock.Now - Clock.Start; };
                     _page.AutomaticWaitDelay = Clock.Delay;
                 }
                 return _page;
@@ -3470,6 +3539,7 @@ internal static class LmAutomaticFinishCheck
             model.Observations.Add(state);
             LmCatalogEntry entry = new LmCatalogEntry();
             entry.Endpoint = EndpointKey(endpoint);
+            entry.ApiInstanceId = model.Id;
             entry.Version = "2.7.1";
             if (state == "unavailable")
             {

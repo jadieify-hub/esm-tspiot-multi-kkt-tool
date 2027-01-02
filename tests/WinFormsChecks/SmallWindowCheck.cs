@@ -29,8 +29,8 @@ public static class SmallWindowCheck
             true), "kkt-deletion", problems);
         CheckDialog(Create("LmGatewayBindingDialog", serial, inn, "127.0.0.1:50063"), "lm-binding", problems);
         CheckDialog(Create("LmGatewayBindingDialog", serial, inn, "127.0.0.1:5995", true), "lm-credentials", problems);
-        CheckDialog(Create("LmGatewayRemovalDialog", new LmServiceInventoryItem { KktSerial = serial }, inn),
-            "lm-removal", problems);
+        CheckRemoval();
+        CheckServerRemoval();
         CheckDialog(Create("LmSetupDialog", new[] { kkt, new LmGatewayKkt { KktSerial = "00105700000002",
             KktInn = "7701234560" } }, new Dictionary<string, string> { { inn, "127.0.0.1:5995" } }, null, null),
             "lm-settings", problems);
@@ -139,6 +139,111 @@ public static class SmallWindowCheck
         if (!ready()) throw new Exception("Server window refresh timed out.");
     }
 
+    public static void CheckServerRemoval()
+    {
+        var removing = new[] { new LocalModuleMsiInventoryItem { Inn = LocalModuleServerKey.Format(3),
+            CloneOrdinal = 0, ApiPort = 5995, InstalledByApplication = true } };
+        var other = new[] { new LocalModuleMsiInventoryItem { Inn = "1234567894", CloneOrdinal = 1, ApiPort = 6995 } };
+        var kkts = new[] { new LmGatewayKkt { KktInn = other[0].Inn, KktSerial = "00105700000001" },
+            new LmGatewayKkt { KktInn = other[0].Inn, KktSerial = "00105700000002" } };
+        var links = new[] { new LmCatalogReference { Endpoint = "localhost:6995", KktSerial = kkts[0].KktSerial } };
+        string text = LmGatewayPage.DescribeServerRemoval(removing, other, links, kkts);
+        foreach (string value in new[] { "№3", "regime1", "yenisei1", "6995", "EPMD", kkts[0].KktSerial, kkts[1].KktSerial })
+            if (!text.Contains(value)) throw new Exception("Missing dependency in the server removal plan: " + value);
+        using (var dialog = LmGatewayPage.ServerRemovalDialog(text, true))
+        {
+            dialog.Show();
+            Application.DoEvents();
+            AssertActions(dialog);
+            Capture(dialog, "server-removal");
+            if (!((Button)dialog.CancelButton).Focused || dialog.AcceptButton != null)
+                throw new Exception("Server removal must not be the default action.");
+            dialog.Size = dialog.MinimumSize;
+            Application.DoEvents();
+            AssertActions(dialog);
+            ((Button)dialog.CancelButton).PerformClick();
+            if (dialog.DialogResult != DialogResult.Cancel) throw new Exception("Cancellation failed.");
+        }
+    }
+
+    public static void CheckRemoval()
+    {
+        const string serial = "00105700000002", inn = "1234567894", first = "00105700000001";
+        var module = new ManagedLocalModuleInventoryItem
+        {
+            KktSerial = serial, Inn = inn, Endpoint = "127.0.0.1:6995",
+            ApiServiceName = "regime1", DatabaseServiceName = "yenisei1",
+            ManagedStateFingerprint = new LmManifestFingerprint { Sha256 = new string('b', 64) },
+            KktAssignment = new ManagedKktAssignment { RestPort = 15002, GrpcPort = 45002 },
+            References = new List<string> { serial, first }
+        };
+        var item = new LmServiceInventoryItem { KktSerial = serial, Role = LmServiceRole.Managed,
+            ServiceName = LmServiceIdentity.CreateName(serial), Ports = new LmGatewayPorts(45002, 15002),
+            Target = new LmGatewayTarget("localhost", 6995), ManagedStateFingerprint = module.ManagedStateFingerprint,
+            ManifestFingerprint = new LmManifestFingerprint { Sha256 = new string('a', 64) } };
+        foreach (string action in new[] { "enter", "esc", "close", "shared", "single", "conflict", "long" })
+        {
+            if (action == "single") module.References.Remove(first);
+            if (action == "long")
+                for (int i = 3; i <= 32; i++) module.References.Add(i.ToString("D14"));
+            item.RemovalScopeSha256 = module.RemovalScopeSha256 =
+                CanonicalLmPlanHasher.ComputeRemovalScope(new string('e', 64), module.References);
+            using (var dialog = new LmGatewayRemovalDialog(item, action == "conflict" ? "7701234560" : inn, module))
+            {
+                dialog.Show();
+                dialog.Size = new Size(520, 320);
+                Application.DoEvents();
+                var cancel = (Button)dialog.CancelButton;
+                var remove = (Button)cancel.Parent.Controls[1];
+                if (!cancel.Focused || dialog.AcceptButton != null || dialog.Confirmation != null ||
+                    remove.Text != "Удалить комплект" || ContainsInput(dialog))
+                    throw new Exception("Removal must require one explicit action, with Cancel initially focused.");
+                if (action == "enter" || action == "esc")
+                    typeof(Form).GetMethod("ProcessDialogKey", Private).Invoke(dialog,
+                        new object[] { action == "enter" ? Keys.Enter : Keys.Escape });
+                else if (action == "close") dialog.Close();
+                else if (action == "conflict")
+                {
+                    if (remove.Enabled) throw new Exception("Conflicting INN must block removal.");
+                }
+                else
+                {
+                    WaitForServer(delegate { return remove.Enabled; });
+                    var details = (Panel)Field(dialog, "_details");
+                    string text = details.Controls[0].Text;
+                    if ((action == "shared" && (!text.Contains(first) || !text.Contains("сохранятся"))) ||
+                        (action == "single" && !text.Contains("удалятся ЛМ")))
+                        throw new Exception("Scope of LM removal was not shown.");
+                    if (action == "long")
+                    {
+                        for (int i = 0; i < 12; i++)
+                            dialog.GetType().GetMethod("ProcessCmdKey", Private).Invoke(dialog,
+                                new object[] { new Message(), Keys.PageDown });
+                        if (details.Controls[0].Bottom > details.ClientSize.Height || details.HorizontalScroll.Visible)
+                            throw new Exception("Last neighbour must be reachable by keyboard.");
+                    }
+                    AssertActions(dialog);
+                    Capture(dialog, action == "shared" ? "lm-removal" : "lm-removal-" + action);
+                    remove.PerformClick();
+                    var plan = dialog.Confirmation;
+                    remove.PerformClick();
+                    if (dialog.DialogResult != DialogResult.OK || plan == null ||
+                        plan != dialog.Confirmation || !LmGatewayRemovalWorkflow.MatchesConfirmation(item, plan))
+                        throw new Exception("Removal did not yield exactly one matching confirmation.");
+                    continue;
+                }
+                if (dialog.Confirmation != null) throw new Exception("Unintended confirmation by " + action);
+            }
+        }
+    }
+
+    private static bool ContainsInput(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+            if (child is TextBoxBase || child is CheckBox || ContainsInput(child)) return true;
+        return false;
+    }
+
     private static Form Create(string type, params object[] args)
     {
         return (Form)Activator.CreateInstance(typeof(MainForm).Assembly.GetType("EsmTspiot.WinForms.Shared." + type, true),
@@ -159,14 +264,19 @@ public static class SmallWindowCheck
                 dialog.Size = dialog.MinimumSize;
             Application.DoEvents();
             RecordProblems(dialog, dialog.Text, problems);
-            string directory = Environment.GetEnvironmentVariable("MULTIKKT_UI_SCREENSHOT_DIR");
-            if (!string.IsNullOrEmpty(directory))
-                using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
-                {
-                    dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
-                    bitmap.Save(System.IO.Path.Combine(directory, "small-" + key + ".png"));
-                }
+            Capture(dialog, key);
         }
+    }
+
+    private static void Capture(Form dialog, string key)
+    {
+        string directory = Environment.GetEnvironmentVariable("MULTIKKT_UI_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(directory))
+            using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+            {
+                dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+                bitmap.Save(System.IO.Path.Combine(directory, "small-" + key + ".png"));
+            }
     }
 
     internal static void AssertActions(Form form)

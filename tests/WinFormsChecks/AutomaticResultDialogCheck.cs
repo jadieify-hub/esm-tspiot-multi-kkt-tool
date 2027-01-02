@@ -24,7 +24,18 @@ public static class AutomaticResultDialogCheck
     public static void Run()
     {
         CheckStepChoice();
+        CheckBusyRows();
         IList<LmGatewayKkt> kkts = CreateKkts();
+        string subset = MainForm.FormatAutomaticSetupResultSummary(kkts, CreatePartialOutcome(), "ККТ 03 исключена", 3, 1);
+        Require(subset.Contains("Найдено ККТ: 3. Подтверждено: 2. Исключено: 1.") &&
+            subset.Contains("без серийного номера: 1") && subset.Contains("ЛМ готовы для 1 из 3 касс.") &&
+            subset.IndexOf(SerialTwo, StringComparison.Ordinal) < subset.IndexOf(SerialOne, StringComparison.Ordinal),
+            "Count the whole search, keep unidentified rows separate, show failures first.");
+        string fmuError = MainForm.FormatAutomaticSetupFailureSummary(kkts, "Ошибка параметров", true, SerialTwo);
+        Require(fmuError.Contains("Настройте FMU-API") && !fmuError.Contains("ЛМ готовы для") &&
+            fmuError.Contains("ККТ " + SerialOne + " · Результат не получен") &&
+            fmuError.Contains("ККТ " + SerialTwo + " · Ошибка настройки ЛМ ЧЗ: Ошибка параметров"),
+            "An FMU error must keep the mode and be attributed only to its own KKT.");
 
         RunScenario("success", true, kkts, CreateSuccessOutcome(), null, 1,
             new[] { "ЛМ готовы для 2 из 2 касс.", "ККТ " + SerialOne + " · ЛМ готов", "ККТ " + SerialTwo + " · ЛМ готов" });
@@ -35,7 +46,7 @@ public static class AutomaticResultDialogCheck
         RunScenario("partial", true, kkts, CreatePartialOutcome(), "Подтверждено регистраций: 1 из 2.", 1,
             new[] { "ЛМ готовы для 1 из 2 касс.", "Настройка завершена не полностью.", "ККТ " + SerialOne + " · ЛМ готов", "ККТ " + SerialTwo + " · Ошибка запуска ЛМ" });
         RunScenario("fmu", true, kkts, CreateFmuOutcome(), null, 1,
-            new[] { "ККТ " + SerialOne + " · ЛМ подготовлен; контроллеры пропущены", "ККТ " + SerialTwo + " · Адрес готового ЛМ учтён; контроллеры пропущены" });
+            new[] { "ККТ " + SerialOne + " · ЛМ подготовлен; контроллеры пропущены", "ККТ " + SerialTwo + " · Адрес ЛМ учтён; контроллеры пропущены", "Готовность ЛМ не проверялась" });
 
         RunScenario("manual", false, kkts, CreateSuccessOutcome(), null, 0, null);
         var cancelOutcome = CreateSuccessOutcome();
@@ -50,8 +61,9 @@ public static class AutomaticResultDialogCheck
             {
                 "Не удалось выполнить автоматическую настройку.",
                 "Настройка завершена не полностью.",
-                "ККТ " + SerialOne + " · Ошибка запуска настройки ЛМ ЧЗ: Конфликт ИНН: password=***",
-                "ККТ " + SerialTwo + " · Ошибка запуска настройки ЛМ ЧЗ: Конфликт ИНН: password=***"
+                "Конфликт ИНН: password=***",
+                "ККТ " + SerialOne + " · Результат не получен",
+                "ККТ " + SerialTwo + " · Результат не получен"
             });
         RunFailureScenario("exception-cancel", true, kkts,
             new OperationCanceledException("операция остановлена"), 0, null);
@@ -69,6 +81,61 @@ public static class AutomaticResultDialogCheck
         RunFailureScenario("exception-close", true, kkts,
             new InvalidOperationException("ошибка плана"), 0, null,
             delegate(MainForm form) { SetField(form, "_closeAfterOperation", true); });
+    }
+
+    private static void CheckBusyRows()
+    {
+        using (var form = CreateHiddenForm())
+        {
+            form.MinimumSize = Size.Empty;
+            form.Size = new Size(792, 544);
+            ((TabControl)GetField(form, "_workspaceTabs")).SelectedTab = (TabPage)GetField(form, "_automationTab");
+            var grid = (DataGridView)GetField(form, "_discoveredKktsGrid");
+            for (int i = 1; i <= 10; i++)
+            {
+                string serial = i.ToString("00000000000000");
+                var row = grid.Rows[grid.Rows.Add(serial)];
+                row.Tag = serial;
+                row.Cells["Состояние"].Value = "Зарегистрирована";
+            }
+            Invoke(form, "SetBusy", true);
+            grid.CurrentCell = grid.Rows[9].Cells[0];
+            Invoke(form, "SetWizardProgressRow", (string)grid.Rows[0].Tag, "Общий ЛМ 127.0.0.1:5995", "ЕСМ принял запрос", null);
+            var progress = grid.Rows[0].Cells["ЛМ ЧЗ"];
+            string value = Convert.ToString(progress.FormattedValue);
+            Require(grid.Enabled && grid.ReadOnly && grid.CurrentRow.Index == 9 &&
+                value.Contains("Общий ЛМ") && value.Contains("ЕСМ принял запрос") &&
+                grid.Rows[0].Height >= 2 * progress.InheritedStyle.Font.Height + 4,
+                "Busy rows must show two full lines and preserve the operator's selection.");
+            string result = new string('A', 5000) + "\r\nПолная причина и следующий шаг";
+            Invoke(form, "SetWizardResult", result);
+            Invoke(form, "SetBusy", false);
+            Application.DoEvents();
+            Require(grid.CurrentRow.Index == 9 && grid.CurrentRow.Displayed && grid.DisplayedRowCount(false) >= 3,
+                "Completing the operation must leave the selected cash register visible.");
+            var details = (AntdUI.Button)GetField(form, "_showWizardDetails");
+            int first = grid.FirstDisplayedScrollingRowIndex;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                bool complete = false;
+                form.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate
+                {
+                    foreach (Form window in OpenForms())
+                    {
+                        if (window.Owner != form || !window.Modal) continue;
+                        var fields = window.Controls.Find("kkt-details", true);
+                        complete = window.Name == "wizard-result" && fields.Length == 1 &&
+                            fields[0].Text == result && ((TextBox)fields[0]).ReadOnly &&
+                            grid.DisplayedRowCount(false) >= 3 && grid.CurrentRow.Displayed;
+                        window.Close();
+                    }
+                }));
+                details.PerformClick();
+                Require(complete && details.Visible && grid.CurrentRow.Index == 9 && grid.CurrentRow.Displayed &&
+                    grid.FirstDisplayedScrollingRowIndex == first && grid.DisplayedRowCount(false) >= 3,
+                    "Reopening the full report must preserve all text, visible rows, selection and scroll position.");
+            }
+        }
     }
 
     private static void CheckStepChoice()
@@ -137,6 +204,10 @@ public static class AutomaticResultDialogCheck
         bool safe = !errorMessage.Contains("secret") ||
             (expectedSummary.Contains("password=***") && !expectedSummary.Contains("secret"));
         Require(safe, "Failure summary must mask sensitive values: " + name);
+        if (errorMessage.Contains("secret"))
+            Require(expectedSummary.IndexOf("Конфликт ИНН", StringComparison.Ordinal) ==
+                expectedSummary.LastIndexOf("Конфликт ИНН", StringComparison.Ordinal),
+                "The overall failure must appear once, not as multiple unconfirmed device failures.");
         DialogObservation observation = ObserveDialog(expectedSummary, expectedOpenings, prepare,
             delegate(MainForm form)
             {
@@ -165,7 +236,8 @@ public static class AutomaticResultDialogCheck
                             Control[] reports = window.Controls.Find("setup-summary", true);
                             var report = reports.Length == 1 ? reports[0] as TextBox : null;
                             bool summaryOk = window.Text == "Результат настройки" && report != null &&
-                                report.ReadOnly && report.Text == expectedSummary;
+                                report.ReadOnly && report.Text == expectedSummary &&
+                                window.Controls.Find("copy-setup-result", true).Length == 1;
                             bool qrOk = IsQrVisibleAndNotClipped(window);
                             observation.SummaryMatches = observation.SummaryMatches && summaryOk;
                             observation.QrVisible = observation.QrVisible && qrOk;
@@ -263,7 +335,7 @@ public static class AutomaticResultDialogCheck
     {
         var outcome = new FullAutomaticLocalSetupOutcome { FmuApiMode = true, Complete = true };
         outcome.KktStates[SerialOne] = "ЛМ подготовлен; контроллеры пропущены";
-        outcome.KktStates[SerialTwo] = "Адрес готового ЛМ учтён; контроллеры пропущены";
+        outcome.KktStates[SerialTwo] = "Адрес ЛМ учтён; контроллеры пропущены";
         return outcome;
     }
 

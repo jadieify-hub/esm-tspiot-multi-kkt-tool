@@ -23,6 +23,10 @@ namespace EsmTspiot.WinForms.Shared
         internal LmManifestFingerprint ManagedStateFingerprint { get; set; }
         internal ManagedKktAssignment KktAssignment { get; set; }
         internal ManagedLocalModuleAssignment ModuleAssignment { get; set; }
+        internal string ApiServiceName { get; set; }
+        internal string DatabaseServiceName { get; set; }
+        internal List<string> References { get; set; }
+        internal string RemovalScopeSha256 { get; set; }
     }
 
     internal sealed class ManagedLocalModuleInventorySnapshot
@@ -102,7 +106,8 @@ namespace EsmTspiot.WinForms.Shared
                     EnsureRegular(directory, true);
                     string path = Path.Combine(directory, "manifest.json");
                     EnsureRegular(path, false);
-                    StackProjection stack = Read<StackProjection>(path);
+                    string stackHash;
+                    StackProjection stack = Read<StackProjection>(path, out stackHash);
                     ValidateStack(stack, Path.GetFileName(directory));
                     InstanceProjection module;
                     if (!modules.TryGetValue(
@@ -146,12 +151,23 @@ namespace EsmTspiot.WinForms.Shared
                             StringComparison.Ordinal),
                         ManagedStateFingerprint = new LmManifestFingerprint
                         {
-                            Sha256 = ComputeSha256(path)
+                            Sha256 = stackHash
                         },
+                        ApiServiceName = module.ApiServiceName,
+                        DatabaseServiceName = module.DatabaseServiceName,
                         KktAssignment = kkt,
                         ModuleAssignment = assignment
                     });
                 }
+            }
+            foreach (var item in result.Items)
+            {
+                string instance = item.ModuleAssignment.InstanceId;
+                item.References = new List<string>();
+                foreach (var kkt in result.Kkts)
+                    if (kkt.LocalModuleInstanceId == instance) item.References.Add(kkt.KktSerial);
+                item.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(
+                    modules[instance].FileHash, item.References);
             }
             ReadRemovalJournals(result, modules, usedSerials);
             return result;
@@ -173,10 +189,18 @@ namespace EsmTspiot.WinForms.Shared
             {
                 string path = files[index];
                 EnsureRegular(path, false);
-                RemovalProjection journal = Read<RemovalProjection>(path);
+                string journalHash;
+                RemovalProjection journal = Read<RemovalProjection>(path, out journalHash);
                 ValidateRemovalJournal(journal, Path.GetFileName(path));
                 if (!usedSerials.Add(journal.KktSerial))
                 {
+                    var existing = result.Find(journal.KktSerial);
+                    if (existing.ModuleAssignment == null || existing.ModuleAssignment.InstanceId != journal.InstanceId)
+                        throw new InvalidDataException("Журнал очистки указывает на другой ЛМ.");
+                    existing.CleanupPending = true;
+                    existing.State = "Требуется очистка";
+                    existing.ManagedStateFingerprint = new LmManifestFingerprint { Sha256 = journalHash };
+                    existing.RemovalScopeSha256 = null;
                     continue;
                 }
                 InstanceProjection module;
@@ -194,7 +218,7 @@ namespace EsmTspiot.WinForms.Shared
                     CleanupPending = true,
                     ManagedStateFingerprint = new LmManifestFingerprint
                     {
-                        Sha256 = ComputeSha256(path)
+                        Sha256 = journalHash
                     },
                     ModuleAssignment = module == null
                         ? null
@@ -243,8 +267,10 @@ namespace EsmTspiot.WinForms.Shared
                 EnsureRegular(directories[index], true);
                 string path = Path.Combine(directories[index], "manifest.json");
                 EnsureRegular(path, false);
-                InstanceProjection item = Read<InstanceProjection>(path);
+                string moduleHash;
+                InstanceProjection item = Read<InstanceProjection>(path, out moduleHash);
                 ValidateModule(item, Path.GetFileName(directories[index]));
+                item.FileHash = moduleHash;
                 if (result.ContainsKey(item.InstanceId))
                 {
                     throw new InvalidDataException(
@@ -259,11 +285,12 @@ namespace EsmTspiot.WinForms.Shared
             StackProjection stack,
             InstanceProjection module)
         {
-            if (stack.State == 4 || module.State == 4)
+            // ManagedKktStackLifecycleState.CleanupPending = 4, LocalModuleInstanceLifecycleState.CleanupPending = 6.
+            if (stack.State == 4 || module.State == 6)
             {
                 return "Требуется очистка";
             }
-            if (stack.State != 2 || module.State != 2)
+            if (stack.State != 2 || (module.State != 2 && module.State != 3))
             {
                 return "Требуется внимание";
             }
@@ -313,7 +340,7 @@ namespace EsmTspiot.WinForms.Shared
             }
         }
 
-        private static T Read<T>(string path)
+        private static T Read<T>(string path, out string hash)
         {
             using (FileStream stream = new FileStream(
                 path,
@@ -328,17 +355,14 @@ namespace EsmTspiot.WinForms.Shared
                     throw new InvalidDataException(
                         "Манифест имеет неожиданный формат.");
                 }
+                stream.Position = 0;
+                hash = ComputeSha256(stream);
                 return (T)value;
             }
         }
 
-        private static string ComputeSha256(string path)
+        private static string ComputeSha256(Stream stream)
         {
-            using (FileStream stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read))
             using (SHA256 algorithm = SHA256.Create())
             {
                 byte[] hash = algorithm.ComputeHash(stream);
@@ -467,6 +491,7 @@ namespace EsmTspiot.WinForms.Shared
         [DataContract]
         private sealed class InstanceProjection
         {
+            internal string FileHash { get; set; }
             [DataMember(Order = 1)] internal int SchemaVersion { get; set; }
             [DataMember(Order = 2)] internal string OwnershipMarker { get; set; }
             [DataMember(Order = 3)] internal string InstanceId { get; set; }

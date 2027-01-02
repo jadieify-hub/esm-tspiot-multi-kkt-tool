@@ -178,7 +178,7 @@ public static class CompactLayoutCheck
         string marker = Path.Combine(directory, "seen");
         int shown = 0;
         bool fits = false, markedBeforeClose = false;
-        MethodInvoker dismiss = delegate {
+        System.Windows.Forms.MethodInvoker dismiss = delegate {
             foreach (Form dialog in Application.OpenForms)
             {
                 if (!dialog.Modal) continue;

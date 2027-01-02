@@ -19,6 +19,7 @@ namespace EsmTspiot.ServiceProvisioner
         internal bool FirewallPresent { get; set; }
         internal bool FirewallMatches { get; set; }
         internal bool Running { get; set; }
+        internal bool PartiallyRunning { get; set; }
         internal bool Ready { get; set; }
         internal bool AutomaticStart { get; set; }
 

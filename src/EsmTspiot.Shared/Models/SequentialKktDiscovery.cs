@@ -13,6 +13,7 @@ namespace EsmTspiot.Shared.Models
         public IList<SequentialKktRegistrationTarget> Targets { get; private set; }
         public IList<DkktDeviceInfo> BlockingDevices { get; private set; }
         public bool HasExternalSessions { get; set; }
+        public int? VisibleAtFinalCheck { get; internal set; }
         public string ErrorMessage { get; set; }
 
         public bool IsValid

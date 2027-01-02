@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.Windows.Automation;
+using System.Windows.Automation.Provider;
 using System.Windows.Forms;
 
 namespace EsmTspiot.WinForms.Shared
@@ -157,6 +159,7 @@ namespace EsmTspiot.WinForms.Shared
 
         internal static void Grid(DataGridView grid)
         {
+            if (grid.ReadOnly) grid.StandardTab = true;
             grid.EnableHeadersVisualStyles = false;
             grid.BorderStyle = BorderStyle.None;
             grid.BackgroundColor = Color.White;
@@ -198,6 +201,144 @@ namespace EsmTspiot.WinForms.Shared
         {
             row.Cells["Organization"].Value = EsmTspiot.Shared.Services.KktOrganizationStore.DisplayName(fullName);
             row.Cells["Organization"].ToolTipText = fullName ?? string.Empty;
+        }
+    }
+
+    internal sealed class OperatorButton : AntdUI.Button
+    {
+        private ButtonProvider _provider;
+        private bool _spacePressed;
+
+        internal OperatorButton()
+        {
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleDefaultActionDescription = "Нажать";
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ButtonAccessibility(this);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_KILLFOCUS = 0x0008, WM_CANCELMODE = 0x001F;
+            if (m.Msg == WM_KILLFOCUS || m.Msg == WM_CANCELMODE) _spacePressed = false;
+            if ((m.Msg == WM_KEYDOWN || m.Msg == WM_KEYUP) && (long)m.WParam == (int)Keys.Space)
+            {
+                // AntdUI runs the command on key-up, which can arrive on a different button after Tab.
+                if (m.Msg == WM_KEYDOWN)
+                {
+                    if (((long)m.LParam & (1L << 30)) != 0) return;
+                    _spacePressed = Focused && CanSelect;
+                    if (!_spacePressed) return;
+                }
+                else
+                {
+                    bool click = _spacePressed && Focused && CanSelect;
+                    _spacePressed = false;
+                    if (!click) return;
+                }
+            }
+            // Direct Invoke avoids activating the window through the MSAA proxy.
+            const int WM_GETOBJECT = 0x003D;
+            if (m.Msg == WM_GETOBJECT && unchecked((int)(long)m.LParam) == AutomationInteropProvider.RootObjectId)
+            {
+                if (_provider == null) _provider = new ButtonProvider(this, m.HWnd);
+                m.Result = AutomationInteropProvider.ReturnRawElementProvider(m.HWnd, m.WParam, m.LParam, _provider);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled) _spacePressed = false;
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            if (!Visible) _spacePressed = false;
+            base.OnVisibleChanged(e);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            _spacePressed = false;
+            _provider = null;
+            base.OnHandleDestroyed(e);
+        }
+
+        private sealed class ButtonProvider : IRawElementProviderSimple, IInvokeProvider
+        {
+            private readonly OperatorButton _button;
+            private readonly IntPtr _handle;
+
+            internal ButtonProvider(OperatorButton button, IntPtr handle)
+            {
+                _button = button;
+                _handle = handle;
+            }
+
+            public ProviderOptions ProviderOptions { get { return ProviderOptions.ServerSideProvider; } }
+            public IRawElementProviderSimple HostRawElementProvider
+            {
+                get { return AutomationInteropProvider.HostProviderFromHandle(_handle); }
+            }
+
+            public object GetPatternProvider(int patternId)
+            {
+                return patternId == InvokePatternIdentifiers.Pattern.Id ? this : null;
+            }
+
+            public object GetPropertyValue(int propertyId)
+            {
+                if (_button._provider != this) throw new ElementNotAvailableException();
+                if (propertyId == AutomationElementIdentifiers.ControlTypeProperty.Id) return ControlType.Button.Id;
+                if (propertyId == AutomationElementIdentifiers.IsControlElementProperty.Id ||
+                    propertyId == AutomationElementIdentifiers.IsContentElementProperty.Id) return true;
+                if (_button.InvokeRequired)
+                    return _button.Invoke(new Func<int, object>(GetPropertyValue), propertyId);
+                if (propertyId == AutomationElementIdentifiers.NameProperty.Id) return _button.AccessibilityObject.Name;
+                if (propertyId == AutomationElementIdentifiers.AutomationIdProperty.Id) return _button.Name;
+                if (propertyId == AutomationElementIdentifiers.IsEnabledProperty.Id) return _button.Enabled;
+                if (propertyId == AutomationElementIdentifiers.IsKeyboardFocusableProperty.Id) return _button.CanSelect;
+                if (propertyId == AutomationElementIdentifiers.HasKeyboardFocusProperty.Id) return _button.Focused;
+                return null;
+            }
+
+            public void Invoke()
+            {
+                if (_button._provider != this) throw new ElementNotAvailableException();
+                if (!_button.Enabled || !_button.Visible) throw new ElementNotEnabledException();
+                _button.BeginInvoke(new Action(delegate
+                {
+                    if (_button._provider == this) _button.AccessibilityObject.DoDefaultAction();
+                }));
+            }
+        }
+
+        private sealed class ButtonAccessibility : ControlAccessibleObject
+        {
+            private readonly OperatorButton _button;
+
+            internal ButtonAccessibility(OperatorButton button) : base(button)
+            {
+                _button = button;
+            }
+
+            public override void DoDefaultAction()
+            {
+                if (!_button.IsHandleCreated || _button.Disposing || _button.IsDisposed) return;
+                if (_button.InvokeRequired)
+                {
+                    try { _button.BeginInvoke(new Action(DoDefaultAction)); }
+                    catch (InvalidOperationException) { }
+                    return;
+                }
+                if (_button.CanSelect) _button.PerformClick();
+            }
         }
     }
 

@@ -30,24 +30,84 @@ namespace EsmTspiot.ServiceProvisioner
                 throw new ArgumentOutOfRangeException("restPort");
             }
 
-            string newline = source.IndexOf("\r\n", StringComparison.Ordinal) >= 0
-                ? "\r\n"
-                : "\n";
-            string normalized = source.Replace("\r\n", "\n");
-            if (normalized.IndexOf('\r') >= 0)
+            return new ControllerConfig(source).WithRoute(
+                grpcPort.ToString(CultureInfo.InvariantCulture),
+                restPort.ToString(CultureInfo.InvariantCulture), "127.0.0.1");
+        }
+
+        internal static string RestoreRoute(string current, string backup)
+        {
+            var original = new ControllerConfig(backup);
+            return new ControllerConfig(current).WithRoute(
+                original.Value("gRPCPort"), original.Value("RESTPort"), original.Value("url"));
+        }
+
+        internal static bool UsesControllerPort(string source, int grpcPort, int restPort)
+        {
+            var config = new ControllerConfig(source);
+            int grpc = config.Port("gRPCPort");
+            int rest = config.Port("RESTPort");
+            string address = config.UnquotedValue("url");
+            if (address.IndexOf("://", StringComparison.Ordinal) < 0) address = "http://" + address;
+            Uri uri;
+            if (grpc == rest || !Uri.TryCreate(address, UriKind.Absolute, out uri) ||
+                string.IsNullOrEmpty(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo))
+                throw new InvalidDataException("Неоднозначный адрес контроллера ЕСМ.");
+            return grpc == grpcPort || grpc == restPort || rest == grpcPort || rest == restPort ||
+                uri.Port == grpcPort || uri.Port == restPort;
+        }
+
+        private sealed class ControllerConfig
+        {
+            private readonly string[] _lines;
+            private readonly string _target;
+            private readonly Dictionary<string, YamlEntry> _entries;
+            private readonly string _bom;
+
+            internal ControllerConfig(string source)
             {
-                throw new InvalidDataException(
-                    "YAML ЕСМ содержит смешанные переводы строк.");
+                _bom = source.StartsWith("\uFEFF", StringComparison.Ordinal) ? "\uFEFF" : string.Empty;
+                if (source.Replace("\r\n", "\n").IndexOf('\r') >= 0)
+                    throw new InvalidDataException("YAML ЕСМ содержит смешанные переводы строк.");
+                _lines = source.Substring(_bom.Length).Split('\n');
+                _entries = Parse(_lines);
+                _target = FindUniqueTarget(_entries) + ".";
             }
-            string[] lines = normalized.Split(new[] { '\n' });
-            Dictionary<string, YamlEntry> entries = Parse(lines);
-            string target = FindUniqueTarget(entries);
-            ReplaceScalar(lines, entries, target + ".gRPCPort",
-                grpcPort.ToString(CultureInfo.InvariantCulture));
-            ReplaceScalar(lines, entries, target + ".RESTPort",
-                restPort.ToString(CultureInfo.InvariantCulture));
-            ReplaceScalar(lines, entries, target + ".url", "127.0.0.1");
-            return string.Join(newline, lines);
+
+            internal string WithRoute(string grpc, string rest, string url)
+            {
+                ReplaceScalar(_lines, _entries, _target + "gRPCPort", grpc);
+                ReplaceScalar(_lines, _entries, _target + "RESTPort", rest);
+                ReplaceScalar(_lines, _entries, _target + "url", url);
+                return _bom + string.Join("\n", _lines);
+            }
+
+            internal string Value(string key)
+            {
+                int index = ScalarIndex(_entries, _target + key);
+                string line = _lines[index];
+                return StripInlineComment(line.Substring(FindMappingColon(line) + 1)).Trim();
+            }
+
+            internal string UnquotedValue(string key)
+            {
+                string value = Value(key);
+                if (value.Length >= 2 && (value[0] == '\'' || value[0] == '"') &&
+                    value[value.Length - 1] == value[0])
+                    return value.Substring(1, value.Length - 2);
+                return value;
+            }
+
+            internal int Port(string key)
+            {
+                string value = UnquotedValue(key);
+                int port;
+                if (value.StartsWith("0", StringComparison.Ordinal) ||
+                    !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out port) ||
+                    port < 1 || port > 65535)
+                    throw new InvalidDataException("Не удалось определить порт ЕСМ: " + key + ".");
+                return port;
+            }
         }
 
         private static Dictionary<string, YamlEntry> Parse(string[] lines)
@@ -288,11 +348,7 @@ namespace EsmTspiot.ServiceProvisioner
             return found;
         }
 
-        private static void ReplaceScalar(
-            string[] lines,
-            IDictionary<string, YamlEntry> entries,
-            string path,
-            string value)
+        private static int ScalarIndex(IDictionary<string, YamlEntry> entries, string path)
         {
             YamlEntry entry;
             if (!entries.TryGetValue(path, out entry))
@@ -305,7 +361,17 @@ namespace EsmTspiot.ServiceProvisioner
                 throw new InvalidDataException(
                     "YAML ЕСМ содержит блок вместо скаляра в " + path + ".");
             }
-            string line = lines[entry.LineIndex];
+            return entry.LineIndex;
+        }
+
+        private static void ReplaceScalar(
+            string[] lines,
+            IDictionary<string, YamlEntry> entries,
+            string path,
+            string value)
+        {
+            int index = ScalarIndex(entries, path);
+            string line = lines[index];
             int colon = FindMappingColon(line);
             if (colon < 0)
             {
@@ -313,10 +379,10 @@ namespace EsmTspiot.ServiceProvisioner
                     "YAML ЕСМ не содержит " + path + ".");
             }
             int comment = FindInlineComment(line, colon + 1);
-            string suffix = comment < 0 ? string.Empty : line.Substring(comment);
+            string suffix = comment < 0 ? (line.EndsWith("\r", StringComparison.Ordinal) ? "\r" : string.Empty)
+                : " " + line.Substring(comment);
             string prefix = line.Substring(0, colon + 1);
-            lines[entry.LineIndex] = prefix + " " + value +
-                (suffix.Length == 0 ? string.Empty : " " + suffix.TrimStart());
+            lines[index] = prefix + " " + value + suffix;
         }
 
         private static bool IsSequenceEntry(string trimmed)

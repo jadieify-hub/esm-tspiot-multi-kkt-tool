@@ -144,10 +144,12 @@ public static class SetupFlowCheck
             }
             ports.OnlySecond = true;
             Await((Task)Invoke(form, "ScanKktsCoreAsync", CancellationToken.None));
+            if (grid.Rows.Count != 1 || (string)grid.Rows[0].Tag != "00105700000002")
+                throw new Exception("Only the second KKT must be present in the new scan.");
             ((TextBox)Field(form, "_portTextBox")).Text = "50401";
             ((TextBox)Field(form, "_softPortTextBox")).Text = "51401";
             Await((Task)Invoke(form, "RegisterManualSelectionCoreAsync", CancellationToken.None));
-            if (transport.Writes.Count != 1)
+            if (transport.Writes.Count != 1 || transport.Writes[0] != "00105700000002" || transport.MutationAttempts != 1)
                 throw new Exception("An absent unregistered KKT's cached ports must not block the current scan.");
         }
     }

@@ -11,7 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
@@ -789,9 +789,9 @@ namespace EsmTspiot.WinForms.Shared
             {
                 return;
             }
+            string inn = GetSelectedKktInn();
             using (LmGatewayRemovalDialog dialog = new LmGatewayRemovalDialog(
-                item,
-                GetSelectedKktInn()))
+                item, inn, _managedLocalModuleInventory.Find(item.KktSerial)))
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Confirmation == null)
                 {
@@ -800,6 +800,12 @@ namespace EsmTspiot.WinForms.Shared
                     return;
                 }
                 LmRemovalConfirmation confirmation = dialog.Confirmation;
+                if (!ReferenceEquals(GetSelectedInventoryItem(), item) ||
+                    inn != GetSelectedKktInn() || !LmGatewayRemovalWorkflow.MatchesConfirmation(item, confirmation))
+                {
+                    _statusLabel.Text = "Выбор изменился. Обновите список и подтвердите удаление заново.";
+                    return;
+                }
                 TraceDecision("Удаление комплекта ЛМ ЧЗ: старт; ККТ " + (item.KktSerial ?? string.Empty) +
                     " · служба " + (item.ServiceName ?? string.Empty) + ".");
                 string operationId = Guid.NewGuid().ToString("N");
@@ -857,6 +863,7 @@ namespace EsmTspiot.WinForms.Shared
                         item.Ports.RestPort > 0 && item.Ports.RestPort <= 65535 &&
                         item.Ports.GrpcPort != item.Ports.RestPort)
                     {
+                        item.RemovalScopeSha256 = CanonicalLmPlanHasher.ComputeRemovalScope(null, new string[0]);
                         items.Add(item);
                         bySerial[item.KktSerial] = item;
                     }
@@ -884,6 +891,7 @@ namespace EsmTspiot.WinForms.Shared
                     {
                         existing.ManagedStateFingerprint =
                             managed.ManagedStateFingerprint;
+                        existing.RemovalScopeSha256 = managed.RemovalScopeSha256;
                         if (managed.CleanupPending)
                         {
                             existing.Status =
@@ -915,6 +923,7 @@ namespace EsmTspiot.WinForms.Shared
                                 : LmServiceProvisioningStatus.RequiresAttention,
                             ManagedStateFingerprint =
                                 managed.ManagedStateFingerprint,
+                            RemovalScopeSha256 = managed.RemovalScopeSha256,
                             Message = managed.State
                         };
                     items.Add(synthetic);
@@ -1134,9 +1143,12 @@ namespace EsmTspiot.WinForms.Shared
             else if (selected == null)
             {
                 var context = _grid.CurrentRow == null ? null : _grid.CurrentRow.Tag as LmGatewayGridRow;
-                _selectionActionHintLabel.Text = context != null && context.ExistingLmSelected
-                    ? "Проверьте состояние выбранного ЛМ кнопкой диагностики."
-                    : "Привязка ЛМ к этой кассе не подтверждена.";
+                if (context == null || !context.ExistingLmSelected)
+                    _selectionActionHintLabel.Text = "Привязка ЛМ к этой кассе не подтверждена.";
+                else
+                    _selectionActionHintLabel.Text = _lastLmStates.ContainsKey(selectedSession.Kkt.KktSerial)
+                        ? "Повторить проверку — «Диагностика ЛМ»."
+                        : "Для проверки нажмите «Диагностика ЛМ».";
             }
             else if (!managed)
             {
@@ -1613,14 +1625,16 @@ namespace EsmTspiot.WinForms.Shared
             internal LmGatewayGridRow(
                 LmGatewayBindingSessionRow sessionRow,
                 LmServiceInventoryItem inventory,
-                string kktInn, bool existingLmSelected = false)
+                string kktInn, bool existingLmSelected = false, bool? matchesSaved = null)
             {
+                MatchesSaved = matchesSaved;
                 ExistingLmSelected = existingLmSelected;
                 SessionRow = sessionRow;
                 Inventory = inventory;
                 KktInn = (kktInn ?? string.Empty).Trim();
             }
 
+            internal bool? MatchesSaved { get; private set; }
             internal bool ExistingLmSelected { get; private set; }
             internal LmGatewayBindingSessionRow SessionRow { get; private set; }
             internal LmServiceInventoryItem Inventory { get; private set; }

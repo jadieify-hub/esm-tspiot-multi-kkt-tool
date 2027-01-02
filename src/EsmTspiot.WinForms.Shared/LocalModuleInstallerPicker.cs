@@ -211,13 +211,13 @@ namespace EsmTspiot.WinForms.Shared
                     Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical,
                     ReadOnly = true, BackColor = OperatorTheme.Surface
                 }, 0, 4);
-            var cancel = new AntdUI.Button { Name = "lm-msi-cancel", Text = "Отмена", AutoSize = true };
-            var choose = new AntdUI.Button { Name = "lm-msi-choose", Text = "Выбрать другой MSI…", AutoSize = true };
-            var install = new AntdUI.Button { Name = "lm-msi-install", Text = "Установить эту версию", AutoSize = true };
+            var cancel = new OperatorButton { Name = "lm-msi-cancel", Text = "Отмена", AutoSize = true };
+            var choose = new OperatorButton { Name = "lm-msi-choose", Text = "Выбрать другой MSI…", AutoSize = true };
+            var install = new OperatorButton { Name = "lm-msi-install", Text = "Установить эту версию", AutoSize = true };
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
             choose.Click += delegate { DialogResult = DialogResult.Retry; };
             install.Click += delegate { DialogResult = DialogResult.OK; };
-            foreach (AntdUI.Button button in new[] { cancel, choose, install })
+            foreach (OperatorButton button in new[] { cancel, choose, install })
                 OperatorTheme.Button(button, button == install);
             layout.Controls.Add(OperatorTheme.DialogActions(cancel, choose, install), 0, 5);
             Controls.Add(layout);

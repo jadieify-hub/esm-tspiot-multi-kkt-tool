@@ -58,7 +58,7 @@ namespace EsmTspiot.WinForms.Shared
             _urlTextBox.Dock = DockStyle.Fill;
             _urlTextBox.Margin = new Padding(0, 3, 8, 3);
 
-            _copyButton.Text = summary == null ? "Скопировать ссылку" : "Копировать";
+            _copyButton.Text = "Скопировать ссылку";
             _copyButton.AutoSize = true;
             _copyButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _copyButton.Click += delegate { CopySupportUrl(); };
@@ -108,24 +108,47 @@ namespace EsmTspiot.WinForms.Shared
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(_qrPictureBox, 0, 0);
-            root.Controls.Add(linkRow, 0, 1);
-            root.Controls.Add(_copyStatusLabel, 0, 2);
-            root.Controls.Add(offlineNotice, 0, 3);
-            root.Controls.Add(OperatorTheme.DialogActions(_closeButton), 0, 4);
-            if (summary == null) Controls.Add(root);
+            if (summary == null)
+            {
+                root.Controls.Add(_qrPictureBox, 0, 0);
+                root.Controls.Add(linkRow, 0, 1);
+                root.Controls.Add(_copyStatusLabel, 0, 2);
+                root.Controls.Add(offlineNotice, 0, 3);
+                root.Controls.Add(OperatorTheme.DialogActions(_closeButton), 0, 4);
+                Controls.Add(root);
+            }
             else
             {
                 Text = "Результат настройки";
                 ClientSize = new Size(740, 498);
                 offlineNotice.Text = "Поддержать разработку";
+                offlineNotice.Anchor = AnchorStyles.Top;
+                offlineNotice.Margin = new Padding(0, 0, 0, 6);
+                root.Padding = new Padding(6, 12, 6, 4);
+                root.RowCount = 6;
+                root.RowStyles[2].SizeType = SizeType.AutoSize;
+                root.RowStyles[4].SizeType = SizeType.Percent;
+                root.RowStyles[4].Height = 100;
+                root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                _urlTextBox.Margin = Padding.Empty;
+                _copyButton.Anchor = AnchorStyles.Top;
+                _copyStatusLabel.TextAlign = ContentAlignment.MiddleCenter;
+                root.Controls.Add(offlineNotice, 0, 0);
+                root.Controls.Add(_qrPictureBox, 0, 1);
+                root.Controls.Add(_urlTextBox, 0, 2);
+                root.Controls.Add(_copyButton, 0, 3);
+                root.Controls.Add(_copyStatusLabel, 0, 4);
+                root.Controls.Add(OperatorTheme.DialogActions(_closeButton), 0, 5);
+                linkRow.Dispose();
                 var result = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
                 result.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-                result.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 404));
-                var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                    Padding = new Padding(12, 14, 0, 12) };
+                result.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 324));
+                var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
+                    Padding = new Padding(12, 14, 0, 4) };
                 left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 left.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 left.Controls.Add(new Label { Text = "Итоги настройки", ForeColor = OperatorTheme.Ink,
                     AutoSize = true, Font = new Font(Font.FontFamily, 14F, FontStyle.Bold) }, 0, 0);
                 var report = new TextBox { Name = "setup-summary", ReadOnly = true, Multiline = true,
@@ -133,6 +156,28 @@ namespace EsmTspiot.WinForms.Shared
                     BorderStyle = BorderStyle.None, BackColor = OperatorTheme.Surface, ForeColor = OperatorTheme.Ink,
                     ScrollBars = ScrollBars.Vertical, Margin = new Padding(4, 16, 0, 0) };
                 left.Controls.Add(report, 0, 1);
+                var copied = new Label { ForeColor = OperatorTheme.Muted, AutoSize = true, Margin = new Padding(4, 3, 0, 0) };
+                var copy = new Button { Name = "copy-setup-result", Text = "Копировать итог", AutoSize = true };
+                copy.Click += delegate {
+                    try { Clipboard.SetText(report.Text); copied.Text = "Итог настройки скопирован."; }
+                    catch (Exception) { copied.Text = "Не удалось скопировать итог. Повторите."; }
+                };
+                var actions = OperatorTheme.DialogActions(copy);
+                actions.FlowDirection = FlowDirection.LeftToRight;
+                copy.Margin = new Padding(0, 0, 6, 0);
+                int issue = report.Text.IndexOf("Проблемы и дальнейшие действия", StringComparison.Ordinal);
+                if (issue >= 0)
+                {
+                    var show = new Button { Name = "show-setup-issues", Text = "Показать проблемы", AutoSize = true };
+                    show.Click += delegate {
+                        report.Focus();
+                        report.Select(issue, "Проблемы и дальнейшие действия".Length);
+                        report.ScrollToCaret();
+                    };
+                    actions.Controls.Add(show);
+                }
+                left.Controls.Add(copied, 0, 2);
+                left.Controls.Add(actions, 0, 3);
                 result.Controls.Add(left, 0, 0);
                 result.Controls.Add(root, 1, 0);
                 Controls.Add(result);

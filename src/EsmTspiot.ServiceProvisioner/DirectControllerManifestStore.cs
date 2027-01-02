@@ -241,6 +241,8 @@ namespace EsmTspiot.ServiceProvisioner
             // отпечатки уже выданных назначений не меняются.
             if (!string.IsNullOrEmpty(manifest.TargetLocalModuleAddress))
                 canonical += "\nlm-address=" + manifest.TargetLocalModuleAddress;
+            if (manifest.OfficialRestartPending)
+                canonical += "\nofficial-restart-pending";
             using (SHA256 hash = SHA256.Create())
             {
                 return ToHex(hash.ComputeHash(Encoding.UTF8.GetBytes(canonical)));
@@ -319,7 +321,7 @@ namespace EsmTspiot.ServiceProvisioner
         {
             bool hasUrl = !string.IsNullOrEmpty(manifest.OfficialLmUrlOriginal);
             bool hasPort = !string.IsNullOrEmpty(manifest.OfficialLmPortOriginal);
-            if (!hasUrl && !hasPort) return true;
+            if (!hasUrl && !hasPort) return !manifest.OfficialRestartPending;
             return hasUrl && hasPort && manifest.Ordinal == 1 &&
                 manifest.OfficialLmUrlOriginal.IndexOfAny(
                     new[] { '\r', '\n', '\0' }) < 0 &&

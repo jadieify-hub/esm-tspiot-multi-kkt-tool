@@ -10,7 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
@@ -309,48 +309,40 @@ namespace EsmTspiot.WinForms.Shared
             IList<LmGatewayKkt> input = LocalModuleServerKey.CreatePlanInput(target,
                 current.Select(item => item.Inn));
             var retained = new HashSet<string>(input.Select(kkt => kkt.KktInn), StringComparer.Ordinal);
-            List<LocalModuleMsiInventoryItem> extra =
-                new List<LocalModuleMsiInventoryItem>();
-            StringBuilder extraNames = new StringBuilder();
-            for (int index = 0; index < current.Count; index++)
-            {
-                int number;
-                LocalModuleServerKey.TryGetNumber(current[index].Inn, out number);
-                if (retained.Contains(current[index].Inn)) continue;
-                extra.Add(current[index]);
-                if (extraNames.Length > 0) extraNames.Append(", ");
-                extraNames.Append("№").Append(number.ToString(
-                    CultureInfo.InvariantCulture));
-            }
-
+            var extra = current.Where(item => !retained.Contains(item.Inn)).ToList();
             if (extra.Count > 0)
             {
-                if (MessageBox.Show(
-                        owner,
-                        "Снять ЛМ сервера " + extraNames + "? Службы, данные и правила " +
-                            "созданных программой ЛМ будут удалены." +
-                            (extra.Any(item => item.PreExisting)
-                                ? " Предустановленный штатный ЛМ сохранится, его серверное назначение будет снято."
-                                : string.Empty),
-                        "Сервер ЛМ ЧЗ",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning,
-                        MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                {
-                    TraceDecision("Сервер ЛМ ЧЗ: удаление лишних ЛМ отменено оператором (" + extraNames + ").");
-                    return "Удаление ЛМ отменено.";
-                }
-                TraceDecision("Сервер ЛМ ЧЗ: удаление лишних ЛМ; " + extraNames + ".");
-                LmServiceProvisioningBatchResult removed =
-                    await WithHeartbeatAsync(
-                        "Удаление ЛМ сервера",
-                        _localModuleMsiProvisioner.RunAsync(
-                            CreateMsiMutationRequest(
-                                LmServiceOperation.RemoveAllMsiLocalModules,
-                                CreateMsiRemovalItems(extra)),
-                            cancellation)).ConfigureAwait(true);
+                var removalItems = CreateMsiRemovalItems(extra);
+                var dependents = extra.Any(item => item.CloneOrdinal == 0 && item.InstalledByApplication && !item.PreExisting)
+                    ? inventory.Items.Where(item => item.CloneOrdinal > 0 && !extra.Contains(item)).ToList()
+                    : new List<LocalModuleMsiInventoryItem>();
+                if (dependents.Count > 0)
+                    removalItems.Single(item => item.CloneOrdinal == 0).DependentClonesSha256 =
+                        CanonicalLmPlanHasher.ComputeDependentClones(dependents.Select(item => item.ManifestSha256));
+                string removalText = DescribeServerRemoval(extra, dependents, CatalogLinks().ToList(), CopyRegisteredSessionKkts());
+                cancellation.ThrowIfCancellationRequested();
+                using (var confirmation = ServerRemovalDialog(removalText, true))
+                    if (confirmation.ShowDialog(owner) != DialogResult.OK)
+                    {
+                        TraceDecision("Сервер ЛМ ЧЗ: удаление отменено оператором.");
+                        return "Удаление ЛМ отменено.";
+                    }
+                cancellation.ThrowIfCancellationRequested();
+                TraceDecision("Сервер ЛМ ЧЗ. " + SensitiveDataMasker.Mask(removalText));
+                var removed = await WithHeartbeatAsync(
+                    "Удаление ЛМ сервера",
+                    _localModuleMsiProvisioner.RunAsync(
+                        CreateMsiMutationRequest(LmServiceOperation.RemoveAllMsiLocalModules, removalItems),
+                        cancellation)).ConfigureAwait(true);
                 string removedSummary = ServerOperationSummary(removed, "удаление");
                 TraceDecision("Сервер ЛМ ЧЗ: итог удаления — " + SensitiveDataMasker.Mask(removedSummary));
+                if (dependents.Count > 0 || removed.LocalModuleMsiItems.Any(item =>
+                    item.Status != LmServiceProvisioningStatus.RemovedLocalArtifactsBindingRetained))
+                {
+                    var lines = removed.LocalModuleMsiItems.Select(item => DescribeServerResult(item, "удаление"));
+                    using (var details = ServerRemovalDialog(string.Join("\r\n\r\n", lines), false))
+                        details.ShowDialog(owner);
+                }
                 return removedSummary;
             }
 
@@ -391,6 +383,74 @@ namespace EsmTspiot.WinForms.Shared
             return summary;
         }
 
+        internal static string DescribeServerRemoval(IList<LocalModuleMsiInventoryItem> removing,
+            IList<LocalModuleMsiInventoryItem> dependents, IList<LmCatalogReference> links, IList<LmGatewayKkt> kkts)
+        {
+            var text = new StringBuilder("Снять серверные назначения?").AppendLine();
+            foreach (var item in removing)
+            {
+                text.AppendLine().AppendLine(ServerRemovalLabel(item));
+                text.AppendLine(item.PreExisting ? "Установленный ранее ЛМ сохранится. Снимается только назначение и правило сервера."
+                    : "Будут удалены службы, данные ЛМ и его сетевое правило.");
+            }
+            if (dependents.Count == 0) return text.ToString();
+            text.AppendLine().AppendLine("Временная остановка других ЛМ")
+                .AppendLine("Установщику нужен общий процесс EPMD. Закончите продажи на связанных кассах.")
+                .AppendLine("Данные сохранятся. После снятия программа попробует запустить работавшие службы.");
+            foreach (var item in dependents)
+            {
+                string endpoint = LocalModuleTargetAddress.Key(LocalModuleTargetAddress.Local, item.ApiPort);
+                var matching = links.Where(x => LmCatalog.Normalize(x.Endpoint) == endpoint)
+                    .Select(x => x.KktSerial).Distinct().ToList();
+                text.AppendLine().AppendLine(ServerRemovalLabel(item));
+                if (matching.Count > 0) text.AppendLine("ККТ по адресу ЛМ — " + string.Join(", ", matching));
+                if (!LocalModuleServerKey.IsServerKey(item.Inn))
+                {
+                    var possible = kkts.Where(k => k.KktInn == item.Inn && !matching.Contains(k.KktSerial))
+                        .Select(k => k.KktSerial).Distinct().ToList();
+                    if (possible.Count > 0) text.AppendLine("Проверьте также ККТ этого ИНН — " + string.Join(", ", possible));
+                }
+            }
+            return text.AppendLine().Append("Показаны только известные кассы. Проверьте подключения с других компьютеров.").ToString();
+        }
+
+        private static string ServerRemovalLabel(LocalModuleMsiInventoryItem item)
+        {
+            int number;
+            string title = LocalModuleServerKey.TryGetNumber(item.Inn, out number)
+                ? "ЛМ сервера №" + number : "ЛМ для ИНН " + item.Inn;
+            return title + " · " + LocalModuleMsiIdentity.ApiServiceName(item.CloneOrdinal) + " и " +
+                LocalModuleMsiIdentity.DatabaseServiceName(item.CloneOrdinal) + " · порт " + item.ApiPort;
+        }
+
+        internal static Form ServerRemovalDialog(string text, bool confirm)
+        {
+            var dialog = new Form { Text = confirm ? "Снятие ЛМ сервера" : "Результат снятия ЛМ сервера",
+                StartPosition = FormStartPosition.CenterParent, Icon = OperatorTheme.AppIcon,
+                Size = new Size(640, 418), MinimumSize = new Size(480, 300),
+                Font = new Font("Segoe UI", 10F), MinimizeBox = false, MaximizeBox = false };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Padding = new Padding(OperatorTheme.WorkspaceInset) };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(new TextBox { ReadOnly = true, Dock = DockStyle.Fill, Multiline = true,
+                BackColor = OperatorTheme.Surface, ScrollBars = ScrollBars.Vertical, WordWrap = true, Text = text,
+                AccessibleName = dialog.Text }, 0, 0);
+            var cancel = new System.Windows.Forms.Button { AutoSize = true, Text = confirm ? "Отмена" : "Закрыть",
+                DialogResult = DialogResult.Cancel };
+            var actions = OperatorTheme.DialogActions(cancel);
+            if (confirm)
+                actions.Controls.Add(new System.Windows.Forms.Button { AutoSize = true, Text = "Снять ЛМ",
+                    DialogResult = DialogResult.OK, Margin = cancel.Margin });
+            layout.Controls.Add(actions, 0, 1);
+            dialog.CancelButton = cancel;
+            dialog.Controls.Add(layout);
+            OperatorTheme.Dialog(dialog);
+            dialog.Shown += delegate { cancel.Select(); };
+            return dialog;
+        }
+
         private string ServerOperationSummary(LmServiceProvisioningBatchResult result, string action)
         {
             var problems = new List<string>();
@@ -403,6 +463,7 @@ namespace EsmTspiot.WinForms.Shared
                     problems.Add(line);
             }
             if (problems.Count == 0) return "Операция завершена.";
+            if (action == "удаление") return "Снятие ЛМ требует внимания. Подробности сохранены в журнале.";
             if (problems.Count == 1) return problems[0];
             return "Требуют внимания: " + problems.Count + ". " + problems[0] +
                 " Остальные результаты — в журнале.";

@@ -201,10 +201,14 @@ namespace EsmTspiot.ServiceProvisioner
         internal IList<string> ReadManagedSerials()
         {
             List<string> serials = new List<string>();
-            if (!Directory.Exists(_inventoryRoot))
-            {
-                return serials;
-            }
+            foreach (var manifest in ReadManagedControllers()) serials.Add(manifest.KktSerial);
+            serials.Sort(StringComparer.Ordinal);
+            return serials;
+        }
+
+        internal IEnumerable<ManagedServiceManifest> ReadManagedControllers()
+        {
+            if (!Directory.Exists(_inventoryRoot)) yield break;
             EnsureSafe(_inventoryRoot);
             string[] directories = Directory.GetDirectories(_inventoryRoot);
             for (int index = 0; index < directories.Length; index++)
@@ -220,10 +224,8 @@ namespace EsmTspiot.ServiceProvisioner
                 {
                     throw new InvalidDataException("Inventory directory identity mismatch.");
                 }
-                serials.Add(serial);
+                yield return manifest;
             }
-            serials.Sort(StringComparer.Ordinal);
-            return serials;
         }
 
         internal LmServiceInventoryItem ReadProjection(string kktSerial)

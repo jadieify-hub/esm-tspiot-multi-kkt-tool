@@ -6,7 +6,7 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Logging;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
@@ -125,8 +125,14 @@ namespace EsmTspiot.WinForms.Shared
             _lmGatewayPage.GuidedNoticeChanged += SetGuidedNotice;
             _lmGatewayPage.SetupProgressChanged += delegate(string status)
             {
-                if (_mainOperationRunning && WizardAutomatic) _wizardMessage.Text = status;
+                if (_mainOperationRunning && WizardAutomatic && !_wizardWaiting) _wizardMessage.Text = status;
             };
+            _lmGatewayPage.AutomaticRowChanged += delegate(string serial, string phase, string next)
+            {
+                if (_mainOperationRunning && WizardAutomatic && !IsDisposed && !Disposing)
+                    SetWizardProgressRow(serial, phase, next, null);
+            };
+            _lmGatewayPage.AutomaticWaitChanged += UpdateAutomaticWait;
             var version = (System.Reflection.AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
                 typeof(MainForm).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
             Text = "MultiKKT " + version.InformationalVersion;
@@ -401,6 +407,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             _manualInstancesGrid.Dock = DockStyle.Fill;
             _manualInstancesGrid.ReadOnly = true;
+            _manualInstancesGrid.StandardTab = true;
             _manualInstancesGrid.AllowUserToAddRows = false;
             _manualInstancesGrid.AllowUserToDeleteRows = false;
             _manualInstancesGrid.AllowUserToResizeRows = false;
@@ -425,6 +432,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             _instancesGrid.Dock = DockStyle.Fill;
             _instancesGrid.ReadOnly = true;
+            _instancesGrid.StandardTab = true;
             _instancesGrid.AllowUserToAddRows = false;
             _instancesGrid.AllowUserToDeleteRows = false;
             _instancesGrid.AllowUserToResizeRows = false;
@@ -514,7 +522,8 @@ namespace EsmTspiot.WinForms.Shared
             table.Dock = DockStyle.Fill;
             table.Margin = Padding.Empty;
             table.ColumnCount = 1;
-            table.RowCount = 2;
+            table.RowCount = 3;
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
@@ -525,48 +534,58 @@ namespace EsmTspiot.WinForms.Shared
             toolbar.Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap);
             toolbar.WrapContents = true;
 
-            _copyDiagnosticsButton.Text = "Копировать без реквизитов";
-            OperatorTheme.Button(_copyDiagnosticsButton, false);
+            _copyDiagnosticsButton.Text = "Копировать с маскировкой";
+            OperatorTheme.Button(_copyDiagnosticsButton, true);
             _copyDiagnosticsButton.AutoSize = true;
             _copyDiagnosticsButton.Height = 29;
-            _copyDiagnosticsButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
+            _copyDiagnosticsButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 3);
             _copyDiagnosticsButton.Click += CopyMaskedDiagnostics;
             ToolTip diagnosticsTip = new ToolTip();
-            diagnosticsTip.SetToolTip(_copyDiagnosticsButton, "Копирует журнал с замаскированными ИНН, ФН и серийными номерами.");
+            diagnosticsTip.SetToolTip(_copyDiagnosticsButton, "Только текст окна. Номера частично скрыты. Проверьте названия и пути перед отправкой.");
 
             _openLogFolderButton.Text = "Открыть папку журнала";
             OperatorTheme.Button(_openLogFolderButton, false);
             _openLogFolderButton.AutoSize = true;
             _openLogFolderButton.Height = 29;
-            _openLogFolderButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
+            _openLogFolderButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 3);
             _openLogFolderButton.Click += delegate { OpenLogFolder(); };
 
-            _copyFullJournalButton.Text = "Копировать весь журнал";
+            _copyFullJournalButton.Text = "Скопировать журнал и HTTP";
             _copyFullJournalButton.Name = "copy-full-journal-button";
-            _copyFullJournalButton.AccessibleName = "Копировать весь журнал";
+            _copyFullJournalButton.AccessibleName = _copyFullJournalButton.Text;
             OperatorTheme.Button(_copyFullJournalButton, false);
             _copyFullJournalButton.AutoSize = true;
             _copyFullJournalButton.Height = 29;
-            _copyFullJournalButton.Margin = Padding.Empty;
+            _copyFullJournalButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 3);
             _copyFullJournalButton.Click += async delegate { await CopyFullJournalAsync(); };
             diagnosticsTip.SetToolTip(_copyFullJournalButton,
-                "Копирует целиком журналы MultiKKT и HTTP текущего запуска с заголовками. Секреты скрыты, ИНН и серийные номера сохранены.");
+                "Копирует журналы MultiKKT и HTTP текущего запуска. В них есть ИНН и серийные номера.");
 
-            _collectDiagnosticsButton.Text = "Собрать диагностику";
+            _collectDiagnosticsButton.Text = "Сохранить ZIP";
             _collectDiagnosticsButton.Name = "collect-diagnostics-button";
-            _collectDiagnosticsButton.AccessibleName = "Собрать диагностику";
+            _collectDiagnosticsButton.AccessibleName = _collectDiagnosticsButton.Text;
             OperatorTheme.Button(_collectDiagnosticsButton, false);
             _collectDiagnosticsButton.AutoSize = true;
             _collectDiagnosticsButton.Height = 29;
-            _collectDiagnosticsButton.Margin = new Padding(OperatorTheme.SectionGap, 0, 0, 0);
+            _collectDiagnosticsButton.Margin = new Padding(0, 0, OperatorTheme.SectionGap, 3);
             _collectDiagnosticsButton.Click += async delegate { await CollectDiagnosticsAsync(); };
             diagnosticsTip.SetToolTip(_collectDiagnosticsButton,
-                "Собирает один локальный ZIP с журналами и очищенными конфигами. Данные никуда не отправляются.");
+                "Сохраняет локальный ZIP с журналами и настройками. Перед отправкой проверьте содержимое.");
 
+            toolbar.Controls.Add(_copyDiagnosticsButton);
             toolbar.Controls.Add(_copyFullJournalButton);
             toolbar.Controls.Add(_collectDiagnosticsButton);
-            toolbar.Controls.Add(_copyDiagnosticsButton);
             toolbar.Controls.Add(_openLogFolderButton);
+
+            var warning = new Label
+            {
+                Name = "journal-privacy",
+                AutoSize = true,
+                ForeColor = OperatorTheme.Ink,
+                Margin = new Padding(0, 0, 0, OperatorTheme.SectionGap),
+                Text = "Журнал с HTTP и ZIP содержат реквизиты. ZIP также включает журналы служб и настройки. " +
+                    "Ничего не отправляется автоматически."
+            };
 
             _logTextBox.Dock = DockStyle.Fill;
             _logTextBox.Margin = Padding.Empty;
@@ -582,12 +601,13 @@ namespace EsmTspiot.WinForms.Shared
             _logTextBox.BorderStyle = BorderStyle.FixedSingle;
 
             table.Controls.Add(toolbar, 0, 0);
-            table.Controls.Add(_logTextBox, 0, 1);
+            table.Controls.Add(warning, 0, 1);
+            table.Controls.Add(_logTextBox, 0, 2);
             table.SizeChanged += delegate
             {
                 if (table.ClientSize.Width > 0)
                 {
-                    toolbar.MaximumSize = new Size(table.ClientSize.Width, 0);
+                    warning.MaximumSize = toolbar.MaximumSize = new Size(table.ClientSize.Width, 0);
                 }
             };
             return table;
@@ -803,16 +823,17 @@ namespace EsmTspiot.WinForms.Shared
             TspiotFormInput input = ReadInput();
             RequireUnblockedRegistration(input.KktSerial.Trim());
             ValidationResult validation = TspiotInputValidator.ValidatePost(input);
-            if (!ShowValidation(validation))
+            if (!validation.IsValid)
             {
-                return;
+                FocusInvalidPort(input);
+                throw new InvalidOperationException(validation.JoinMessages());
             }
             if (!ConfirmWarnings(validation))
             {
                 return;
             }
 
-            bool canContinue = await ConfirmDuplicateIfNeededAsync(input);
+            bool canContinue = await CanCreateInstanceAsync(input);
             if (!canContinue)
             {
                 return;
@@ -1038,7 +1059,8 @@ namespace EsmTspiot.WinForms.Shared
             ClearWizardPending();
             ClearWizardLmDrafts();
             _wizardAutomaticPending.Clear();
-            _wizardRegistrationWarning = string.Empty;
+            _wizardVcomRetry = null;
+            ResetWizardRun();
             _wizardRegistrationRecovery = null;
             SetWizardResult(null);
             _automaticCancellation = new System.Threading.CancellationTokenSource();
@@ -1048,7 +1070,6 @@ namespace EsmTspiot.WinForms.Shared
                 AppendLog(
                     fmuApiMode ? "=== Подготовка ККТ и ЛМ ЧЗ для FMU-API ===\r\n"
                     : "=== Полная автоматическая настройка ККТ, контроллеров и ЛМ ЧЗ ===\r\n");
-                _wizardRegistrationWarning = string.Empty;
                 System.Threading.CancellationToken token =
                     _automaticCancellation.Token;
                 _automationStatusLabel.Text =
@@ -1078,11 +1099,12 @@ namespace EsmTspiot.WinForms.Shared
                     workBySerial,
                     workOrdinalBySerial,
                     registrationOutcome.Results);
+                var serials = CountWizardDiscovery(scan, candidates, registrationOutcome.Results);
                 if (candidates.Count == 0)
                 {
+                    _wizardRegistrationWarning = WizardExclusions(0, registrationOutcome.Results, null);
                     throw new InvalidOperationException(
-                        registrationOutcome.Results.Count > 0 ? registrationOutcome.Results[0].FormatLogLine() :
-                        "Не найдено ни одной ККТ с корректными данными для полной настройки.");
+                        "Нет касс для настройки. Проверьте подключения и данные регистрации.");
                 }
 
                 int plannedRegistrationCount = discovery.Items.Count;
@@ -1101,7 +1123,6 @@ namespace EsmTspiot.WinForms.Shared
                     _automationStatusLabel.Text =
                         "Статус: регистрация ККТ " + serial + "...";
                     ShowWizardStage(2, "Регистрируем ККТ " + serial, "Другие кассы ожидают своей очереди.");
-                    SelectWizardRow(serial);
                     SetManualRowStatus(serial, "Регистрируется");
                     BulkKktRegistrationResult itemResult;
                     try
@@ -1201,7 +1222,7 @@ namespace EsmTspiot.WinForms.Shared
                         if (!allVisible)
                         {
                             finalVcomError =
-                                "Итоговая проверка не увидела в dkktList все сопоставленные ККТ.";
+                            DescribeWizardVcomMismatch(sequentialDiscovery);
                             AppendLog(finalVcomError + "\r\n");
                         }
                     }
@@ -1240,38 +1261,37 @@ namespace EsmTspiot.WinForms.Shared
                 for (int i = bounded.Count - 1; i >= 0; i--)
                     if (failed.Contains(bounded[i].KktSerial)) bounded.RemoveAt(i);
 
-                bool registrationHasFailures = stopAll || failed.Count > 0 || !string.IsNullOrEmpty(unconfirmedWarning);
+                bool registrationHasFailures = stopAll || failed.Count > 0 || !string.IsNullOrEmpty(unconfirmedWarning) ||
+                    _wizardFound > bounded.Count;
+                if (!string.IsNullOrEmpty(finalVcomError) && bounded.Count > 0) _wizardVcomRetry = scan;
                 _automationStatusLabel.Text = registrationHasFailures ? "Требуется внимание" : "Регистрация завершена";
                 if (bounded.Count > 0) ShowWizardLmStep(bounded, true);
                 if (registrationHasFailures)
                 {
-                    var serials = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (LmGatewayKkt kkt in candidates) serials.Add(kkt.KktSerial);
-                    foreach (BulkKktRegistrationResult item in registrationOutcome.Results) serials.Add(item.KktSerial);
-                    string heading = bounded.Count == 1
-                        ? "Зарегистрирована 1 из " + serials.Count + " касс"
-                        : "Подтверждено регистраций: " + bounded.Count + " из " + serials.Count;
+                    string heading = "Подтверждено регистраций: " + bounded.Count + " из " + _wizardFound;
                     foreach (LmGatewayKkt kkt in bounded) serials.Remove(kkt.KktSerial);
                     foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
                     {
                         string serial = row.Tag as string;
                         if (serial == null || !serials.Contains(serial)) continue;
-                        _wizardRegistrationRecovery = serial;
-                        SelectWizardRow(serial);
-                        break;
+                        if (_wizardRegistrationRecovery == null) _wizardRegistrationRecovery = serial;
+                        SetWizardLmRowStatus(serial, "Настройка ЛМ не запускалась");
                     }
-                    string nextStep = stopAll
+                    string nextStep = _wizardVcomRetry != null
+                        ? "Повторите проверку VCOM. До её завершения настройка ЛМ приостановлена."
+                        : stopAll
                         ? "Автоматическая настройка ЛМ остановлена. Повторите поиск и проверку касс."
                         : bounded.Count > 0
                             ? "Настройка ЛМ только для подтверждённых касс. Для проблемной ККТ нажмите «Разобраться»."
                             : "Откройте проблемную кассу через «Разобраться» или повторите поиск.";
-                    _wizardRegistrationWarning = heading + "\r\n" + nextStep + "\r\n" +
-                        BulkKktRegistrationResult.FormatSummary(registrationOutcome.Results);
+                    _wizardExclusions = WizardExclusions(bounded.Count, registrationOutcome.Results, unconfirmedWarning);
+                    _wizardRegistrationWarning = string.IsNullOrEmpty(_wizardExclusions) ? heading : _wizardExclusions;
                     if (!string.IsNullOrEmpty(finalVcomError)) _wizardRegistrationWarning += "\r\n" + finalVcomError;
-                    if (!string.IsNullOrEmpty(unconfirmedWarning)) _wizardRegistrationWarning += "\r\n" + unconfirmedWarning;
+                    _wizardRegistrationWarning += "\r\n" + nextStep;
                     SetWizardResult(_wizardRegistrationWarning);
                     AppendLog(_wizardRegistrationWarning + "\r\n\r\n");
-                    ShowWizardStage(bounded.Count > 0 ? 3 : 2, heading, nextStep, true);
+                    ShowWizardStage(bounded.Count > 0 ? 3 : 2, heading,
+                        _wizardVcomRetry != null ? finalVcomError + " Повторите проверку VCOM." : nextStep, true);
                 }
                 if (!stopAll && bounded.Count > 0 && _wizardPending.Count == bounded.Count)
                 {
@@ -1286,6 +1306,9 @@ namespace EsmTspiot.WinForms.Shared
                     return;
                 }
                 _automationStatusLabel.Text = "Статус: автоматическая настройка остановлена";
+                foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
+                    if (Equals(row.Cells["Состояние"].Value, "Регистрируется"))
+                        row.Cells["Состояние"].Value = "Результат записи неизвестен";
                 ShowWizardFailure(new OperationCanceledException("Выполненные шаги автоматической настройки сохранены."));
             }
             finally
@@ -1311,101 +1334,72 @@ namespace EsmTspiot.WinForms.Shared
                 System.Threading.CancellationToken.None;
             string baseUrl = input.BaseUrl;
             AppendLog("=== Настройка Frontol ===\r\n");
-            _operationStatusLabel.Text = "Чтение Frontol.ini и ККТ текущего РМ...";
-            FrontolDatabase database = new FrontolDatabase(
-                FrontolConfiguration.LoadSettings(
-                    FrontolConfiguration.DefaultIniPath));
-            IList<FrontolDevice> devices = await Task.Run(
-                delegate { return database.ReadDevices(token); });
-            if (devices.Count == 0)
-                throw new InvalidOperationException(
-                    "На текущем рабочем месте Frontol не найдены ККТ.");
-            AppendLog("Frontol.ini прочитан. ККТ текущего РМ: " +
-                devices.Count + ".\r\n");
-
-            _operationStatusLabel.Text =
-                "Проверка физических ККТ и регистрации в ЕСМ...";
+            var settings = FrontolConfiguration.LoadSettings(FrontolConfiguration.DefaultIniPath);
+            var database = new FrontolDatabase(settings);
             _lmGatewayPage.ReleaseKktConnections();
-            var coordinator = new SequentialKktRegistrationCoordinator(
-                _client,
-                new AtolFptrConnectionProvider());
-            SequentialKktDiscovery discovery =
-                await DiscoverSequentialKktsWithRetryAsync(
-                    coordinator,
-                    baseUrl,
-                    token);
-            if (discovery == null) return;
-            IList<LmGatewayKkt> registered = await _lmGatewayPage
-                .DiscoverRegisteredKktsForAutomaticPlanAsync(baseUrl, token);
-            var identities = new List<KktConnectionIdentity>();
-            foreach (SequentialKktRegistrationTarget target in discovery.Targets)
-                identities.Add(target.Identity);
-            List<FrontolChange> plan = FrontolConfiguration.BuildPlan(
-                devices,
-                identities,
-                registered,
-                baseUrl);
+            var coordinator = new SequentialKktRegistrationCoordinator(_client, new AtolFptrConnectionProvider());
+            var plan = await ReadFrontolPlanAsync(database, coordinator, baseUrl, token);
+            bool revised = false;
+            while (plan != null)
+            {
+                using (var confirmation = new FrontolPlanDialog(settings, plan, false, revised))
+                    if (confirmation.ShowDialog(this) != DialogResult.OK)
+                    {
+                        AppendLog("Запись настроек Frontol отменена оператором.\r\n\r\n");
+                        return;
+                    }
+                if (!ConfirmFrontolClosed()) return;
 
-            StringBuilder confirmation = new StringBuilder();
-            confirmation.AppendLine(
-                "Проверены физические ККТ, их регистрация и порты ЕСМ.");
-            confirmation.AppendLine();
-            bool hasChanges = false;
-            foreach (FrontolChange change in plan)
-            {
-                confirmation.Append("• ").Append(change.Device.Name)
-                    .Append(" (").Append(change.ComPort).Append(", № ")
-                    .Append(change.KktSerial).Append("): ");
-                bool changed = !string.Equals(
-                    change.OldHost,
-                    change.NewHost,
-                    StringComparison.Ordinal) || change.OldPort != change.NewPort;
-                if (changed)
+                // Во время подтверждения порты свободны. Перед записью заново сопоставляем
+                // физические ККТ с рабочим местом и регистрациями в ЕСМ.
+                var current = FrontolConfiguration.LoadSettings(settings.IniPath);
+                var currentDb = new FrontolDatabase(current);
+                var verified = await ReadFrontolPlanAsync(currentDb, coordinator, baseUrl, token);
+                if (verified == null) return;
+                if (!settings.SameDestination(current) || !FrontolConfiguration.SamePlan(plan, verified))
                 {
-                    hasChanges = true;
-                    confirmation.Append(change.OldHost ?? "<не задан>")
-                        .Append(":")
-                        .Append(change.OldPort.HasValue
-                            ? change.OldPort.Value.ToString()
-                            : "<не задан>")
-                        .Append(" → ");
+                    AppendLog("Изменились рабочее место, база или сопоставление ККТ. Требуется новое подтверждение.\r\n");
+                    revised = true;
+                    settings = current;
+                    plan = verified;
+                    continue;
                 }
-                confirmation.Append(change.NewHost).Append(":")
-                    .Append(change.NewPort);
-                confirmation.AppendLine(changed ? string.Empty : " (без изменений)");
-            }
-            confirmation.AppendLine();
-            confirmation.Append(hasChanges
-                ? "Записать изменения в Frontol? Прежние значения будут сохранены для отката."
-                : "Изменения не требуются. Повторно проверить значения в базе Frontol?");
-            if (MessageBox.Show(
-                this,
-                confirmation.ToString(),
-                "Настройка Frontol",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                AppendLog("Запись настроек Frontol отменена оператором.\r\n\r\n");
+
+                if (!ConfirmFrontolClosed()) return;
+                string backup;
+                _frontolWriteInProgress = true;
+                UpdateWizardActions();
+                try { backup = await Task.Run(delegate { return currentDb.Apply(verified, token); }); }
+                finally { _frontolWriteInProgress = false; }
+                foreach (FrontolChange change in verified)
+                    AppendLog("Frontol «" + change.Device.Name + "»: " + change.ComPort +
+                        " → ККТ " + change.KktSerial + " → " + change.NewHost + ":" + change.NewPort + "\r\n");
+                if (!string.IsNullOrEmpty(backup)) AppendLog("Снимок для отката Frontol: " + backup + "\r\n");
+                string result = "Рабочее место " + settings.Workplace + ". Проверено ККТ в базе: " + verified.Count + ". " +
+                    (string.IsNullOrEmpty(backup) ? "Изменения не потребовались." :
+                    "Прежние значения сохранены для отката. Запустите Frontol заново.") +
+                    "\r\nПроверьте связь с каждой кассой в Frontol до начала продаж.";
+                AppendLog(result + "\r\n\r\n");
+                MessageBox.Show(this, result, "Frontol", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (!ConfirmFrontolClosed()) return;
+        }
 
-            string backup;
-            _frontolWriteInProgress = true;
-            UpdateWizardActions();
-            try { backup = await Task.Run(delegate { return database.Apply(plan, token); }); }
-            finally { _frontolWriteInProgress = false; }
-            foreach (FrontolChange change in plan)
-                AppendLog("Frontol «" + change.Device.Name + "»: " + change.ComPort +
-                    " → " + change.NewHost + ":" + change.NewPort + "\r\n");
-            if (!string.IsNullOrEmpty(backup)) AppendLog("Снимок для отката Frontol: " + backup + "\r\n");
-            string result = "Настройки " + plan.Count + " ККТ проверены в базе. " +
-                (string.IsNullOrEmpty(backup) ? "Изменения не потребовались." :
-                "Прежние значения сохранены для отката. Запустите Frontol заново для применения.");
-            AppendLog(result + "\r\n\r\n");
-            MessageBox.Show(this, result, "Frontol", MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+        private async Task<List<FrontolChange>> ReadFrontolPlanAsync(FrontolDatabase database,
+            SequentialKktRegistrationCoordinator coordinator, string baseUrl, System.Threading.CancellationToken token)
+        {
+            _operationStatusLabel.Text = "Чтение касс рабочего места Frontol...";
+            var devices = await Task.Run(delegate { return database.ReadDevices(token); });
+            if (devices.Count == 0)
+                throw new InvalidOperationException("На текущем рабочем месте Frontol не найдены ККТ.");
+            AppendLog("Frontol.ini прочитан. ККТ текущего РМ: " + devices.Count + ".\r\n");
+            _operationStatusLabel.Text = "Проверка физических ККТ и регистрации в ЕСМ...";
+            var discovery = await DiscoverSequentialKktsWithRetryAsync(coordinator, baseUrl, token);
+            if (discovery == null) return null;
+            var registered = await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(baseUrl, token);
+            var identities = new List<KktConnectionIdentity>();
+            foreach (var target in discovery.Targets) identities.Add(target.Identity);
+            return FrontolConfiguration.BuildPlan(devices, identities, registered, baseUrl);
         }
 
         private bool ConfirmFrontolClosed()
@@ -1436,20 +1430,20 @@ namespace EsmTspiot.WinForms.Shared
                 InitialDirectory = FrontolDatabase.BackupDirectory })
             {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                if (MessageBox.Show(this,
-                    "Восстановить прежние адреса и порты ЕСМ? Если база, РМ или настройки ККТ изменились после записи, " +
-                    "откат будет отменён целиком.", "Откат настроек Frontol",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes ||
-                    !ConfirmFrontolClosed()) return;
-                var database = new FrontolDatabase(FrontolConfiguration.LoadSettings(FrontolConfiguration.DefaultIniPath));
+                var settings = FrontolConfiguration.LoadSettings(FrontolConfiguration.DefaultIniPath);
+                var database = new FrontolDatabase(settings);
+                var snapshot = database.ReadSnapshot(picker.FileName);
+                using (var confirmation = new FrontolPlanDialog(settings, snapshot.Changes, true))
+                    if (confirmation.ShowDialog(this) != DialogResult.OK || !ConfirmFrontolClosed()) return;
                 _frontolWriteInProgress = true;
                 _operationStatusLabel.Text = "Восстанавливаем настройки Frontol";
                 UpdateWizardActions();
-                try { await Task.Run(delegate { database.Restore(picker.FileName, System.Threading.CancellationToken.None); }); }
+                try { await Task.Run(delegate { database.RestoreSnapshot(snapshot, System.Threading.CancellationToken.None); }); }
                 finally { _frontolWriteInProgress = false; }
-                AppendLog("Прежние настройки ЕСМ в Frontol восстановлены и проверены. Запустите Frontol заново.\r\n");
-                MessageBox.Show(this, "Настройки восстановлены и проверены в базе. Запустите Frontol заново.",
-                    "Frontol", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                const string result = "Настройки восстановлены и проверены в базе. Запустите Frontol заново. " +
+                    "Проверьте связь с каждой кассой до начала продаж.";
+                AppendLog(result + "\r\n");
+                MessageBox.Show(this, result, "Frontol", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -1822,7 +1816,7 @@ namespace EsmTspiot.WinForms.Shared
             return Task.FromResult(0);
         }
 
-        private async Task<bool> ConfirmDuplicateIfNeededAsync(TspiotFormInput input)
+        private async Task<bool> CanCreateInstanceAsync(TspiotFormInput input)
         {
             ApiResponse response = await _client.GetInstancesAsync(input.BaseUrl);
             AppendResponse(response);
@@ -1847,28 +1841,14 @@ namespace EsmTspiot.WinForms.Shared
                 return false;
             }
 
-            bool duplicateFound = false;
-            foreach (KktInstanceInfo instance in instances)
-            {
-                if (string.Equals(instance.Id, input.KktSerial, StringComparison.Ordinal))
+            foreach (var instance in instances)
+                if (string.Equals(instance.Id, input.KktSerial.Trim(), StringComparison.Ordinal))
                 {
-                    duplicateFound = true;
-                    break;
+                    AppendLog("Экземпляр уже есть в ЕСМ. Повторное создание пропущено.\r\n");
+                    return false;
                 }
-            }
-            if (!duplicateFound)
-            {
-                return true;
-            }
-
-            DialogResult answer = MessageBox.Show(
-                this,
-                "ККТ с таким id уже есть в списке. Повторное добавление может вызвать ошибку 1010. Продолжить?",
-                "Повторное добавление",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            return answer == DialogResult.Yes;
+            RequireFreePorts(input, instances);
+            return true;
         }
 
         /// <summary>
@@ -1958,9 +1938,9 @@ namespace EsmTspiot.WinForms.Shared
             try
             {
                 Clipboard.SetText(DiagnosticMasker.Mask(_logTextBox.Text));
-                AppendLog("Маскированная диагностика скопирована в буфер обмена.\r\n\r\n");
-                MessageBox.Show(this, "Диагностика скопирована. ИНН, ФН, серийные номера и локальные пути замаскированы.",
-                    "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                const string message = "Скопирован текст окна. Номера частично скрыты. Перед отправкой проверьте названия и пути.";
+                AppendLog(message + "\r\n\r\n");
+                MessageBox.Show(this, message, "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
@@ -2001,7 +1981,7 @@ namespace EsmTspiot.WinForms.Shared
                         ShowJournalMessage(
                             "Не удалось прочитать полный журнал: " + ex.Message +
                             "\r\nБуфер обмена не изменён.",
-                            "Копировать весь журнал", MessageBoxIcon.Error);
+                            "Скопировать журнал и HTTP", MessageBoxIcon.Error);
                     }
                     return;
                 }
@@ -2023,7 +2003,7 @@ namespace EsmTspiot.WinForms.Shared
                         {
                             ShowJournalMessage(
                                 "Не удалось скопировать полный журнал в буфер обмена: " + ex.Message,
-                                "Копировать весь журнал", MessageBoxIcon.Error);
+                                "Скопировать журнал и HTTP", MessageBoxIcon.Error);
                         }
                         return;
                     }
@@ -2034,7 +2014,7 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     ShowJournalMessage(
                         "Буфер обмена занят другим приложением. Полный журнал не скопирован; повторите попытку.",
-                        "Копировать весь журнал", MessageBoxIcon.Warning);
+                        "Скопировать журнал и HTTP", MessageBoxIcon.Warning);
                     return;
                 }
                 if (partial)
@@ -2042,11 +2022,11 @@ namespace EsmTspiot.WinForms.Shared
                     string warning = "Скопирован неполный журнал: " + notice +
                         " Пометка добавлена в текст скопированного журнала.";
                     AppendLog(warning + "\r\n\r\n");
-                    ShowJournalMessage(warning, "Копировать весь журнал", MessageBoxIcon.Warning);
+                    ShowJournalMessage(warning, "Скопировать журнал и HTTP", MessageBoxIcon.Warning);
                 }
                 else
                 {
-                    AppendLog("Полный журнал текущего запуска скопирован в буфер обмена. Секреты скрыты, ИНН и серийные номера сохранены.\r\n\r\n");
+                    AppendLog("Полный журнал текущего запуска скопирован в буфер обмена. В нём есть реквизиты. Проверьте текст перед отправкой.\r\n\r\n");
                 }
             }
             finally
@@ -2069,7 +2049,7 @@ namespace EsmTspiot.WinForms.Shared
             string destination;
             using (SaveFileDialog dialog = new SaveFileDialog())
             {
-                dialog.Title = "Собрать диагностику";
+                dialog.Title = "Сохранить ZIP";
                 dialog.Filter = "ZIP-архив диагностики (*.zip)|*.zip";
                 dialog.DefaultExt = "zip";
                 dialog.AddExtension = true;
@@ -2099,7 +2079,7 @@ namespace EsmTspiot.WinForms.Shared
                 if (IsDisposed || Disposing) return;
                 string message = FormatDiagnosticBundleMessage(result);
                 AppendLog("Диагностика сохранена: " + result.ZipPath + "\r\n\r\n");
-                ShowJournalMessage(message, "Собрать диагностику",
+                ShowJournalMessage(message, "Сохранить ZIP",
                     result.IsComplete ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             }
             catch (Exception ex)
@@ -2108,7 +2088,7 @@ namespace EsmTspiot.WinForms.Shared
                 {
                     ShowJournalMessage(
                         "Не удалось собрать диагностику: " + ex.Message,
-                        "Собрать диагностику", MessageBoxIcon.Error);
+                        "Сохранить ZIP", MessageBoxIcon.Error);
                 }
             }
             finally
@@ -2654,7 +2634,7 @@ namespace EsmTspiot.WinForms.Shared
                 return;
             }
 
-            string value = text ?? string.Empty;
+            string value = FieldTrace.Mask(text);
             if (_logTextBox.TextLength > MaximumVisibleLogLength)
             {
                 _logTextBox.Text = DisplayLogTrimmer.TrimIfNeeded(
@@ -2665,7 +2645,7 @@ namespace EsmTspiot.WinForms.Shared
             _logTextBox.Select(_logTextBox.TextLength, 0);
             _logTextBox.ScrollToCaret();
 
-            if (!_fileLogSink.TryAppend(FieldTrace.Mask(value)) && !_fileLogErrorShown)
+            if (!_fileLogSink.TryAppend(value) && !_fileLogErrorShown)
             {
                 _fileLogErrorShown = true;
                 _logTextBox.AppendText("Не удалось записать файловый журнал. Работа программы продолжена.\r\n\r\n");
@@ -2677,7 +2657,7 @@ namespace EsmTspiot.WinForms.Shared
         // маскированием, что и остальная диагностика.
         private void AppendDetailToFile(string text)
         {
-            _fileLogSink.TryAppend(FieldTrace.Mask(DiagnosticMasker.Mask(text)));
+            _fileLogSink.TryAppend(DiagnosticMasker.Mask(text));
         }
 
         internal static Rectangle StartupBounds(Rectangle area, int dpi)
@@ -2709,7 +2689,6 @@ namespace EsmTspiot.WinForms.Shared
             foreach (TextBox input in new[] { _baseUrlTextBox, _dkktPortTextBox, _kktSerialTextBox,
                 _fnSerialTextBox, _kktInnTextBox, _portTextBox, _softPortTextBox })
                 input.Enabled = !busy;
-            _discoveredKktsGrid.Enabled = !busy;
             _connectionUrlDraft.Enabled = _connectionPortDraft.Enabled = !busy;
             for (int i = 0; i < _actionButtons.Count; i++)
             {
@@ -2729,6 +2708,8 @@ namespace EsmTspiot.WinForms.Shared
             UpdateDeleteButtonState();
             UpdateWizardActions();
             UpdateGuidedState();
+            if (completed && WizardAutomatic && !_closeAfterOperation && IsHandleCreated)
+                BeginInvoke(new Action(RevealWizardSelection));
         }
 
         private void OnLmGatewayOperationStateChanged(bool busy)

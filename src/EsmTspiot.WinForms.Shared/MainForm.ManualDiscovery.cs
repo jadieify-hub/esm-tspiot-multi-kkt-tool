@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 using EsmTspiot.Shared.Models;
 using EsmTspiot.Shared.Services;
 using EsmTspiot.Shared.Validation;
@@ -55,16 +55,16 @@ namespace EsmTspiot.WinForms.Shared
             }
             _discoveredKktsGrid.Columns["Состояние"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
             _discoveredKktsGrid.Columns["ЛМ ЧЗ"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-            _discoveredKktsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
-            _discoveredKktsGrid.RowTemplate.Height = 28;
             OperatorTheme.Grid(_discoveredKktsGrid);
             _discoveredKktsGrid.ColumnHeadersHeight = 29;
-            _discoveredKktsGrid.RowTemplate.Height = 29;
-            _discoveredKktsGrid.DefaultCellStyle.Padding = new Padding(4, 3, 3, 3);
+            _discoveredKktsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+            _discoveredKktsGrid.RowTemplate.Height = _discoveredKktsGrid.DefaultCellStyle.Font.Height * 2 + 8;
+            _discoveredKktsGrid.DefaultCellStyle.Padding = new Padding(4, 1, 3, 1);
+            _discoveredKktsGrid.CellFormatting += FormatWizardCell;
             _discoveredKktsGrid.Columns.Add("Organization", "Организация");
             _discoveredKktsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-            string[] columnOrder = { "ККТ", "Organization", "ИНН", "COM", "Состояние", "ЛМ ЧЗ", "ФН", "Порт ЕСМ", "Порт ПО" };
-            int[] widths = { 118, 114, 94, 57, 126, 85, 138, 50, 65 };
+            string[] columnOrder = { "ККТ", "Organization", "COM", "Состояние", "ЛМ ЧЗ", "ИНН", "ФН", "Порт ЕСМ", "Порт ПО" };
+            int[] widths = { 121, 106, 57, 134, 310, 97, 138, 50, 65 };
             for (int index = 0; index < columnOrder.Length; index++)
             {
                 var column = _discoveredKktsGrid.Columns[columnOrder[index]];
@@ -89,7 +89,7 @@ namespace EsmTspiot.WinForms.Shared
             _discoveredKktsGrid.Columns["Порт ПО"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
             _discoveredKktsGrid.Columns["COM"].HeaderCell.Style.Padding = new Padding(3, 0, 1, 0);
             _discoveredKktsGrid.Columns["COM"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            _discoveredKktsGrid.CurrentCellChanged += delegate { UpdateWizardActions(); };
+            _discoveredKktsGrid.CurrentCellChanged += delegate { if (!_busy) UpdateWizardActions(); };
             _discoveredKktsGrid.Margin = Padding.Empty;
             return _discoveredKktsGrid;
         }
@@ -255,9 +255,14 @@ namespace EsmTspiot.WinForms.Shared
                     block != null ? "Настройка заблокирована" : lmResult);
                 DataGridViewRow row = _discoveredKktsGrid.Rows[index];
                 row.Tag = pair.Key;
+                if (block != null) row.Cells["Состояние"].ToolTipText = block.Details;
+                if (preserveInputs && _wizardKktResults.ContainsKey(pair.Key) && block == null)
+                    row.Cells["ЛМ ЧЗ"].Tag = "Ранее · " + ShortWizardState(lmResult);
                 OperatorTheme.SetOrganizationCell(row, _organizations.GetName(pair.Key, pair.Value.KktInn));
             }
             if (priorSelection != null) SelectWizardRow(priorSelection);
+            if (_discoveredKktsGrid.CurrentCell == null && _discoveredKktsGrid.Rows.Count > 0)
+                _discoveredKktsGrid.CurrentCell = _discoveredKktsGrid.Rows[0].Cells[0];
             RefreshGuidedCashChoices();
             UpdateWizardActions();
         }
@@ -317,6 +322,16 @@ namespace EsmTspiot.WinForms.Shared
                     _guidedInstances.ContainsKey(serial) ? "Регистрация не подтверждена" : "Не зарегистрирована";
                 if (!Equals(cell.Value, status)) cell.Value = status;
                 cell.ToolTipText = detail ?? status;
+                if (!_busy && !_wizardKktResults.ContainsKey(serial) && block == null &&
+                    !string.IsNullOrEmpty(row.Cells["ЛМ ЧЗ"].Tag as string) &&
+                    !Equals(row.Cells["ЛМ ЧЗ"].Value, "Настройка ЛМ не запускалась") &&
+                    !Equals(row.Cells["ЛМ ЧЗ"].Value, "Настройка отложена") &&
+                    !Equals(row.Cells["ЛМ ЧЗ"].Value, "Установка ЛМ отложена"))
+                {
+                    row.Cells["ЛМ ЧЗ"].Tag = null;
+                    row.Cells["ЛМ ЧЗ"].ToolTipText = string.Empty;
+                    row.Cells["ЛМ ЧЗ"].Value = "Не проверялся";
+                }
             }
             LmGatewayKkt current = GetGuidedConfirmedKkt();
             RefreshGuidedCashChoices();
@@ -415,60 +430,54 @@ namespace EsmTspiot.WinForms.Shared
             ValidationResult settings = TspiotInputValidator.ValidateBulkSettings(input.BaseUrl, input.DkktPort);
             if (!settings.IsValid) throw new InvalidOperationException(settings.JoinMessages());
             if (!ConfirmWarnings(settings)) throw new OperationCanceledException();
-            foreach (DataGridViewRow row in _discoveredKktsGrid.Rows)
-                if ((string)row.Tag != input.KktSerial &&
-                    PortPairsOverlap(_manualInputs[(string)row.Tag], input))
-                    throw new InvalidOperationException("Порты выбранной ККТ совпадают с назначением другой кассы.");
-            var device = new DkktDeviceInfo { KktSerial = input.KktSerial, KktInn = input.KktInn, FnSerial = input.FnSerial };
-            BulkRegistrationDiscovery fresh = await _bulkWorkflow.DiscoverFromDevicesAsync(input.BaseUrl,
-                input.DkktPort, new[] { device }, HandleBulkProgress, cancellation);
-            if (!fresh.IsValid) throw new InvalidOperationException(fresh.ErrorMessage);
-            foreach (BulkKktRegistrationResult result in fresh.InitialResults)
-                if (result.Status != BulkKktRegistrationStatus.AlreadyExists)
-                {
-                    if (result.Status == BulkKktRegistrationStatus.InspectionFailed) BlockScannedKkt(result);
-                    throw new InvalidOperationException(result.FormatLogLine());
-                }
-            foreach (BulkRegistrationWorkItem work in fresh.Items)
+            var target = _manualScan == null || _manualScan.Sequential == null
+                ? null : _manualScan.Sequential.FindBySerial(input.KktSerial);
+            if (target == null)
+                throw new InvalidOperationException("Для выбранной ККТ нет подтверждённой VCOM-карты. Повторите поиск либо используйте отдельные ручные операции.");
+            if (!GuidedHasInstance)
+                foreach (var other in _manualInputs.Values)
+                    if (other.KktSerial != input.KktSerial && IsCurrentScanCash(_manualScan, other.KktSerial))
+                        RequireSeparatePorts(input, other.Port, other.SoftPort);
+
+            var result = await _manualScan.Coordinator.ExecuteWithTargetAsync(input.BaseUrl, target, async token =>
             {
-                if (work.Item.Input.KktSerial != input.KktSerial) throw new InvalidOperationException("План содержит постороннюю ККТ.");
+                var fresh = await _bulkWorkflow.DiscoverFromDevicesAsync(input.BaseUrl,
+                    input.DkktPort, new[] { target.Device }, HandleBulkProgress, token);
+                if (!fresh.IsValid) throw new InvalidOperationException(fresh.ErrorMessage);
+                if (fresh.InitialResults.Count != 0) return fresh.InitialResults[0];
+                if (fresh.Items.Count != 1 || fresh.Items[0].Item.Input.KktSerial != input.KktSerial)
+                    throw new InvalidOperationException("План не соответствует выбранной ККТ.");
+                var work = fresh.Items[0];
                 if (work.RequiresAdd)
                 {
-                    ApiResponse inventoryResponse = await _client.GetInstancesAsync(input.BaseUrl, cancellation);
-                    IList<KktInstanceInfo> instances;
-                    if (!inventoryResponse.IsSuccess || !InstanceInfoParser.TryParse(inventoryResponse, out instances))
-                        throw new InvalidOperationException("Не удалось проверить занятые порты ЕСМ перед регистрацией.");
-                    foreach (KktInstanceInfo instance in instances)
-                        if (instance.Id != input.KktSerial &&
-                            PortPairsOverlap(new TspiotFormInput { Port = instance.Port, SoftPort = instance.SoftPort }, input))
-                            throw new InvalidOperationException("Выбранные порты уже заняты другим экземпляром ЕСМ. Повторите поиск.");
+                    if (GuidedHasInstance)
+                        throw new InvalidOperationException("Экземпляр исчез из ЕСМ. Повторите поиск ККТ.");
+                    RequireFreePorts(input, fresh.Instances);
                     work.Item.Input.Port = input.Port;
                     work.Item.Input.SoftPort = input.SoftPort;
                     work.Item.Validation = TspiotInputValidator.ValidatePost(work.Item.Input);
                     ValidationResult put = TspiotInputValidator.ValidatePut(work.Item.Input, true);
                     if (!work.Item.Validation.IsValid || !put.IsValid)
+                    {
+                        FocusInvalidPort(input);
                         throw new InvalidOperationException(work.Item.Validation.JoinMessages() + " " + put.JoinMessages());
+                    }
                 }
-                BulkKktRegistrationResult result;
-                SequentialKktRegistrationTarget target = _manualScan == null || _manualScan.Sequential == null
-                    ? null : _manualScan.Sequential.FindBySerial(input.KktSerial);
-                if (target != null)
-                    result = await _manualScan.Coordinator.ExecuteWithTargetAsync(input.BaseUrl, target,
-                        delegate(CancellationToken token) { return _bulkWorkflow.ExecuteItemAsync(work, 1, 1, HandleBulkProgress, token); },
-                        HandleBulkProgress, cancellation);
-                else
-                {
-                    throw new InvalidOperationException("Для выбранной ККТ нет подтверждённой VCOM-карты. Повторите поиск либо используйте отдельные ручные операции.");
-                }
-                AppendBulkResult(result);
-                if (result.Status == BulkKktRegistrationStatus.InspectionFailed) BlockScannedKkt(result);
-                if (result.Status == BulkKktRegistrationStatus.UnknownWriteOutcome)
-                    SetManualRowStatus(result.KktSerial, "Результат записи неизвестен");
-                if (result.Status != BulkKktRegistrationStatus.Registered && result.Status != BulkKktRegistrationStatus.RecoveredRegistration &&
-                    result.Status != BulkKktRegistrationStatus.AlreadyExists)
-                    throw new InvalidOperationException(result.FormatLogLine());
-                input = work.Item.Input;
+                return await _bulkWorkflow.ExecuteItemAsync(work, 1, 1, HandleBulkProgress, token);
+            }, HandleBulkProgress, cancellation);
+            AppendBulkResult(result);
+            if (result.Status == BulkKktRegistrationStatus.InspectionFailed) BlockScannedKkt(result);
+            if (result.Status == BulkKktRegistrationStatus.UnknownWriteOutcome)
+                SetManualRowStatus(result.KktSerial, "Результат записи неизвестен");
+            if (result.Status == BulkKktRegistrationStatus.RegistrationFailed)
+            {
+                foreach (var original in _manualScan.Discovery.Items)
+                    if (original.Item.Input.KktSerial == input.KktSerial) original.RequiresAdd = false;
+                SetManualRowStatus(input.KktSerial, "Экземпляр создан. Завершите регистрацию.");
             }
+            if (result.Status != BulkKktRegistrationStatus.Registered && result.Status != BulkKktRegistrationStatus.RecoveredRegistration &&
+                result.Status != BulkKktRegistrationStatus.AlreadyExists)
+                throw new InvalidOperationException(result.FormatLogLine());
             IList<LmGatewayKkt> registered = await _lmGatewayPage.DiscoverRegisteredKktsForAutomaticPlanAsync(input.BaseUrl, cancellation, checkDriver: true);
             foreach (LmGatewayKkt kkt in registered)
                 if (kkt.RegistrationConfirmed && kkt.KktSerial == input.KktSerial)
@@ -516,15 +525,42 @@ namespace EsmTspiot.WinForms.Shared
                 if ((string)row.Tag == serial) row.Cells["Состояние"].ToolTipText = detail;
         }
 
-        private static bool PortPairsOverlap(TspiotFormInput first, TspiotFormInput second)
+        private void RequireFreePorts(TspiotFormInput input, IList<KktInstanceInfo> instances)
         {
-            foreach (string left in new[] { first.Port, first.SoftPort })
-                foreach (string right in new[] { second.Port, second.SoftPort })
-                {
-                    int a, b;
-                    if (int.TryParse(left, out a) && int.TryParse(right, out b) && a == b) return true;
-                }
-            return false;
+            foreach (var instance in instances)
+                if (instance.Id != input.KktSerial.Trim())
+                    RequireSeparatePorts(input, instance.Port, instance.SoftPort);
+        }
+
+        private void RequireSeparatePorts(TspiotFormInput input, string otherPort, string otherSoftPort)
+        {
+            int port, soft, occupied;
+            int.TryParse(input.Port, out port);
+            int.TryParse(input.SoftPort, out soft);
+            foreach (var text in new[] { otherPort, otherSoftPort })
+            {
+                if (!int.TryParse(text, out occupied) || occupied <= 0 || (occupied != port && occupied != soft)) continue;
+                FocusPort(occupied == port ? _portTextBox : _softPortTextBox);
+                throw new InvalidOperationException("Порт " + occupied + " занят другой ККТ. Укажите свободный порт.");
+            }
+        }
+
+        private void FocusInvalidPort(TspiotFormInput input)
+        {
+            int port, soft, dkkt;
+            int.TryParse(input.DkktPort, out dkkt);
+            if (!int.TryParse(input.Port, out port) || port < 1 || port > 65535 || port == dkkt)
+                FocusPort(_portTextBox);
+            else if (!int.TryParse(input.SoftPort, out soft) || soft < 1 || soft > 65535 || soft == dkkt || soft == port)
+                FocusPort(_softPortTextBox);
+        }
+
+        private void FocusPort(TextBox field)
+        {
+            BeginInvoke(new Action(delegate
+            {
+                if (!IsDisposed && !_busy && field.CanFocus) { field.Focus(); field.SelectAll(); }
+            }));
         }
     }
 }

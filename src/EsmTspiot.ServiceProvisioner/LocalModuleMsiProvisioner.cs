@@ -159,9 +159,11 @@ namespace EsmTspiot.ServiceProvisioner
                 if (createdThisOperation || installProduct)
                     observed = RequireUnconflicted(request, manifest, context);
 
-                // Local controllers use loopback. Preserve rules owned by previous installations.
+                // После отката незавершённой установки LocalSubnet мог прийти из старой описи.
+                // Новый локальный экземпляр при таком повторе обслуживает только эту кассу.
                 bool requireFirewall = RequiresFirewall(manifest) ||
-                    (createdThisOperation && request.RemoteAddress != LocalModuleTargetAddress.Local);
+                    (createdThisOperation && pending == null && string.IsNullOrEmpty(request.ExpectedManifestSha256) &&
+                     request.RemoteAddress != LocalModuleTargetAddress.Local);
                 if (observed.IsExactReady(requireFirewall))
                 {
                     CompleteJournal(request, manifest, context);

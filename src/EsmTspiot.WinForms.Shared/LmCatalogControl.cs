@@ -95,6 +95,8 @@ namespace EsmTspiot.WinForms.Shared
             _grid.DefaultCellStyle.SelectionBackColor = OperatorTheme.Blue;
             _grid.DefaultCellStyle.SelectionForeColor = Color.White;
             _grid.AccessibleName = "Известные локальные модули";
+            _grid.SizeChanged += delegate { RevealSelectedModule(); };
+            _grid.VisibleChanged += delegate { RevealSelectedModule(); };
             AddColumn("Модуль", 168);
             AddColumn("ИНН по ЛМ", 105);
             AddColumn("Состояние", 150);
@@ -147,6 +149,7 @@ namespace EsmTspiot.WinForms.Shared
         {
             if (!_selectionMode) { Enabled = false; _status.Text = reason; return; }
             _unavailable = reason;
+            _checkedAddress = null;
             foreach (var tab in _tabs) tab.Enabled = false;
             foreach (var view in _views) view.Visible = false;
             UpdateSelection();
@@ -340,7 +343,19 @@ namespace EsmTspiot.WinForms.Shared
                 }
             }
             finally { _rendering = false; }
+            RevealSelectedModule();
             UpdateSelection();
+        }
+
+        private void RevealSelectedModule()
+        {
+            if (_rendering || !_grid.Visible || _grid.CurrentRow == null || _grid.IsDisposed) return;
+            int current = _grid.CurrentRow.Index;
+            int first = _grid.FirstDisplayedScrollingRowIndex;
+            int count = _grid.DisplayedRowCount(false);
+            if (first < 0 || count == 0) return;
+            if (current < first) _grid.FirstDisplayedScrollingRowIndex = current;
+            else if (current >= first + count) _grid.FirstDisplayedScrollingRowIndex = current - count + 1;
         }
 
         private void UpdateSelection()

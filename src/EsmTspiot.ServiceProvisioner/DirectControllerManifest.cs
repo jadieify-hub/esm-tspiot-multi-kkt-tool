@@ -54,6 +54,8 @@ namespace EsmTspiot.ServiceProvisioner
         internal string OfficialLmUrlOriginal { get; set; }
         [DataMember(Order = 21, EmitDefaultValue = false)]
         internal string OfficialLmPortOriginal { get; set; }
+        [DataMember(Order = 22, EmitDefaultValue = false)]
+        internal bool OfficialRestartPending { get; set; }
 
         internal static DirectControllerManifest Create(
             string kktSerial,

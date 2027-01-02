@@ -239,17 +239,18 @@ namespace EsmTspiot.WinForms.Shared
                             (traceItem.Input.ExpectedLmPort ?? string.Empty)) +
                         " · план " + (traceItem.IsValid ? "корректен" : "некорректен") + ".");
                 }
+                string bindingUrl = confirmManualScope ? ValidateAndReadBaseUrl() : _baseUrlProvider();
                 if (confirmManualScope)
                 {
                     var targets = new List<DirectControllerAssignment>();
                     foreach (LmGatewayBindingItem item in bindingPlan.Items)
                         if (item.IsValid) targets.Add(outcome.ReadyAssignments[item.Kkt.KktSerial]);
                     ConfirmManualControllerScope("Привязка к ЕСМ", targets);
-                    string baseUrl = ValidateAndReadBaseUrl();
                     foreach (LmGatewayBindingItem item in bindingPlan.Items)
                     {
                         if (!item.IsValid) continue;
-                        LmGatewayKkt fresh = await ReadDiagnosticKktAsync(baseUrl, item.Kkt.KktSerial, cancellation);
+                        LmGatewayKkt fresh = await ReadDiagnosticKktAsync(bindingUrl, item.Kkt.KktSerial, cancellation);
+                        if (IsDisposed || Disposing) throw new OperationCanceledException();
                         if (!SameRegisteredKkt(item.Kkt, fresh))
                             throw new InvalidOperationException("Данные ККТ " + item.Kkt.KktSerial +
                                 " изменились. Обновите список перед привязкой.");
@@ -258,7 +259,7 @@ namespace EsmTspiot.WinForms.Shared
                 _session.MergeDiscovery(discovery);
                 LmGatewayBindingOutcome binding =
                     await _bindingWorkflow.ExecuteAsync(
-                        _baseUrlProvider(),
+                        bindingUrl,
                         bindingPlan,
                         delegate(string serial)
                         {
@@ -266,7 +267,7 @@ namespace EsmTspiot.WinForms.Shared
                                 if (registeredKkts[kktIndex].KktSerial == serial)
                                 {
                                     LmGatewayKkt kkt = registeredKkts[kktIndex];
-                                    return credentialsForTarget == null ? GetLmCredentials(kkt)
+                                    return credentialsForTarget == null ? GetLmCredentials(kkt, bindingUrl)
                                         : credentialsForTarget(kkt);
                                 }
                             throw new InvalidOperationException("Для привязки не найден ИНН выбранной ККТ.");
@@ -274,14 +275,14 @@ namespace EsmTspiot.WinForms.Shared
                         delegate(LmGatewayBindingProgress progress)
                         {
                             if (progress == null) return;
-                            Log(
-                                "ККТ " + progress.KktSerial +
-                                ": " + progress.Stage + "; " +
-                                SensitiveDataMasker.Mask(progress.Message) +
-                                "\r\n");
-                            Log(DescribeFailedExchange(progress.Response));
-                            if (!string.IsNullOrWhiteSpace(progress.Diagnostics))
-                                Log(progress.Diagnostics + Environment.NewLine);
+                            PostToUi(delegate
+                            {
+                                Log("ККТ " + progress.KktSerial + ": " + progress.Stage + "; " +
+                                    SensitiveDataMasker.Mask(progress.Message) + "\r\n");
+                                Log(DescribeFailedExchange(progress.Response));
+                                if (!string.IsNullOrWhiteSpace(progress.Diagnostics))
+                                    Log(progress.Diagnostics + Environment.NewLine);
+                            });
                         },
                         cancellation).ConfigureAwait(true);
                 _session.ApplyOutcome(binding);
@@ -331,6 +332,7 @@ namespace EsmTspiot.WinForms.Shared
                 outcome.ReadyCount,
                 outcome.FailedCount,
                 outcome.Cancelled);
+            if (IsDisposed || Disposing) return;
             _statusLabel.Text = outcome.FormatSummary();
             Log("=== Результат настройки контроллеров ===\r\n" +
                 outcome.FormatSummary() + "\r\n");

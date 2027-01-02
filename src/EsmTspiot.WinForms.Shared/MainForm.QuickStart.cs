@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
-using Button = AntdUI.Button;
+using Button = EsmTspiot.WinForms.Shared.OperatorButton;
 
 namespace EsmTspiot.WinForms.Shared
 {
@@ -38,17 +38,17 @@ namespace EsmTspiot.WinForms.Shared
                     Margin = Padding.Empty, ColumnCount = 1 };
                 steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
                 AddQuickStartStep(steps, headingFont, "1. Подготовьте кассы",
-                    "Установите штатные ЕСМ/ТС ПИоТ и драйвер АТОЛ. Подключите кассы по USB/VCOM. " +
-                    "Закройте 1С, Frontol и тест драйвера, если они занимают кассу.");
+                    "Установите ЕСМ/ТС ПИоТ и драйвер АТОЛ. Подключите кассы по USB/VCOM. " +
+                    "До поиска закройте 1С, Frontol и тест драйвера, если они занимают порты.");
                 AddQuickStartStep(steps, headingFont, "2. Запустите настройку",
-                    "Для новой установки выберите MSI и нажмите «Настроить автоматически». Для одной кассы " +
-                    "откройте «Пошаговая настройка» и выберите ККТ из списка или найдите её через драйвер.");
+                    "Все подключённые кассы — «Настроить автоматически». Одна касса — «Пошаговая настройка». " +
+                    "Для установки нового ЛМ подготовьте официальный MSI.");
                 AddQuickStartStep(steps, headingFont, "3. Как изменить выбор ЛМ",
-                    "В «Обзоре касс» нажмите «Изменить ЛМ…». Чтобы отложить установку, сохраните выбор. Для готового ЛМ " +
-                    "укажите его адрес и порт. В режиме FMU-API контроллеры пропускаются.");
+                    "В «Обзоре касс» выберите строку и нажмите «Изменить ЛМ…». В режиме FMU-API — «Подготовить ЛМ…». " +
+                    "Чтобы отложить установку, нажмите «Сохранить без установки».");
                 AddQuickStartStep(steps, headingFont, "4. Проверьте результат",
-                    "Если автомат остановился на отдельной кассе, выберите её строку и нажмите «Разобраться». " +
-                    "Кассы и модули доступны в «Обзоре касс», подробности операций — в «Журнале».");
+                    "При ошибке выберите строку и нажмите «Разобраться». В «Обзоре касс» проверьте готовность ЛМ. " +
+                    "Перед запуском кассового ПО закройте MultiKKT.");
 
                 var done = new Button { Text = "Понятно", DialogResult = DialogResult.OK };
                 var instruction = new Button { Text = "Открыть инструкцию", DialogResult = DialogResult.Yes };

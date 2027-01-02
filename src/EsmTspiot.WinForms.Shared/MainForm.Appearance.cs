@@ -58,7 +58,7 @@ namespace EsmTspiot.WinForms.Shared
                 Font = new Font("Segoe UI", 13F, FontStyle.Bold), ForeColor = Color.White,
                 Margin = new Padding(0, 0, 12, 0) }, 0, 0);
             row.Controls.Add(_navigation, 1, 0);
-            var journal = new AntdUI.Button { Name = "open-journal", Text = "Журнал", Anchor = AnchorStyles.Right };
+            var journal = new OperatorButton { Name = "open-journal", Text = "Журнал", Anchor = AnchorStyles.Right };
             OperatorTheme.Button(journal, false);
             journal.Height = 30;
             journal.Click += delegate { ShowJournal(); };
@@ -87,7 +87,7 @@ namespace EsmTspiot.WinForms.Shared
             {
                 _journalWindow = new Form { Name = "operation-journal", Text = "Журнал MultiKKT",
                     Icon = OperatorTheme.AppIcon, Font = Font, ClientSize = new Size(740, 410),
-                    MinimumSize = new Size(430, 250), StartPosition = FormStartPosition.CenterParent,
+                    MinimumSize = new Size(500, 360), StartPosition = FormStartPosition.CenterParent,
                     ShowInTaskbar = false, KeyPreview = true, Padding = new Padding(12) };
                 _journalWindow.Controls.Add(BuildLogGroup());
                 _journalWindow.FormClosing += delegate(object sender, FormClosingEventArgs args)
@@ -142,7 +142,7 @@ namespace EsmTspiot.WinForms.Shared
             statusPanel.Controls.Add(_connectionLiveStatus);
             root.Controls.Add(statusPanel, 0, 3);
             root.SetColumnSpan(statusPanel, 2);
-            var close = new AntdUI.Button { Text = "Закрыть" };
+            var close = new OperatorButton { Text = "Закрыть" };
             OperatorTheme.Button(close, false);
             close.Click += delegate { dialog.Close(); };
             ConfigureButton(_checkButton, "Проверить и применить", CheckConnectionDraftAsync);

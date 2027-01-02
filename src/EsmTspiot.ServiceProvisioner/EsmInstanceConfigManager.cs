@@ -21,7 +21,7 @@ namespace EsmTspiot.ServiceProvisioner
         // штатное состояние, а не признак чужого вмешательства.
         EsmInstanceConfigApplyState ApplyAndRestart(
             DirectControllerManifest manifest);
-        bool RestoreAndRestart(DirectControllerManifest manifest);
+        bool RestoreAndRestart(DirectControllerManifest manifest, Action removeClone);
     }
 
     internal sealed class DeferredEsmInstanceConfigManager :
@@ -40,8 +40,9 @@ namespace EsmTspiot.ServiceProvisioner
             return EsmInstanceConfigApplyState.Deferred;
         }
 
-        public bool RestoreAndRestart(DirectControllerManifest manifest)
+        public bool RestoreAndRestart(DirectControllerManifest manifest, Action removeClone)
         {
+            if (removeClone != null) removeClone();
             return false;
         }
     }
@@ -85,42 +86,47 @@ namespace EsmTspiot.ServiceProvisioner
                 return EsmInstanceConfigApplyState.Deferred;
             }
             byte[] original = ReadBounded(configPath);
-            string originalText = StrictUtf8.GetString(original);
-            string patchedText = EsmInstanceControllerConfigPatcher.Patch(
-                originalText,
-                manifest.GrpcPort,
-                manifest.RestPort);
-            byte[] patched = StrictUtf8.GetBytes(patchedText);
+            byte[] patched = Patch(original, manifest);
             string currentHash = Sha256(original);
             string appliedHash = Sha256(patched);
+            string previousHash = manifest.EsmConfigAppliedSha256;
 
             // Резервная копия снимается один раз — с того состояния, которое мы
             // застали первыми. Именно её возвращает «Удалить всё созданное»,
             // поэтому при повторных применениях она не переписывается.
             string backupPath = _manifests.GetEsmConfigBackupPath(manifest.KktSerial);
+            // После частичного возврата копия предыдущего цикла принадлежит оператору.
+            if (File.Exists(backupPath) && string.IsNullOrEmpty(manifest.EsmConfigOriginalSha256))
+                File.Move(backupPath, backupPath + "." + Guid.NewGuid().ToString("N"));
             bool createdBackup = false;
+            string ownedHash = appliedHash;
             if (File.Exists(backupPath))
             {
-                string backupHash = Sha256(ReadBounded(backupPath));
-                if (!string.IsNullOrEmpty(manifest.EsmConfigOriginalSha256) &&
-                    !string.Equals(
-                        backupHash,
-                        manifest.EsmConfigOriginalSha256,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        "Защищённая резервная копия конфигурации ЕСМ изменилась.");
-                }
-                manifest.EsmConfigOriginalSha256 = backupHash;
+                byte[] backup = ReadBackup(backupPath, manifest);
+                // Хэш полного отката не должен включать появившиеся позднее чужие поля,
+                // даже если старая версия уже приняла их при повторном применении.
+                ownedHash = Sha256(Patch(backup, manifest));
+                if (!string.Equals(currentHash, previousHash, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(ownedHash, appliedHash, StringComparison.OrdinalIgnoreCase))
+                    ProvisionerStepTrace.Write("ЕСМ: изменения вне маршрута ККТ " +
+                        manifest.KktSerial + " сохранятся при сбросе.");
             }
             else
             {
+                // Старый манифест после перерегистрации допустим только с другим
+                // исходным маршрутом. Активный маршрут не заменяет утраченную копию.
+                if (!string.IsNullOrEmpty(previousHash) &&
+                    (string.Equals(currentHash, previousHash, StringComparison.OrdinalIgnoreCase) ||
+                     currentHash == appliedHash || (manifest.Ordinal != 1 &&
+                     EsmInstanceControllerConfigPatcher.UsesControllerPort(
+                         StrictUtf8.GetString(original), manifest.GrpcPort, manifest.RestPort))))
+                    throw new InvalidDataException("Исходная копия ЕСМ не найдена. Верните её в " + backupPath + ".");
                 _writer.WriteBytes(backupPath, original);
                 _manifests.ProtectOwnedFile(backupPath);
                 createdBackup = true;
                 manifest.EsmConfigOriginalSha256 = currentHash;
             }
-            manifest.EsmConfigAppliedSha256 = appliedHash;
+            manifest.EsmConfigAppliedSha256 = ownedHash;
             manifest.UpdatedUtc = DateTime.UtcNow.ToString("o");
             _manifests.Write(manifest);
             if (string.Equals(currentHash, appliedHash, StringComparison.OrdinalIgnoreCase))
@@ -152,6 +158,7 @@ namespace EsmTspiot.ServiceProvisioner
                 // и тогда wasRunning приходил ложью — касса оставалась с
                 // применённой конфигурацией и лежащим ЕСМ.
                 StopInstance(serviceName);
+                RequireUnchanged(configPath, currentHash);
                 _writer.WriteBytes(configPath, patched);
                 applied = true;
                 StartInstance(serviceName, true);
@@ -159,12 +166,10 @@ namespace EsmTspiot.ServiceProvisioner
             }
             catch
             {
-                if (applied)
-                {
+                if (applied && HasHash(configPath, appliedHash))
                     _writer.WriteBytes(configPath, original);
-                }
                 TryStartInstance(serviceName, true);
-                if (createdBackup)
+                if (createdBackup && (!applied || HasHash(configPath, currentHash)))
                 {
                     // Резервную копию создали в этом же вызове — забираем её
                     // обратно вместе с признаком владения.
@@ -172,78 +177,129 @@ namespace EsmTspiot.ServiceProvisioner
                     manifest.EsmConfigAppliedSha256 = null;
                     TryDeleteBackup(backupPath);
                 }
-                else
-                {
-                    // Копия снята прошлой операцией и остаётся точкой возврата;
-                    // на диске сейчас лежит содержимое до патча.
-                    manifest.EsmConfigAppliedSha256 = currentHash;
-                }
+                else if (!createdBackup)
+                    manifest.EsmConfigAppliedSha256 = previousHash;
                 manifest.UpdatedUtc = DateTime.UtcNow.ToString("o");
                 _manifests.Write(manifest);
                 throw;
             }
         }
 
-        public bool RestoreAndRestart(DirectControllerManifest manifest)
+        public bool RestoreAndRestart(DirectControllerManifest manifest, Action removeClone = null)
         {
             if (manifest == null) throw new ArgumentNullException("manifest");
-            if (string.IsNullOrEmpty(manifest.EsmConfigAppliedSha256)) return false;
             string configPath = GetConfigPath(manifest.KktSerial);
+            if (string.IsNullOrEmpty(manifest.EsmConfigAppliedSha256))
+            {
+                RemoveIfDetached(manifest, configPath, true, removeClone);
+                return false;
+            }
             string backupPath = _manifests.GetEsmConfigBackupPath(manifest.KktSerial);
             if (!File.Exists(configPath) || !File.Exists(backupPath))
             {
                 throw new InvalidDataException(
-                    "Нельзя восстановить конфигурацию ЕСМ: файл или резервная копия отсутствует.");
+                    "Нельзя восстановить конфигурацию ЕСМ: файл или резервная копия отсутствует. " + configPath);
             }
             byte[] current = ReadBounded(configPath);
-            byte[] backup = ReadBounded(backupPath);
+            byte[] backup = ReadBackup(backupPath, manifest);
+            string currentHash = Sha256(current);
             string serviceName =
                 EsmInstanceServiceIdentity.CreateName(manifest.KktSerial);
-            if (!string.Equals(
-                    Sha256(current),
-                    manifest.EsmConfigAppliedSha256,
-                    StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(
-                    Sha256(backup),
-                    manifest.EsmConfigOriginalSha256,
-                    StringComparison.OrdinalIgnoreCase))
+            bool fullRestore = string.Equals(currentHash, manifest.EsmConfigAppliedSha256,
+                StringComparison.OrdinalIgnoreCase) && currentHash == Sha256(Patch(backup, manifest));
+            if (currentHash == Sha256(backup) || currentHash != Sha256(Patch(current, manifest)))
             {
-                // Сюда же приходит прерванный откат: файл уже вернули, а
-                // службу поднять не успели. Отказ от владения не повод
-                // оставлять кассу с остановленным ЕСМ, и записывается он
-                // после запуска: иначе сорвавшийся запуск стирал признак
-                // владения, и повторный заход уже не пытался помочь.
-                EnsureInstanceRunning(serviceName);
+                // Откат уже произошёл либо изменился сам маршрут. Его не затираем.
+                if (!EnsureInstanceRunning(serviceName))
+                    throw new InvalidDataException("Служба экземпляра ЕСМ " + serviceName + " отсутствует.");
+                RemoveIfDetached(manifest, configPath, false, removeClone);
                 Disown(manifest);
                 return false;
             }
+            byte[] restored = fullRestore ? backup : StrictUtf8.GetBytes(
+                EsmInstanceControllerConfigPatcher.RestoreRoute(
+                    StrictUtf8.GetString(current), StrictUtf8.GetString(backup)));
             StopInstance(serviceName);
+            bool wrote = false;
             try
             {
-                _writer.WriteBytes(configPath, backup);
-                // Служба поднимается всегда, а не «если работала до нас»: в
-                // эту ветку заходят только с нашей записью в манифесте, то
-                // есть остановлена она нами — либо сейчас, либо прошлым
-                // заходом, который оборвался.
+                RequireUnchanged(configPath, currentHash);
+                _writer.WriteBytes(configPath, restored);
+                wrote = true;
                 StartInstance(serviceName, true);
             }
             catch
             {
-                _writer.WriteBytes(configPath, current);
+                if (wrote && HasHash(configPath, Sha256(restored)))
+                    _writer.WriteBytes(configPath, current);
                 TryStartInstance(serviceName, true);
                 throw;
             }
-            manifest.EsmConfigOriginalSha256 = null;
-            manifest.EsmConfigAppliedSha256 = null;
-            manifest.UpdatedUtc = DateTime.UtcNow.ToString("o");
-            _manifests.Write(manifest);
-            TryDeleteBackup(backupPath);
-            return true;
+            RemoveIfDetached(manifest, configPath, false, removeClone);
+            Disown(manifest);
+            if (fullRestore) TryDeleteBackup(backupPath);
+            return fullRestore;
         }
 
-        // Снять с манифеста признак владения конфигурацией ЕСМ, не трогая
-        // сам файл. Резервная копия остаётся на диске: она может понадобиться
-        // оператору, а мы её больше не сторожим.
+        private static byte[] Patch(byte[] input, DirectControllerManifest manifest)
+        {
+            return StrictUtf8.GetBytes(EsmInstanceControllerConfigPatcher.Patch(
+                StrictUtf8.GetString(input), manifest.GrpcPort, manifest.RestPort));
+        }
+
+        private static byte[] ReadBackup(string path, DirectControllerManifest manifest)
+        {
+            byte[] backup = ReadBounded(path);
+            if (!string.Equals(Sha256(backup), manifest.EsmConfigOriginalSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Защищённая резервная копия конфигурации ЕСМ изменилась.");
+            return backup;
+        }
+
+        private static bool HasHash(string path, string expected)
+        {
+            try { return Sha256(ReadBounded(path)) == expected; }
+            catch (IOException) { return false; }
+            catch (InvalidDataException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static void RequireUnchanged(string path, string expected)
+        {
+            if (!HasHash(path, expected))
+                throw new InvalidDataException("Во время остановки ЕСМ файл изменился или недоступен: " + path);
+        }
+
+        private static void RemoveIfDetached(DirectControllerManifest manifest, string path,
+            bool allowMissing, Action removeClone)
+        {
+            if (manifest.Ordinal == 1) return;
+            string reason = "Контроллер сохранён. Проверьте назначение ЕСМ в " + path +
+                " и порты " + manifest.GrpcPort + "/" + manifest.RestPort + ".";
+            FileStream guard = null;
+            try
+            {
+                // ЕСМ может дописать YAML уже после сигнала Running. Сохраняем
+                // проверенный файл открытым без разрешения на запись и замену до Delete.
+                try { guard = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+                catch (FileNotFoundException) { if (!allowMissing) throw; }
+                catch (DirectoryNotFoundException) { if (!allowMissing) throw; }
+                if (guard != null && EsmInstanceControllerConfigPatcher.UsesControllerPort(
+                    StrictUtf8.GetString(ReadBounded(path)), manifest.GrpcPort, manifest.RestPort))
+                    throw new InvalidDataException(reason);
+            }
+            catch (Exception error)
+            {
+                if (guard != null) guard.Dispose();
+                if (!(error is IOException || error is InvalidDataException ||
+                      error is UnauthorizedAccessException || error is DecoderFallbackException)) throw;
+                throw new InvalidDataException(reason, error);
+            }
+            using (guard)
+            {
+                if (removeClone != null) removeClone();
+            }
+        }
+
         private void Disown(DirectControllerManifest manifest)
         {
             manifest.EsmConfigOriginalSha256 = null;

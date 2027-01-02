@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using EsmTspiot.Shared.Models;
@@ -314,6 +315,11 @@ namespace EsmTspiot.ServiceProvisioner
 
         public IDisposable AcquireMachineLock()
         {
+            return AcquireRemovalLocks();
+        }
+
+        internal static IDisposable AcquireRemovalLocks()
+        {
             IDisposable controller = GlobalOperationMutex.Acquire(
                 ControllerMachineMutexName);
             try
@@ -327,6 +333,124 @@ namespace EsmTspiot.ServiceProvisioner
                 controller.Dispose();
                 throw;
             }
+        }
+
+        // Выбор в окне подтверждён до UAC. Проверяем его под теми же блокировками
+        // до восстановления доступа к инвентарю и до записи журнала удаления.
+        internal static void VerifySelection(LmServiceProvisioningBatchRequest request)
+        {
+            var selection = request.RemovalConfirmation;
+            var paths = new PathSafety();
+            var modules = LocalModuleManifestStore.CreateMachineStore(paths, request.InitiatingSid);
+            var journals = new ManagedLocalModuleRemovalJournalStore(modules.MachineRoot, paths, request.InitiatingSid);
+            ManagedLocalModuleRemovalSnapshot pending;
+            if (journals.TryRead(selection.KktSerial, out pending))
+                throw new InvalidDataException("Снятие комплекта уже начато.");
+            var controllers = ManagedServiceManifestStore.CreateMachineStore(paths, request.InitiatingSid);
+            LmRemovalConfirmation verified;
+            var instance = VerifyInventory(selection, modules, controllers, out verified);
+            var services = new WindowsServiceApi();
+            if (instance != null)
+                VerifyServicePair(instance, VerifiedProvisionerBinary.ResolveCurrent(paths),
+                    services.Query(instance.DatabaseServiceName), services.Query(instance.ApiServiceName));
+            var service = services.Query(LmServiceIdentity.CreateName(selection.KktSerial));
+            if (selection.ManifestFingerprint != null)
+            {
+                var legacy = WindowsLmProvisioningPlatform.CreateForRemoval(request.InitiatingSid);
+                var state = legacy.InspectRemoval(selection.KktSerial, selection.ManifestFingerprint.Sha256, false);
+                if (state != LmRemovalOwnershipState.FullyOwnedRunning &&
+                    state != LmRemovalOwnershipState.FullyOwnedStopped)
+                    throw new InvalidDataException("Служба контроллера не подтверждена.");
+            }
+            else if (service != null)
+                throw new InvalidDataException("Обнаружена служба вне подтверждённого плана.");
+            VerifyPortOwners(verified, service, new TcpListenerOwnerReader(), new NativeProcessParentReader());
+        }
+
+        internal static void VerifyPortOwners(LmRemovalConfirmation selection, WindowsServiceRecord service,
+            ITcpListenerOwnerReader listeners, IProcessParentReader parents)
+        {
+            foreach (int port in new[] { selection.GrpcPort, selection.RestPort })
+                foreach (int pid in listeners.FindListenerProcessIds(port))
+                    if (service == null || service.State != WindowsServiceState.Running || service.ProcessId <= 0 ||
+                        !ProcessTreeOwnership.IsSameOrDescendant(parents, pid, service.ProcessId))
+                        throw new InvalidDataException("Порт " + port + " занят другой программой.");
+        }
+
+        internal static LocalModuleInstanceManifest VerifyInventory(LmRemovalConfirmation selection, LocalModuleManifestStore modules,
+            ManagedServiceManifestStore controllers, out LmRemovalConfirmation verified)
+        {
+            string serial = selection.KktSerial;
+            ManagedKktStackManifest selected;
+            bool managed = modules.TryReadStack(serial, out selected);
+            if (managed != (selection.ManagedStateFingerprint != null))
+                throw new InvalidDataException("Изменился состав комплекта.");
+            var references = new List<string>();
+            LocalModuleInstanceManifest module = null;
+            string moduleHash = null;
+            int apiPort = 0;
+            if (managed)
+            {
+                // Старый запрос без контроллера мог содержать только отпечаток стека.
+                // Берём порты из проверяемого стека, не меняя подтверждение и его хеш.
+                if (selection.RemovalScopeSha256 == null && selection.ManifestFingerprint == null &&
+                    selection.GrpcPort == 0 && selection.RestPort == 0)
+                    selection = new LmRemovalConfirmation {
+                        KktSerial = serial, ManagedStateFingerprint = selection.ManagedStateFingerprint,
+                        GrpcPort = selected.ControllerGrpcPort, RestPort = selected.ControllerRestPort };
+                if (selected.ControllerGrpcPort != selection.GrpcPort || selected.ControllerRestPort != selection.RestPort ||
+                    !CanonicalLmPlanHasher.FixedTimeEqualsHex(ManagedStateFileFingerprint.Compute(
+                        modules.GetStackManifestPath(serial)), selection.ManagedStateFingerprint.Sha256))
+                    throw new InvalidDataException("Изменилось назначение контроллера.");
+                module = modules.ReadInstance(selected.LocalModuleInstanceId);
+                apiPort = module.ApiPort;
+                moduleHash = ManagedStateFileFingerprint.Compute(modules.GetInstanceManifestPath(module.InstanceId));
+            }
+            foreach (var stack in modules.ReadStacks())
+            {
+                if (stack.KktSerial != serial && LmGatewayRemovalWorkflow.ConflictsWithPorts(
+                    selection, stack.ControllerGrpcPort, stack.ControllerRestPort))
+                    throw new InvalidDataException("Порты назначены и другой ККТ.");
+                if (managed && stack.LocalModuleInstanceId == selected.LocalModuleInstanceId)
+                    references.Add(stack.KktSerial);
+            }
+            if (selection.RemovalScopeSha256 != null &&
+                !CanonicalLmPlanHasher.FixedTimeEqualsHex(selection.RemovalScopeSha256,
+                CanonicalLmPlanHasher.ComputeRemovalScope(moduleHash, references)))
+                throw new InvalidDataException("Изменились ЛМ или список связанных с ним ККТ.");
+            bool found = false;
+            foreach (var controller in controllers.ReadManagedControllers())
+            {
+                bool targetsModule = managed && controller.TargetPort == apiPort &&
+                    LocalModuleTargetAddress.Describe(controller.TargetAddress) == LocalModuleTargetAddress.Local;
+                if (controller.KktSerial == serial)
+                {
+                    if (controller.GrpcPort != selection.GrpcPort || controller.RestPort != selection.RestPort ||
+                        (managed && !targetsModule)) throw new InvalidDataException("Изменился маршрут контроллера.");
+                    found = true;
+                }
+                else if (LmGatewayRemovalWorkflow.ConflictsWithPorts(selection, controller.GrpcPort, controller.RestPort) ||
+                    (targetsModule && !references.Contains(controller.KktSerial)))
+                    throw new InvalidDataException("Обнаружено конфликтующее назначение другой ККТ.");
+            }
+            if (found != (selection.ManifestFingerprint != null) ||
+                (found && !CanonicalLmPlanHasher.FixedTimeEqualsHex(selection.ManifestFingerprint.Sha256,
+                    ManagedStateFileFingerprint.Compute(controllers.GetManifestPath(serial)))))
+                throw new InvalidDataException("Изменился контроллер.");
+            verified = selection;
+            return module;
+        }
+
+        internal static void VerifyServicePair(LocalModuleInstanceManifest instance, VerifiedProvisionerBinary supervisor,
+            WindowsServiceRecord database, WindowsServiceRecord api)
+        {
+            var pair = new LocalModuleWindowsServicePair(supervisor);
+            if (database == null || api == null ||
+                !WindowsServiceDefinitionMatcher.Matches(
+                    pair.BuildDefinition(instance, LocalModuleProcessRole.Database, null), database) ||
+                !WindowsServiceDefinitionMatcher.Matches(
+                    pair.BuildDefinition(instance, LocalModuleProcessRole.Api, null), api))
+                throw new InvalidDataException("Не подтверждена принадлежность обеих служб ЛМ. Обновите список.");
         }
 
         public ManagedLocalModuleRemovalSnapshot Inspect(
@@ -433,8 +557,6 @@ namespace EsmTspiot.ServiceProvisioner
                 instance.RuntimeId);
             LocalModuleCapabilityProfile capability =
                 LocalModuleCapabilityProfile.Resolve(runtime.ProductVersion);
-            LocalModuleWindowsServicePair pair =
-                new LocalModuleWindowsServicePair(_supervisor);
             WindowsServiceRecord database = _services.Query(
                 instance.DatabaseServiceName);
             WindowsServiceRecord api = _services.Query(instance.ApiServiceName);
@@ -442,23 +564,7 @@ namespace EsmTspiot.ServiceProvisioner
             {
                 return StopEpmd(capability, runtime, instance);
             }
-            if (database == null || api == null ||
-                !WindowsServiceDefinitionMatcher.Matches(
-                    pair.BuildDefinition(
-                        instance,
-                        LocalModuleProcessRole.Database,
-                        null),
-                    database) ||
-                !WindowsServiceDefinitionMatcher.Matches(
-                    pair.BuildDefinition(
-                        instance,
-                        LocalModuleProcessRole.Api,
-                        null),
-                    api))
-            {
-                throw new InvalidDataException(
-                    "Local-module SCM ownership changed before stop.");
-            }
+            VerifyServicePair(instance, _supervisor, database, api);
             if (database.State == WindowsServiceState.Stopped &&
                 api.State == WindowsServiceState.Stopped)
             {

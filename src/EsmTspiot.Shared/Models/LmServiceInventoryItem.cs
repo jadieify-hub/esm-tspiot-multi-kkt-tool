@@ -12,6 +12,7 @@ namespace EsmTspiot.Shared.Models
         public LmServiceProvisioningStatus Status { get; set; }
         public LmManifestFingerprint ManifestFingerprint { get; set; }
         public LmManifestFingerprint ManagedStateFingerprint { get; set; }
+        public string RemovalScopeSha256 { get; set; }
         public string Message { get; set; }
     }
 }

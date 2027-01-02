@@ -155,7 +155,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task<LmGatewayReadbackObservation> ReadBoundModuleAsync(string url, LmGatewayKkt kkt,
             string target, CancellationToken cancellation, GuidedControllerProof proof = null,
-            LmGatewayReadbackObservation esm = null)
+            LmGatewayReadbackObservation esm = null, AutomaticTargetWaitState automatic = null)
         {
             esm = esm ?? await _readbackWorkflow.ReadStatusAsync(url, kkt, null, cancellation);
             if (!esm.IsAvailable) return esm;
@@ -181,8 +181,17 @@ namespace EsmTspiot.WinForms.Shared
             }
             try
             {
-                LmGatewayReadbackObservation bound = BoundModuleState(kkt, target, proof, esm, module,
-                    KktLmStore.CreateDefault(url).ModuleId(kkt, target));
+                string savedId = KktLmStore.CreateDefault(url).ModuleId(kkt, target);
+                if (automatic != null &&
+                    ((!string.IsNullOrEmpty(automatic.ModuleId) && module.ApiInstanceId != automatic.ModuleId) ||
+                     (!string.IsNullOrEmpty(savedId) && module.ApiInstanceId != savedId)))
+                {
+                    automatic.IdentityChanged = true;
+                    throw new InvalidDataException("Изменился экземпляр ЛМ. Проверьте адрес и привязку заново.");
+                }
+                LmGatewayReadbackObservation bound = BoundModuleState(kkt, target, proof, esm, module, savedId);
+                if (automatic != null && !string.IsNullOrWhiteSpace(module.ApiInstanceId))
+                    automatic.ModuleId = module.ApiInstanceId;
                 if (bound != null) bound.VerifiedController = proof.ExpectedController;
                 return bound;
             }

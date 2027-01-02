@@ -136,6 +136,7 @@ namespace EsmTspiot.ServiceProvisioner
                 if (existing != null)
                 {
                     RequireSameControllerIdentity(existing, item);
+                    RequireNoPendingReset(existing);
                     manifest.EsmConfigOriginalSha256 =
                         existing.EsmConfigOriginalSha256;
                     manifest.EsmConfigAppliedSha256 =
@@ -162,7 +163,8 @@ namespace EsmTspiot.ServiceProvisioner
                         "Служба " + serviceName +
                         " уже существует, но не принадлежит этой программе.");
                 }
-                _manifests.Write(manifest);
+                bool changingOfficialTarget = item.Ordinal == 1 && targetChanged;
+                if (!changingOfficialTarget) _manifests.Write(manifest);
                 try
                 {
                     if (item.Ordinal == 1)
@@ -170,7 +172,9 @@ namespace EsmTspiot.ServiceProvisioner
                         ProvisionerStepTrace.Write("ККТ " + item.KktSerial +
                             ": проверка штатной службы контроллера");
                         EnsureOfficialBase(service, manifest);
-                        if (_profiles.RetargetOfficial(manifest))
+                        bool changed = _profiles.RetargetOfficial(manifest);
+                        changingOfficialTarget = false;
+                        if (changed)
                         {
                             _manifests.Write(manifest);
                             ProvisionerStepTrace.Write("ККТ " + item.KktSerial +
@@ -243,6 +247,7 @@ namespace EsmTspiot.ServiceProvisioner
                 }
                 catch
                 {
+                    if (changingOfficialTarget) manifest = existing;
                     manifest.State = DirectControllerLifecycleState.RequiresAttention;
                     manifest.UpdatedUtc = DateTime.UtcNow.ToString("o");
                     _manifests.Write(manifest);
@@ -259,6 +264,7 @@ namespace EsmTspiot.ServiceProvisioner
             using (AcquireMutationLock())
             {
                 DirectControllerManifest manifest = RequireCurrentManifest(item);
+                RequireNoPendingReset(manifest);
                 string serviceName = manifest.ServiceName;
                 WindowsServiceRecord service = _services.Query(serviceName);
                 if (service == null)
@@ -299,17 +305,28 @@ namespace EsmTspiot.ServiceProvisioner
             using (AcquireMutationLock())
             {
                 DirectControllerManifest manifest = RequireCurrentManifest(item);
-                _esmConfigs.RestoreAndRestart(manifest);
+                WindowsServiceRecord service = _services.Query(manifest.ServiceName);
+                if (service != null) RequireOwnedService(manifest, service, initiatingSid);
+                if (manifest.Ordinal == 1 && service == null &&
+                    !string.IsNullOrEmpty(manifest.OfficialLmUrlOriginal))
+                    throw new InvalidDataException("Для возврата профиля требуется штатная служба контроллера.");
                 if (manifest.Ordinal == 1)
                 {
-                    var official = _services.Query(manifest.ServiceName);
-                    if (official != null) RequireOwnedService(manifest, official, initiatingSid);
-                    if (_profiles.RestoreOfficial(manifest))
+                    _esmConfigs.RestoreAndRestart(manifest, null);
+                    bool restart = !preserveStoppedBase ||
+                        (service != null && service.State == WindowsServiceState.Running);
+                    _profiles.RestoreOfficial(manifest, delegate
                     {
+                        if (!restart || manifest.OfficialRestartPending) return;
+                        // Записываем намерение до правки YAML: после сбоя Start прежний
+                        // статус службы уже нельзя восстановить по текущему состоянию SCM.
+                        manifest.OfficialRestartPending = true;
+                        manifest.State = DirectControllerLifecycleState.Removing;
+                        manifest.UpdatedUtc = DateTime.UtcNow.ToString("o");
                         _manifests.Write(manifest);
-                        if (!preserveStoppedBase || (official != null && official.State == WindowsServiceState.Running))
-                            RestartControllerService(manifest);
-                    }
+                    });
+                    if (manifest.OfficialRestartPending)
+                        RestartControllerService(manifest);
                     _manifests.Delete(
                         item.KktSerial,
                         _manifests.ComputeFingerprint(manifest));
@@ -319,9 +336,10 @@ namespace EsmTspiot.ServiceProvisioner
                         "Назначение удалено; штатная служба контроллера не изменена, привязка ЕСМ сохранена.");
                 }
 
-                WindowsServiceRecord service = _services.Query(manifest.ServiceName);
-                if (service != null)
+                _esmConfigs.RestoreAndRestart(manifest, delegate
                 {
+                    service = _services.Query(manifest.ServiceName);
+                    if (service == null) return;
                     RequireOwnedService(manifest, service, initiatingSid);
                     manifest.OperationId = operationId;
                     manifest.State = DirectControllerLifecycleState.Removing;
@@ -339,14 +357,10 @@ namespace EsmTspiot.ServiceProvisioner
                         }
                     }
                     _services.Delete(manifest.ServiceName);
-                    if (!WaitUntilServiceDeleted(
-                            manifest.ServiceName,
-                            StopTimeoutMilliseconds))
-                    {
-                        throw new InvalidOperationException(
-                            "Служба прямого контроллера помечена на удаление, но ещё существует.");
-                    }
-                }
+                });
+                if (!WaitUntilServiceDeleted(manifest.ServiceName, StopTimeoutMilliseconds))
+                    throw new InvalidOperationException(
+                        "Служба прямого контроллера помечена на удаление, но ещё существует.");
                 _manifests.DeleteCloneProfileEnvironmentRoot(manifest.Ordinal);
                 _manifests.Delete(
                     item.KktSerial,
@@ -358,9 +372,18 @@ namespace EsmTspiot.ServiceProvisioner
             }
         }
 
+        private static void RequireNoPendingReset(DirectControllerManifest manifest)
+        {
+            if (manifest.OfficialRestartPending)
+                throw new InvalidOperationException("Не завершён возврат штатного профиля. " +
+                    "Обновите список и повторите сброс контроллеров.");
+        }
+
         private void RestartControllerService(DirectControllerManifest manifest)
         {
             WindowsServiceRecord service = _services.Query(manifest.ServiceName);
+            if (manifest.OfficialRestartPending && (service == null || !MatchesOfficialBase(service)))
+                throw new InvalidDataException("Не удалось подтвердить штатную службу после возврата профиля.");
             if (service != null &&
                 (service.State != WindowsServiceState.Stopped ||
                     service.ProcessId != 0))

@@ -32,6 +32,7 @@ namespace EsmTspiot.WinForms.Shared
         internal int EsmAttentionCount { get; set; }
         internal bool Complete { get; set; }
         internal bool Cancelled { get; set; }
+        internal bool WaitStopped { get; set; }
         internal bool InstallerDeferred { get; set; }
         internal string IncompleteReason { get; set; }
         internal IList<string> LocalModuleLines { get; private set; }
@@ -68,7 +69,7 @@ namespace EsmTspiot.WinForms.Shared
                     failed = module.Status != LmServiceProvisioningStatus.Cancelled;
                 }
                 else if (FmuApiMode)
-                    state = existing ? "Адрес готового ЛМ учтён; контроллеры пропущены"
+                    state = existing ? "Адрес ЛМ учтён; контроллеры пропущены"
                         : module != null && module.Status == LmServiceProvisioningStatus.Succeeded
                             ? "ЛМ подготовлен; контроллеры пропущены" : Cancelled ? "Состояние ЛМ не подтверждено" : "Подготовка ЛМ не запускалась";
                 else if (bindings.TryGetValue(kkt.KktSerial, out binding))
@@ -108,9 +109,8 @@ namespace EsmTspiot.WinForms.Shared
             if (FmuApiMode) text.Append("Подготовка FMU-API. ");
             if (FmuApiMode)
             {
-                text.Append("Контроллеры, привязка и проверка привязки ЕСМ " +
-                    "не применяются. Установка и настройка FMU-API, " +
-                    "инициализация ЛМ выполняются отдельно.");
+                text.Append("Контроллеры и привязка к ЕСМ пропущены. Готовность ЛМ не проверялась. " +
+                    "Установите и настройте FMU-API отдельно, затем проверьте инициализацию ЛМ.");
             }
             else
             {
@@ -138,6 +138,14 @@ namespace EsmTspiot.WinForms.Shared
 
         internal Func<TimeSpan> AutomaticWaitElapsed { get; set; }
         internal Func<TimeSpan, CancellationToken, Task> AutomaticWaitDelay { get; set; }
+        internal event Action<string, string, string> AutomaticRowChanged;
+        internal event Action<bool, FullAutomaticLocalSetupOutcome> AutomaticWaitChanged;
+
+        private void ReportAutomaticRow(string serial, string phase, string next)
+        {
+            if (AutomaticRowChanged != null && !IsDisposed && !Disposing)
+                AutomaticRowChanged(serial, phase, next);
+        }
 
         private TimeSpan ReadAutomaticWaitElapsed(System.Diagnostics.Stopwatch startup)
         {
@@ -520,6 +528,7 @@ namespace EsmTspiot.WinForms.Shared
                 ISet<string> newModules = null, bool automatic = false)
         {
             bool fmuApiMode = FmuApiMode;
+            AutomaticIssueSerial = null;
             if (registeredKkts == null || registeredKkts.Count == 0)
                 throw new InvalidOperationException(
                     "В ЕСМ нет зарегистрированных ККТ для настройки.");
@@ -643,7 +652,7 @@ namespace EsmTspiot.WinForms.Shared
             if (confirmTargetsAndSave != null)
                 await confirmTargetsAndSave(cancellation, moduleIds).ConfigureAwait(true);
             foreach (LmGatewayKkt kkt in registeredKkts)
-                _lastLmStates.Remove(kkt.KktSerial);
+                InvalidateLmReading(kkt.KktSerial);
             DirectControllerSetupOutcome controllers = null;
             LmAutomaticSetupResult coordinated = null;
             try
@@ -702,7 +711,19 @@ namespace EsmTspiot.WinForms.Shared
                         FinalizeDirectControllerOutcome(controllers);
                         return controllers.Complete;
                     },
-                    ReportFullAutomaticStage,
+                    delegate(LmAutomaticSetupStage stage)
+                    {
+                        ReportFullAutomaticStage(stage);
+                        if (!automatic) return;
+                        if (stage == LmAutomaticSetupStage.LocalModuleEnsure)
+                            foreach (var kkt in registeredKkts)
+                                ReportAutomaticRow(kkt.KktSerial, outcome.RemoteSerials.Contains(kkt.KktSerial)
+                                    ? "Адрес ЛМ выбран" : "Подготовка ЛМ", "Дождитесь окончания этапа");
+                        if (stage == LmAutomaticSetupStage.ControllerEnsure || stage == LmAutomaticSetupStage.EsmBinding)
+                            foreach (var kkt in pending)
+                                ReportAutomaticRow(kkt.KktSerial, stage == LmAutomaticSetupStage.ControllerEnsure
+                                    ? "Настройка контроллера" : "Привязка к ЕСМ", "Дождитесь окончания записи");
+                    },
                     cancellation,
                     fmuApiMode).ConfigureAwait(true);
             }
@@ -724,6 +745,7 @@ namespace EsmTspiot.WinForms.Shared
                 " · причина: " + (outcome.IncompleteReason ?? string.Empty) + ".");
             outcome.RecordKktStates(registeredKkts, _lastMsiItemResults,
                 controllers == null ? new Dictionary<string, LmGatewayBindingStatus>() : controllers.BindingStates);
+            if (IsDisposed || Disposing) return outcome;
             foreach (var kkt in registeredKkts)
                 _guidedChecks[kkt.KktSerial] = new GuidedCheck { Kkt = kkt, RecoveryStep = outcome.RecoverySteps[kkt.KktSerial] };
             for (int index = 0;
@@ -736,7 +758,26 @@ namespace EsmTspiot.WinForms.Shared
                 if (!_lastMsiItemResults.ContainsKey(assignment.Inn))
                     outcome.LocalModuleLines.Add("ИНН " + assignment.Inn + ": результат установки ЛМ не получен.");
             if (automatic && outcome.Complete && !fmuApiMode)
-                await FinishAutomaticModulesAsync(registeredKkts, targets, plan, outcome, cancellation);
+            {
+                if (AutomaticWaitChanged != null) AutomaticWaitChanged(true, null);
+                try
+                {
+                    await FinishAutomaticModulesAsync(registeredKkts, targets, plan, outcome, cancellation);
+                }
+                catch (OperationCanceledException)
+                {
+                    outcome.Cancelled = true;
+                    outcome.Complete = false;
+                    outcome.WaitStopped = true;
+                    outcome.IncompleteReason = "ожидание остановлено. Перед повтором проверьте состояние ЛМ";
+                    throw;
+                }
+                finally
+                {
+                    if (AutomaticWaitChanged != null)
+                        AutomaticWaitChanged(false, outcome.Cancelled ? outcome : null);
+                }
+            }
             for (int index = 0; index < registeredKkts.Count; index++)
             {
                 LmGatewayKkt traceKkt = registeredKkts[index];
@@ -802,8 +843,17 @@ namespace EsmTspiot.WinForms.Shared
         private static readonly TimeSpan AutomaticControlledRetryInterval = TimeSpan.FromSeconds(60);
         private const int AutomaticControlledRetryLimit = 2;
 
+        // История отправок живёт на странице. Закрытие программы не даёт сведений об исходе запроса.
+        private readonly System.Diagnostics.Stopwatch _automaticClock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly Dictionary<string, AutomaticTargetWaitState> _automaticRequests =
+            new Dictionary<string, AutomaticTargetWaitState>(StringComparer.OrdinalIgnoreCase);
+
         private sealed class AutomaticTargetWaitState
         {
+            internal string Inn;
+            internal string ModuleId;
+            internal bool IdentityChanged;
+            internal bool ReadOnly;
             internal TimeSpan StartedAt;
             internal TimeSpan ForeignWork;
             internal bool Attempted;
@@ -831,6 +881,25 @@ namespace EsmTspiot.WinForms.Shared
             internal bool PollScheduled;
             internal TimeSpan NextPollAt;
             internal bool Finished;
+            internal bool Started;
+        }
+
+        private static string WaitStatus(AutomaticTargetWaitState state, bool started)
+        {
+            if (state != null)
+            {
+                if (state.IdentityChanged) return "Сменился экземпляр ЛМ";
+                if (state.SendOutcomeUnknown) return "Исход запроса неизвестен";
+                if (state.Retry2035Allowed) return "ЕСМ отклонил запрос (2035)";
+                if (state.HasAcceptedPost) return "ЕСМ принял запрос. Ждём ЛМ";
+            }
+            return started ? "Ждём ответ ЛМ" : "Проверка в очереди";
+        }
+
+        private void ReportAutomaticWait(AutomaticKktProgress progress, AutomaticTargetWaitState state, bool shared)
+        {
+            ReportAutomaticRow(progress.Kkt.KktSerial, (shared ? "Общий ЛМ " : "ЛМ ") + progress.Target,
+                WaitStatus(state, progress.Started));
         }
 
         private sealed class AutomaticInitializationAttempt
@@ -1007,7 +1076,10 @@ namespace EsmTspiot.WinForms.Shared
                 routes.Add(kkt.KktSerial, LmCatalog.Normalize(address));
             }
 
-            var startup = System.Diagnostics.Stopwatch.StartNew();
+            var startup = _automaticClock;
+            string url = _baseUrlProvider();
+            var esm = new Uri(url);
+            string destination = esm.Scheme + "://" + LocalModuleTargetAddress.Key(esm.Host, esm.Port) + "/";
             var routeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int index = 0; index < kkts.Count; index++)
             {
@@ -1019,83 +1091,150 @@ namespace EsmTspiot.WinForms.Shared
             var targetStates = new Dictionary<string, AutomaticTargetWaitState>(StringComparer.OrdinalIgnoreCase);
             var progresses = new List<AutomaticKktProgress>();
             foreach (var kkt in kkts)
-                progresses.Add(new AutomaticKktProgress { Kkt = kkt, Target = routes[kkt.KktSerial] });
-
-            int unfinished = progresses.Count;
-            while (unfinished > 0)
             {
-                cancellation.ThrowIfCancellationRequested();
+                var progress = new AutomaticKktProgress { Kkt = kkt, Target = routes[kkt.KktSerial] };
+                progresses.Add(progress);
+                ReportAutomaticWait(progress, null, routeCounts[progress.Target] > 1);
+            }
+
+            try
+            {
+                int unfinished = progresses.Count;
+                while (unfinished > 0)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    foreach (var progress in progresses)
+                    {
+                        if (progress.Finished) continue;
+                        AutomaticTargetWaitState state;
+                        if (!targetStates.TryGetValue(progress.Target, out state))
+                        {
+                            if (!_automaticRequests.TryGetValue(destination + progress.Target, out state))
+                                state = new AutomaticTargetWaitState { StartedAt = ReadAutomaticWaitElapsed(startup),
+                                    Inn = progress.Kkt.KktInn };
+                            else if (state.IdentityChanged)
+                            {
+                                // Новую проверку разрешаем. Переносить INIT прежнего экземпляра на новый нельзя.
+                                state.ModuleId = null;
+                                state.IdentityChanged = false;
+                                state.ReadOnly = true;
+                            }
+                            int routeCount;
+                            state.SharedTarget = routeCounts.TryGetValue(progress.Target, out routeCount) && routeCount > 1;
+                            targetStates.Add(progress.Target, state);
+                            TraceDecision("Ожидание ЛМ: старт; " + TraceKktCom(progress.Kkt) +
+                                " · ЛМ " + progress.Target +
+                                " · ЕСМ " + (progress.Kkt.EsmVersion ?? string.Empty) +
+                                " · бюджет 180 с" +
+                                (state.SharedTarget ? " · общий ЛМ" : string.Empty) + ".");
+                        }
+                        TimeSpan now = ReadAutomaticWaitElapsed(startup);
+                        if (progress.PollScheduled && now < progress.NextPollAt) continue;
+                        progress.PollScheduled = false;
+                        string result = null;
+                        TimeSpan workStarted = ReadAutomaticWaitElapsed(startup);
+                        try
+                        {
+                            progress.Started = true;
+                            ReportAutomaticWait(progress, state, state.SharedTarget);
+                            _statusLabel.Text = "ККТ " + progress.Kkt.KktSerial + " · проверяем привязку и состояние ЛМ " +
+                                progress.Target + "…";
+                            if (state.Inn != progress.Kkt.KktInn)
+                                throw new InvalidOperationException("Адрес ЛМ назначен другому ИНН. Проверьте привязки касс.");
+                            result = await StepAutomaticModuleAsync(progress, url, startup, state, cancellation,
+                                routeCancellation => CheckOtherLmRoutesAsync(url, progress.Kkt, progress.Target, kkts, routes, routeCancellation,
+                                    other => InvalidateAutomaticResult(outcome, other, "Маршрут кассы больше не подтверждён.")));
+                        }
+                        catch (Exception ex)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            result = SensitiveDataMasker.Mask(ex.Message);
+                            TraceDecision("Проверка ЛМ: ошибка; " + TraceKktCom(progress.Kkt) +
+                                " · ЛМ " + progress.Target + " · " + ex.GetType().Name +
+                                ": " + result);
+                            outcome.Complete = false;
+                            outcome.IncompleteReason = "проверьте результат по кассам";
+                            if (!outcome.FailedSerials.Contains(progress.Kkt.KktSerial))
+                                outcome.FailedSerials.Add(progress.Kkt.KktSerial);
+                            if (state.IdentityChanged)
+                                foreach (var other in progresses)
+                                    if (other.Target == progress.Target)
+                                        InvalidateAutomaticResult(outcome, other.Kkt, result);
+                        }
+                        finally
+                        {
+                            if (state.Attempted) _automaticRequests[destination + progress.Target] = state;
+                            RecordAutomaticForeignWork(targetStates, progress.Target, workStarted,
+                                ReadAutomaticWaitElapsed(startup));
+                        }
+                        if (result == null)
+                        {
+                            foreach (var other in progresses)
+                                if (!other.Finished && other.Target == progress.Target)
+                                    ReportAutomaticWait(other, state, state.SharedTarget);
+                            continue;
+                        }
+                        progress.Finished = true;
+                        unfinished--;
+                        outcome.KktStates[progress.Kkt.KktSerial] = result;
+                        ReportAutomaticRow(progress.Kkt.KktSerial, result, null);
+                        AutomaticTargetWaitState traceWaitState;
+                        int traceAttempts = targetStates.TryGetValue(progress.Target, out traceWaitState)
+                            ? traceWaitState.TraceAttempts : 0;
+                        TraceDecision("Автомат: итог на ККТ; " + TraceKktCom(progress.Kkt) +
+                            " · ЛМ " + progress.Target + " · попыток " + traceAttempts +
+                            " · " + result + ".");
+                    }
+                    if (unfinished == 0) break;
+                    TimeSpan? earliest = null;
+                    foreach (var progress in progresses)
+                    {
+                        if (progress.Finished) continue;
+                        if (!progress.PollScheduled) continue;
+                        if (!earliest.HasValue || progress.NextPollAt < earliest.Value) earliest = progress.NextPollAt;
+                    }
+                    TimeSpan current = ReadAutomaticWaitElapsed(startup);
+                    if (!earliest.HasValue || earliest.Value <= current) continue;
+                    await WaitAutomaticModuleAsync(earliest.Value - current, cancellation);
+                }
+            }
+            finally
+            {
                 foreach (var progress in progresses)
                 {
-                    if (progress.Finished) continue;
-                    AutomaticTargetWaitState state;
-                    if (!targetStates.TryGetValue(progress.Target, out state))
+                    if (!progress.Finished)
                     {
-                        state = new AutomaticTargetWaitState();
-                        state.StartedAt = ReadAutomaticWaitElapsed(startup);
-                        int routeCount;
-                        state.SharedTarget = routeCounts.TryGetValue(progress.Target, out routeCount) && routeCount > 1;
-                        targetStates.Add(progress.Target, state);
-                        TraceDecision("Ожидание ЛМ: старт; " + TraceKktCom(progress.Kkt) +
-                            " · ЛМ " + progress.Target +
-                            " · ЕСМ " + (progress.Kkt.EsmVersion ?? string.Empty) +
-                            " · бюджет 180 с" +
-                            (state.SharedTarget ? " · общий ЛМ" : string.Empty) + ".");
+                        AutomaticTargetWaitState state;
+                        targetStates.TryGetValue(progress.Target, out state);
+                        outcome.KktStates[progress.Kkt.KktSerial] =
+                            (routeCounts[progress.Target] > 1 ? "Общий ЛМ " : "ЛМ ") + progress.Target + " · " +
+                            WaitStatus(state, progress.Started) + ". Готовность не подтверждена. Проверьте ЛМ в обзоре.";
+                        continue;
                     }
-                    TimeSpan now = ReadAutomaticWaitElapsed(startup);
-                    if (progress.PollScheduled && now < progress.NextPollAt) continue;
-                    progress.PollScheduled = false;
-                    string result = null;
-                    TimeSpan workStarted = ReadAutomaticWaitElapsed(startup);
-                    try
-                    {
-                        _statusLabel.Text = "ККТ " + progress.Kkt.KktSerial + " · проверяем привязку и состояние ЛМ " +
-                            progress.Target + "…";
-                        result = await StepAutomaticModuleAsync(progress, kkts, routes, startup, state, cancellation);
-                        if (result != null && (result == AutomaticLmPendingText ||
-                            result == AutomaticLmInitializationStartedText)) outcome.EsmLocalModulePendingCount++;
-                    }
-                    catch (Exception ex)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        result = SensitiveDataMasker.Mask(ex.Message);
-                        TraceDecision("Проверка ЛМ: ошибка; " + TraceKktCom(progress.Kkt) +
-                            " · ЛМ " + progress.Target + " · " + ex.GetType().Name +
-                            ": " + result);
-                        outcome.Complete = false;
-                        outcome.IncompleteReason = "проверьте результат по кассам";
-                        outcome.FailedSerials.Add(progress.Kkt.KktSerial);
-                    }
-                    finally
-                    {
-                        RecordAutomaticForeignWork(targetStates, progress.Target, workStarted,
-                            ReadAutomaticWaitElapsed(startup));
-                    }
-                    if (result == null) continue;
-                    progress.Finished = true;
-                    unfinished--;
-                    outcome.KktStates[progress.Kkt.KktSerial] = result;
-                    AutomaticTargetWaitState traceWaitState;
-                    int traceAttempts = targetStates.TryGetValue(progress.Target, out traceWaitState)
-                        ? traceWaitState.TraceAttempts : 0;
-                    TraceDecision("Автомат: итог на ККТ; " + TraceKktCom(progress.Kkt) +
-                        " · ЛМ " + progress.Target + " · попыток " + traceAttempts +
-                        " · " + result + ".");
+                    string result = outcome.KktStates[progress.Kkt.KktSerial];
+                    if (result == AutomaticLmPendingText || result == AutomaticLmInitializationStartedText)
+                        outcome.EsmLocalModulePendingCount++;
+                    else if (result == AutomaticLmReadyText) outcome.EsmVerifiedCount++;
+                    else outcome.EsmAttentionCount++;
                     outcome.EsmLines.Add("ККТ " + progress.Kkt.KktSerial + " · ИНН " + progress.Kkt.KktInn +
                         " · ЛМ " + progress.Target + " · " + result);
                 }
-                if (unfinished == 0) break;
-                TimeSpan? earliest = null;
-                foreach (var progress in progresses)
-                {
-                    if (progress.Finished) continue;
-                    if (!progress.PollScheduled) continue;
-                    if (!earliest.HasValue || progress.NextPollAt < earliest.Value) earliest = progress.NextPollAt;
-                }
-                TimeSpan current = ReadAutomaticWaitElapsed(startup);
-                if (!earliest.HasValue || earliest.Value <= current) continue;
-                await WaitAutomaticModuleAsync(earliest.Value - current, cancellation);
             }
+        }
+
+        private void InvalidateAutomaticResult(FullAutomaticLocalSetupOutcome outcome, LmGatewayKkt kkt, string reason)
+        {
+            RecordLmState(kkt, new LmGatewayReadbackObservation());
+            string previous;
+            if (!outcome.KktStates.TryGetValue(kkt.KktSerial, out previous) ||
+                (previous != AutomaticLmReadyText && previous != AutomaticLmPendingText &&
+                 previous != AutomaticLmInitializationStartedText)) return;
+            outcome.KktStates[kkt.KktSerial] = reason;
+            ReportAutomaticRow(kkt.KktSerial, reason, null);
+            outcome.Complete = false;
+            outcome.IncompleteReason = "проверьте результат по кассам";
+            if (!outcome.FailedSerials.Contains(kkt.KktSerial)) outcome.FailedSerials.Add(kkt.KktSerial);
+            TraceDecision("Итог ККТ " + kkt.KktSerial + " изменился. " + reason);
         }
 
         private async Task<string> ReadOtherLmRouteAsync(string url, LmGatewayKkt kkt, string target,
@@ -1115,7 +1254,8 @@ namespace EsmTspiot.WinForms.Shared
 
         // A successful binding request can still leave two KKT pointing to the same LM in ESM.
         private async Task<string> CheckOtherLmRoutesAsync(string url, LmGatewayKkt selected, string target,
-            IList<LmGatewayKkt> kkts, IDictionary<string, string> routes, CancellationToken cancellation)
+            IList<LmGatewayKkt> kkts, IDictionary<string, string> routes, CancellationToken cancellation,
+            Action<LmGatewayKkt> invalidate = null)
         {
             foreach (var other in kkts)
             {
@@ -1126,12 +1266,14 @@ namespace EsmTspiot.WinForms.Shared
                 expected = LmCatalog.Normalize(expected);
                 if (expected == target)
                 {
+                    if (invalidate != null) invalidate(other);
                     TraceDecision("Отказ инициализации: один ЛМ " + target + " назначен двум ИНН (" +
                         (selected.KktInn ?? string.Empty) + " и " + (other.KktInn ?? string.Empty) + ").");
                     throw new InvalidOperationException("Один ЛМ " + target + " назначен двум ИНН. Инициализация остановлена.");
                 }
                 if (string.IsNullOrEmpty(expected))
                 {
+                    if (invalidate != null) invalidate(other);
                     TraceDecision("Отказ инициализации: не подтверждён маршрут ККТ " + other.KktSerial +
                         " с другим ИНН " + (other.KktInn ?? string.Empty) + ".");
                     throw new InvalidOperationException("Не подтверждён маршрут ККТ " + other.KktSerial + " с другим ИНН. Инициализация остановлена.");
@@ -1140,13 +1282,20 @@ namespace EsmTspiot.WinForms.Shared
                 try { waitReason = await ReadOtherLmRouteAsync(url, other, expected, cancellation); }
                 catch (InvalidDataException ex)
                 {
+                    if (invalidate != null) invalidate(other);
                     TraceDecision("Ожидание ЛМ: маршрут другой ККТ " + other.KktSerial +
                         " (ИНН " + (other.KktInn ?? string.Empty) + ", ожидался ЛМ " + expected +
                         ") не подтверждён: " + SensitiveDataMasker.Mask(ex.Message));
                     throw new InvalidOperationException("Запуск отложен из-за другой кассы. " + ex.Message, ex);
                 }
+                catch
+                {
+                    if (invalidate != null && !cancellation.IsCancellationRequested) invalidate(other);
+                    throw;
+                }
                 if (waitReason != null)
                 {
+                    if (invalidate != null) invalidate(other);
                     TraceDecision("Ожидание ЛМ: другая ККТ " + other.KktSerial +
                         " (ИНН " + (other.KktInn ?? string.Empty) + ", ЛМ " + expected +
                         ") ещё не подтверждена: " + SensitiveDataMasker.Mask(waitReason));
@@ -1175,7 +1324,7 @@ namespace EsmTspiot.WinForms.Shared
                 waitReason = "Ждём ответа по ЛМ " + target + ". " + (observed == null ? "" : observed.Details);
                 return null;
             }
-            RecordLmState(kkt, observed);
+            RecordLmState(kkt, observed, target);
             if (!MatchesLm(observed, target))
                 throw new InvalidOperationException("Не подтверждён адрес выбранного ЛМ. " + observed.Details);
             if (MatchesReadyLm(observed, target)) return AutomaticLmReadyText;
@@ -1226,7 +1375,7 @@ namespace EsmTspiot.WinForms.Shared
                 observed = await RunWithinAutomaticBudgetAsync(TimeSpan.FromSeconds(4), cancellation,
                     delegate(CancellationToken readCancellation)
                     {
-                        return ReadBoundModuleAsync(url, kkt, target, readCancellation);
+                        return ReadBoundModuleAsync(url, kkt, target, readCancellation, automatic: state);
                     });
             }
             catch (AutomaticWaitTimeoutException)
@@ -1238,7 +1387,8 @@ namespace EsmTspiot.WinForms.Shared
 
         private async Task<AutomaticInitializationAttempt> SendAutomaticInitializationAsync(
             string url, LmGatewayKkt kkt, string target, System.Diagnostics.Stopwatch startup,
-            AutomaticTargetWaitState state, CancellationToken cancellation, TimeSpan remaining, bool controlledRetry)
+            AutomaticTargetWaitState state, CancellationToken cancellation, TimeSpan remaining, bool controlledRetry,
+            Func<CancellationToken, Task<string>> checkOthers)
         {
             bool markedAttempt = false;
             bool previousAttempted = state.Attempted;
@@ -1251,7 +1401,7 @@ namespace EsmTspiot.WinForms.Shared
                     delegate(CancellationToken readCancellation)
                     {
                         return TryInitializeAutomaticModuleAsync(
-                            url, kkt, target, startup, state, cancellation, readCancellation,
+                            url, kkt, target, startup, state, cancellation, readCancellation, checkOthers,
                             delegate
                             {
                                 return ReadAutomaticBudgetRemaining(startup, state, AutomaticWaitLimit) > TimeSpan.Zero &&
@@ -1275,11 +1425,13 @@ namespace EsmTspiot.WinForms.Shared
                                 state.Retry2035Allowed = false;
                                 if (controlledRetry) state.ControlledRetries++;
                                 state.LastAttemptPostAt = ReadAutomaticTargetElapsed(startup, state);
+                                state.SendOutcomeUnknown = true;
                                 markedAttempt = true;
                             },
                             delegate
                             {
                                 if (!markedAttempt) return;
+                                state.SendOutcomeUnknown = false;
                                 state.Attempted = previousAttempted;
                                 state.Retry2035Allowed = previousRetryAllowed;
                                 if (controlledRetry) state.ControlledRetries = previousControlledRetries;
@@ -1291,7 +1443,6 @@ namespace EsmTspiot.WinForms.Shared
             }
             catch (AutomaticWaitTimeoutException)
             {
-                if (markedAttempt) state.SendOutcomeUnknown = true;
                 TraceDecision("Бюджет ожидания ЛМ: запуск инициализации не уложился в остаток бюджета; " +
                     TraceKktCom(kkt) + " · ЛМ " + target + ".");
                 return new AutomaticInitializationAttempt { TimedOut = true };
@@ -1303,21 +1454,17 @@ namespace EsmTspiot.WinForms.Shared
                     " · ЛМ " + target + " · причина: " + reason + ".");
                 return new AutomaticInitializationAttempt { NotSent = true, WaitReason = reason };
             }
-            catch (Exception)
-            {
-                if (markedAttempt) state.SendOutcomeUnknown = true;
-                throw;
-            }
         }
 
         private async Task<string> StepAutomaticModuleAsync(AutomaticKktProgress progress,
-            IList<LmGatewayKkt> kkts, IDictionary<string, string> routes, System.Diagnostics.Stopwatch startup,
-            AutomaticTargetWaitState state, CancellationToken cancellation)
+            string url, System.Diagnostics.Stopwatch startup, AutomaticTargetWaitState state,
+            CancellationToken cancellation, Func<CancellationToken, Task<string>> checkOthers)
         {
             LmGatewayKkt kkt = progress.Kkt;
             string target = progress.Target;
             state.TraceAttempts++;
-            string url = _baseUrlProvider();
+            if (state.IdentityChanged)
+                throw new InvalidDataException("Изменился экземпляр ЛМ. Проверьте адрес и привязку заново.");
             TimeSpan remaining = ReadAutomaticBudgetRemaining(startup, state, AutomaticWaitLimit);
             if (remaining <= TimeSpan.Zero)
                 return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
@@ -1329,7 +1476,7 @@ namespace EsmTspiot.WinForms.Shared
                 observed = await RunWithinAutomaticBudgetAsync(remaining, cancellation,
                     delegate(CancellationToken readCancellation)
                     {
-                        return ReadBoundModuleAsync(url, kkt, target, readCancellation);
+                        return ReadBoundModuleAsync(url, kkt, target, readCancellation, automatic: state);
                     });
             }
             catch (AutomaticWaitTimeoutException)
@@ -1356,117 +1503,74 @@ namespace EsmTspiot.WinForms.Shared
                 remaining = ReadAutomaticBudgetRemaining(startup, state, AutomaticWaitLimit);
                 if (remaining <= TimeSpan.Zero)
                     return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
-                bool routeTimedOut = false;
-                try
+                if (state.ReadOnly)
+                    throw new InvalidOperationException("Проверьте экземпляр ЛМ. Автоматический повтор остановлен.");
+                if (state.SendOutcomeUnknown)
+                    throw new InvalidOperationException("Ответ ЕСМ не получен. Перед повтором проверьте состояние ЛМ диагностикой.");
+                bool controlledRetry = false;
+                if (state.HasAcceptedPost && !state.Retry2035Allowed)
                 {
-                    reason = await RunWithinAutomaticBudgetAsync(remaining, cancellation,
-                        delegate(CancellationToken readCancellation)
-                        {
-                            return CheckOtherLmRoutesAsync(url, kkt, target, kkts, routes, readCancellation);
-                        });
-                }
-                catch (AutomaticWaitTimeoutException)
-                {
-                    routeTimedOut = true;
-                    TraceDecision("Бюджет ожидания ЛМ: проверка маршрутов других ККТ не уложилась в остаток бюджета; " +
-                        TraceKktCom(kkt) + " · ЛМ " + target + ".");
-                }
-                if (routeTimedOut)
-                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
-
-                remaining = ReadAutomaticBudgetRemaining(startup, state, AutomaticWaitLimit);
-                if (remaining <= TimeSpan.Zero)
-                    return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
-                if (reason == null)
-                {
-                    bool controlledRetry = false;
-                    if (state.HasAcceptedPost && !state.Retry2035Allowed)
+                    TimeSpan targetNow = ReadAutomaticTargetElapsed(startup, state);
+                    if (observed != null && observed.IsAvailable && MatchesLm(observed, target) &&
+                        string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase))
+                        RecordAcceptedNotConfiguredRead(state, targetNow);
+                    string blockedReason;
+                    controlledRetry = CanRetryAcceptedNotConfigured(state, targetNow, out blockedReason);
+                    if (controlledRetry)
                     {
-                        if (state.SendOutcomeUnknown)
-                        {
-                            TraceDecision("Повтор инициализации запрещён: исход предыдущей отправки на ЛМ " + target +
-                                " неизвестен; " + TraceKktCom(kkt) + ".");
-                            throw new InvalidOperationException("Ответ ЕСМ не получен. Перед повтором проверьте состояние ЛМ диагностикой.");
-                        }
-                        TimeSpan targetNow = ReadAutomaticTargetElapsed(startup, state);
-                        if (observed != null && observed.IsAvailable && MatchesLm(observed, target) &&
-                            string.Equals(observed.LmStatus, "not_configured", StringComparison.OrdinalIgnoreCase))
-                            RecordAcceptedNotConfiguredRead(state, targetNow);
-                        string blockedReason;
-                        controlledRetry = CanRetryAcceptedNotConfigured(state, targetNow, out blockedReason);
-                        if (controlledRetry)
-                        {
-                            TraceDecision("Контролируемый повтор инициализации ЛМ: " + TraceKktCom(kkt) +
-                                " · ЛМ " + target +
-                                " · попытка " + (state.ControlledRetries + 1).ToString(CultureInfo.InvariantCulture) +
-                                " из " + AutomaticControlledRetryLimit.ToString(CultureInfo.InvariantCulture) +
-                                " · not_configured подтверждён " +
-                                state.NotConfiguredReads.ToString(CultureInfo.InvariantCulture) +
-                                " прямыми чтениями · после POST " +
-                                (int)(targetNow - state.LastAttemptPostAt).TotalSeconds +
-                                " с · свежая проверка маршрута и ИНН.");
-                        }
-                        else
-                        {
-                            TraceDecision("Контролируемый повтор инициализации ЛМ не выполняется: " +
-                                TraceKktCom(kkt) + " · ЛМ " + target + " · " + blockedReason + ".");
-                            reason = DescribeAcceptedPostWait(state, target, targetNow, observed);
-                        }
+                        TraceDecision("Контролируемый повтор инициализации ЛМ: " + TraceKktCom(kkt) +
+                            " · ЛМ " + target +
+                            " · попытка " + (state.ControlledRetries + 1).ToString(CultureInfo.InvariantCulture) +
+                            " из " + AutomaticControlledRetryLimit.ToString(CultureInfo.InvariantCulture) +
+                            " · not_configured подтверждён " +
+                            state.NotConfiguredReads.ToString(CultureInfo.InvariantCulture) +
+                            " прямыми чтениями · после POST " +
+                            (int)(targetNow - state.LastAttemptPostAt).TotalSeconds +
+                            " с · свежая проверка маршрута и ИНН.");
                     }
                     else
                     {
-                        TimeSpan nowBeforeInit = ReadAutomaticWaitElapsed(startup);
-                        if (state.Attempted && !state.Retry2035Allowed)
-                        {
-                            TraceDecision("Повтор инициализации запрещён: запрос по адресу " + target +
-                                " уже отправлен; " + TraceKktCom(kkt) + ".");
-                            throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
-                        }
-                        if (state.Attempted && state.Retry2035Allowed && nowBeforeInit < state.RetryNotBefore)
-                        {
-                            TimeSpan waitRetry = state.RetryNotBefore - nowBeforeInit;
-                            int waitRetrySeconds = (int)Math.Ceiling(waitRetry.TotalSeconds);
-                            reason = "ЕСМ 2035 · повторная проверка ЛМ " + target + " не раньше чем через " +
-                                waitRetrySeconds.ToString(CultureInfo.InvariantCulture) + " с";
-                            TraceDecision("ЕСМ 2035: повторная проверка ЛМ " + target + " отложена на " +
-                                waitRetrySeconds.ToString(CultureInfo.InvariantCulture) + " с; " + TraceKktCom(kkt) + ".");
-                        }
+                        TraceDecision("Контролируемый повтор инициализации ЛМ не выполняется: " +
+                            TraceKktCom(kkt) + " · ЛМ " + target + " · " + blockedReason + ".");
+                        reason = DescribeAcceptedPostWait(state, target, targetNow, observed);
                     }
-                    if (reason == null)
+                }
+                else
+                {
+                    TimeSpan nowBeforeInit = ReadAutomaticWaitElapsed(startup);
+                    if (state.Attempted && !state.Retry2035Allowed)
                     {
-                        AutomaticInitializationAttempt send = await SendAutomaticInitializationAsync(
-                            url, kkt, target, startup, state, cancellation, remaining, controlledRetry);
-                        if (send.TimedOut)
-                            return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
-                        if (send.Result != null)
-                            return CompleteAutomaticResult(send.Result, state);
-                        if (send.Explicit2035)
+                        TraceDecision("Повтор инициализации запрещён: запрос по адресу " + target +
+                            " уже отправлен; " + TraceKktCom(kkt) + ".");
+                        throw new InvalidOperationException("Запрос по этому адресу уже отправлен. Проверьте состояние ЛМ.");
+                    }
+                    if (state.Attempted && state.Retry2035Allowed && nowBeforeInit < state.RetryNotBefore)
+                    {
+                        TimeSpan waitRetry = state.RetryNotBefore - nowBeforeInit;
+                        int waitRetrySeconds = (int)Math.Ceiling(waitRetry.TotalSeconds);
+                        reason = "ЕСМ 2035 · повторная проверка ЛМ " + target + " не раньше чем через " +
+                            waitRetrySeconds.ToString(CultureInfo.InvariantCulture) + " с";
+                        TraceDecision("ЕСМ 2035: повторная проверка ЛМ " + target + " отложена на " +
+                            waitRetrySeconds.ToString(CultureInfo.InvariantCulture) + " с; " + TraceKktCom(kkt) + ".");
+                    }
+                }
+                if (reason == null)
+                {
+                    AutomaticInitializationAttempt send = await SendAutomaticInitializationAsync(
+                        url, kkt, target, startup, state, cancellation, remaining, controlledRetry, checkOthers);
+                    if (send.TimedOut)
+                        return await FinishAutomaticModuleAtBoundaryAsync(kkt, target, progress, state, progress.LastReason, cancellation);
+                    if (send.Result != null)
+                        return CompleteAutomaticResult(send.Result, state);
+                    if (send.Explicit2035)
+                    {
+                        if (controlledRetry)
                         {
-                            if (controlledRetry)
-                            {
-                                TraceDecision("ЕСМ 2035 на контролируемом повторе ЛМ " + target +
-                                    " · обход лимита повторов запрещён; следующий повтор только по общему лимиту 60 с / 2 повтора; " +
-                                    TraceKktCom(kkt) + ".");
-                                reason = "ЕСМ 2035 · контролируемый повтор ЛМ " + target +
-                                    " отклонён; обход лимита 60 с / 2 повтора запрещён";
-                            }
-                            else
-                            {
-                                state.Retry2035Allowed = true;
-                                state.RetryNotBefore = ReadAutomaticWaitElapsed(startup).Add(TimeSpan.FromSeconds(15));
-                                reason = "ЕСМ 2035 · клиент не инициализирован. Повторно проверяем ЛМ " + target;
-                                TraceDecision("ЕСМ 2035: клиент не инициализирован; повторная проверка ЛМ " +
-                                    target + " разрешена через 15 с; " + TraceKktCom(kkt) + ".");
-                            }
-                        }
-                        else if (send.WaitReason != null)
-                        {
-                            reason = send.WaitReason;
-                        }
-                        else if (state.HasAcceptedPost)
-                        {
-                            reason = DescribeAcceptedPostWait(state, target, ReadAutomaticTargetElapsed(startup, state),
-                                observed);
+                            TraceDecision("ЕСМ 2035 на контролируемом повторе ЛМ " + target +
+                                " · обход лимита повторов запрещён; следующий повтор только по общему лимиту 60 с / 2 повтора; " +
+                                TraceKktCom(kkt) + ".");
+                            reason = "ЕСМ 2035 · контролируемый повтор ЛМ " + target +
+                                " отклонён; обход лимита 60 с / 2 повтора запрещён";
                         }
                         else
                         {
@@ -1476,6 +1580,23 @@ namespace EsmTspiot.WinForms.Shared
                             TraceDecision("ЕСМ 2035: клиент не инициализирован; повторная проверка ЛМ " +
                                 target + " разрешена через 15 с; " + TraceKktCom(kkt) + ".");
                         }
+                    }
+                    else if (send.WaitReason != null)
+                    {
+                        reason = send.WaitReason;
+                    }
+                    else if (state.HasAcceptedPost)
+                    {
+                        reason = DescribeAcceptedPostWait(state, target, ReadAutomaticTargetElapsed(startup, state),
+                            observed);
+                    }
+                    else
+                    {
+                        state.Retry2035Allowed = true;
+                        state.RetryNotBefore = ReadAutomaticWaitElapsed(startup).Add(TimeSpan.FromSeconds(15));
+                        reason = "ЕСМ 2035 · клиент не инициализирован. Повторно проверяем ЛМ " + target;
+                        TraceDecision("ЕСМ 2035: клиент не инициализирован; повторная проверка ЛМ " +
+                            target + " разрешена через 15 с; " + TraceKktCom(kkt) + ".");
                     }
                 }
             }
@@ -1533,17 +1654,25 @@ namespace EsmTspiot.WinForms.Shared
             if (budgeted != null)
                 return budgeted.InitializeLmAsync(url, instanceId, cancellation, preRequestCancellation, canSend,
                     expectedController);
+            if (!canSend()) throw new LmInitializationNotSentException("Время ожидания истекло до отправки.");
             return _apiClient.InitializeLmAsync(url, instanceId, cancellation, expectedController);
         }
 
         private async Task<AutomaticInitializationAttempt> TryInitializeAutomaticModuleAsync(string url,
             LmGatewayKkt kkt, string target, System.Diagnostics.Stopwatch startup, AutomaticTargetWaitState state,
             CancellationToken cancellation, CancellationToken preRequestCancellation,
-            Func<bool> budgetAvailable, Action markAttempt, Action releaseAttempt)
+            Func<CancellationToken, Task<string>> checkOthers, Func<bool> budgetAvailable,
+            Action markAttempt, Action releaseAttempt)
         {
             AutomaticInitializationAttempt attempt = null;
             await WithConnectedKktAsync(url, kkt, preRequestCancellation, async fresh =>
             {
+                string wait = await checkOthers(preRequestCancellation);
+                if (wait != null)
+                {
+                    attempt = new AutomaticInitializationAttempt { WaitReason = wait };
+                    return string.Empty;
+                }
                 attempt = await InitializeAutomaticModuleOnFreshKktAsync(fresh, url, target, startup, state,
                     cancellation, preRequestCancellation, budgetAvailable, markAttempt, releaseAttempt);
                 return string.Empty;
@@ -1564,7 +1693,8 @@ namespace EsmTspiot.WinForms.Shared
                         " ниже 1.6.4.3.");
                     throw new InvalidOperationException("Для запуска инициализации нужен ЕСМ 1.6.4.3 или новее. Проверьте версию ЕСМ.");
                 }
-                LmGatewayReadbackObservation current = await ReadBoundModuleAsync(url, fresh, target, preRequestCancellation);
+                LmGatewayReadbackObservation current = await ReadBoundModuleAsync(url, fresh, target, preRequestCancellation,
+                    automatic: state);
                 if (MatchesReadyLm(current, target))
                 {
                     TraceDecision("Инициализация не отправлена: ЛМ " + target +
@@ -1614,9 +1744,7 @@ namespace EsmTspiot.WinForms.Shared
                         "За 3 минуты не удалось подтвердить готовность к инициализации. ЛМ " + target + " не инициализирован.");
                 }
                 _statusLabel.Text = "ККТ " + fresh.KktSerial + " · запускаем инициализацию ЛМ " + target + "…";
-                if (markAttempt != null) markAttempt();
-                TraceDecision("Запрос инициализации ЛМ: отправка; " + TraceKktCom(fresh) +
-                    " · ЛМ " + target + " · ЕСМ " + (fresh.EsmVersion ?? string.Empty) + ".");
+            ReportAutomaticRow(fresh.KktSerial, (state.SharedTarget ? "Общий ЛМ " : "ЛМ ") + target, "Подготовка запроса в ЕСМ");
                 ApiResponse response = null;
                 LmGatewayReadbackObservation after = null;
                 string message = null;
@@ -1626,7 +1754,16 @@ namespace EsmTspiot.WinForms.Shared
                     try
                     {
                         response = await InitializeAutomaticLmAsync(url, fresh.InstanceId, cancellation,
-                            preRequestCancellation, budgetAvailable, current.VerifiedController);
+                            preRequestCancellation, delegate
+                            {
+                                // Клиент вызывает проверку после GET настроек, перед самим POST.
+                                if (cancellation.IsCancellationRequested || !budgetAvailable()) return false;
+                                markAttempt();
+                                TraceDecision("Запрос инициализации ЛМ: отправка; " + TraceKktCom(fresh) +
+                                    " · ЛМ " + target + " · ЕСМ " + (fresh.EsmVersion ?? string.Empty) + ".");
+                                return true;
+                            }, current.VerifiedController);
+                        state.SendOutcomeUnknown = response == null || response.IsConnectionFailure;
                     }
                     catch (LmInitializationNotSentException)
                     {
@@ -1646,6 +1783,8 @@ namespace EsmTspiot.WinForms.Shared
                     if (accepted)
                     {
                         MarkAcceptedPost(state, ReadAutomaticTargetElapsed(startup, state));
+                    ReportAutomaticRow(fresh.KktSerial, (state.SharedTarget ? "Общий ЛМ " : "ЛМ ") + target,
+                        "ЕСМ принял запрос. Ждём ЛМ");
                         TraceDecision("POST инициализации принят (HTTP 200): " + TraceKktCom(fresh) +
                             " · ЛМ " + target + " · дальнейший опрос без ошибки на одиночный таймаут/not_configured.");
                     }
@@ -1653,8 +1792,8 @@ namespace EsmTspiot.WinForms.Shared
                         value => after = value);
                     if (after != null)
                     {
-                        after = await ReadBoundModuleAsync(url, fresh, target, cancellation, esm: after);
-                        RecordLmState(fresh, after);
+                        after = await ReadBoundModuleAsync(url, fresh, target, cancellation, esm: after, automatic: state);
+                        RecordLmState(fresh, after, target);
                         message = "ЕСМ принял запрос. " + after.Details;
                     }
                 }
@@ -1910,6 +2049,7 @@ namespace EsmTspiot.WinForms.Shared
 
         private void ReportFullAutomaticStage(LmAutomaticSetupStage stage)
         {
+            if (IsDisposed || Disposing) return;
             if (stage == LmAutomaticSetupStage.ControllerEnsure)
                 _statusLabel.Text = "Создание независимых контроллеров...";
             else if (stage == LmAutomaticSetupStage.LocalModuleEnsure)

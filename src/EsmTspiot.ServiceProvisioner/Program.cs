@@ -155,48 +155,8 @@ namespace EsmTspiot.ServiceProvisioner
                         if (request.Operation == LmServiceOperation.RemoveManaged ||
                             request.Operation == LmServiceOperation.CleanupManaged)
                         {
-                            string kktSerial = request.Operation ==
-                                LmServiceOperation.RemoveManaged
-                                ? request.RemovalConfirmation.KktSerial
-                                : request.CleanupConfirmation.KktSerial;
-                            if (WindowsManagedLocalModuleRemovalPlatform.HasManagedState(
-                                    request.InitiatingSid,
-                                    kktSerial))
-                            {
-                                ManagedLocalModuleRemovalWorkflow workflow =
-                                    new ManagedLocalModuleRemovalWorkflow(
-                                        WindowsManagedLocalModuleRemovalPlatform.Create(
-                                            request));
-                                LmServiceProvisioningItemResult item =
-                                    workflow.RemoveKkt(
-                                        kktSerial,
-                                        request.OperationId);
-                                LmServiceProvisioningBatchResult fullResult =
-                                    CreateSingleItemResult(request, item);
-                                channel.WriteMessage(fullResult);
-                                return ToExitCode(item.Status);
-                            }
-                        }
-                        WindowsLmProvisioningPlatform platform =
-                            WindowsLmProvisioningPlatform.CreateForRemoval(
-                                request.InitiatingSid);
-                        LmServiceProvisioner provisioner = new LmServiceProvisioner(platform);
-                        if (request.Operation == LmServiceOperation.RemoveManaged)
-                        {
-                            LmServiceProvisioningItemResult item =
-                                provisioner.RemoveManaged(request);
-                            LmServiceProvisioningBatchResult result =
-                                CreateSingleItemResult(request, item);
-                            channel.WriteMessage(result);
-                            return ToExitCode(item.Status);
-                        }
-                        if (request.Operation == LmServiceOperation.CleanupManaged)
-                        {
-                            LmServiceProvisioningItemResult item =
-                                provisioner.CleanupManaged(request);
-                            LmServiceProvisioningBatchResult result =
-                                CreateSingleItemResult(request, item);
-                            channel.WriteMessage(result);
+                            var item = RemoveSingle(request);
+                            channel.WriteMessage(CreateSingleItemResult(request, item));
                             return ToExitCode(item.Status);
                         }
                         if (request.Operation == LmServiceOperation.RemoveAllManaged)
@@ -375,6 +335,39 @@ namespace EsmTspiot.ServiceProvisioner
                 }
             }
             channel.WriteMessage(result);
+        }
+
+        private static LmServiceProvisioningItemResult RemoveSingle(LmServiceProvisioningBatchRequest request)
+        {
+            bool cleanup = request.Operation == LmServiceOperation.CleanupManaged;
+            var selection = cleanup ? null : request.RemovalConfirmation;
+            string serial = cleanup ? request.CleanupConfirmation.KktSerial : selection.KktSerial;
+            using (cleanup ? null : WindowsManagedLocalModuleRemovalPlatform.AcquireRemovalLocks())
+            {
+                if (!cleanup)
+                {
+                    try
+                    {
+                        WindowsManagedLocalModuleRemovalPlatform.VerifySelection(request);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        return new LmServiceProvisioningItemResult { KktSerial = serial,
+                            Status = LmServiceProvisioningStatus.RemovalBlocked,
+                            Message = "Не удалось подтвердить состав комплекта, службы или порты. Обновите список. Если снятие уже началось, выберите «Завершить очистку»." };
+                    }
+                }
+                bool managed = !cleanup ? selection.ManagedStateFingerprint != null :
+                    WindowsManagedLocalModuleRemovalPlatform.HasManagedState(request.InitiatingSid, serial);
+                if (managed)
+                {
+                    var workflow = new ManagedLocalModuleRemovalWorkflow(
+                        WindowsManagedLocalModuleRemovalPlatform.Create(request));
+                    return workflow.RemoveKkt(serial, request.OperationId);
+                }
+                var legacy = new LmServiceProvisioner(WindowsLmProvisioningPlatform.CreateForRemoval(request.InitiatingSid));
+                return cleanup ? legacy.CleanupManaged(request) : legacy.RemoveManaged(request);
+            }
         }
 
         private static LmServiceProvisioningBatchResult

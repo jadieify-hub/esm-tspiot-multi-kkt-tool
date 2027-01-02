@@ -44,6 +44,22 @@ public static class WizardFlowCheck
                 CheckAccessible(form, Find<System.Windows.Forms.Button>(form, "guided-step-6"));
                 Capture(form, "guided-start-" + size.Width + "x" + size.Height + ".png");
             }
+            var normalSize = form.Size;
+            var minimumSize = form.MinimumSize;
+            form.MinimumSize = System.Drawing.Size.Empty;
+            form.Size = new System.Drawing.Size(792, 544);
+            Application.DoEvents();
+            var picker = Find<ComboBox>(form, "guided-step-picker");
+            CheckAccessible(form, picker);
+            if (picker.Items.Count != 6 || !picker.GetItemText(picker.Items[5]).Contains("Итоговая проверка"))
+                throw new Exception("The compact picker must offer all six steps.");
+            Invoke(form, "ShowGuidedStep", 6);
+            if (picker.SelectedIndex != 5) throw new Exception("The picker lost the current step.");
+            Invoke(form, "ShowGuidedStep", 1);
+            form.MinimumSize = minimumSize;
+            form.Size = normalSize;
+            Application.DoEvents();
+            CheckAccessible(form, Find<System.Windows.Forms.Button>(form, "guided-step-6"));
             const string first = "00105700000001", second = "00105700000002";
             var cash = (ComboBox)Field(form, "_guidedCash");
             var serial = (TextBox)Field(form, "_kktSerialTextBox");
@@ -144,8 +160,7 @@ public static class WizardFlowCheck
             snapshot.Items.Add(kkt);
         DataGridViewRow row = grid.CurrentRow;
         int first = grid.FirstDisplayedScrollingRowIndex;
-        var result = (TextBox)Field(form, "_wizardResult");
-        result.Text = "Результат предыдущей операции";
+        Invoke(form, "SetWizardResult", "Результат предыдущей операции");
         var apply = Find<Button>(form, "wizard-apply");
         var message = (Label)Field(form, "_wizardMessage");
         var notice = (Label)Field(form, "_wizardLiveNotice");
@@ -165,9 +180,9 @@ public static class WizardFlowCheck
         if (!apply.Enabled || (string)row.Cells["Состояние"].Value != "Зарегистрирована" ||
             grid.CurrentRow != row || grid.FirstDisplayedScrollingRowIndex != first ||
             host != Find<TextBox>(form, "lm-host-1234567894") || host.Text != "lm-server" ||
-            result.Text != "Результат предыдущей операции")
+            (string)Field(form, "_wizardResult") != "Результат предыдущей операции")
             throw new Exception("A recovered registration must restore Apply and preserve the selection, draft, scroll and result.");
-        result.Clear();
+        Invoke(form, "SetWizardResult", string.Empty);
     }
 
     private static void CheckRegistrationSupport(Form form)
@@ -239,6 +254,8 @@ public static class WizardFlowCheck
             var headline = (Label)Field(inventory, "_selectionSummary");
             var caption = (Label)Field(inventory, "_selectionCaption");
             var detailsButton = (Button)Field(inventory, "_showOverviewResult");
+            if (!((Label)Field(inventory, "_statusLabel")).Text.Contains(firstKkt.KktSerial))
+                throw new Exception("A mark result must name its recipient even after selection changes.");
             if (headline.Text != "ЕСМ не получил ответ от ГИС МТ и ЛМ ЧЗ (514)." || !headline.Font.Bold ||
                 TextRenderer.MeasureText(headline.Text, headline.Font).Width > headline.ClientSize.Width ||
                 !caption.Text.Contains("ККТ 00105700000001") || !detailsButton.Enabled ||
@@ -247,7 +264,7 @@ public static class WizardFlowCheck
             CheckAccessible(form, detailsButton);
             Capture(form, "overview-514-920x640.png");
             bool detailsShown = false;
-            form.BeginInvoke(new MethodInvoker(delegate
+            form.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate
             {
                 foreach (Form dialog in new List<Form>(OpenForms()))
                 {
@@ -257,7 +274,8 @@ public static class WizardFlowCheck
                         var text = Find<TextBox>(dialog, "kkt-details");
                         detailsShown = dialog.Name == "kkt-operation-result" &&
                             text.Text.Contains("(514)") && text.Text.Contains("Контроллер:") &&
-                            text.Text.Contains("00105700000001");
+                        text.Text.Contains("00105700000001") && text.Text.Contains(firstKkt.FnSerial) &&
+                        text.Text.Contains(firstKkt.SoftPort);
                     }
                     finally { dialog.Close(); }
                     break;
@@ -628,6 +646,10 @@ public static class WizardFlowCheck
     }
     private static void CheckAccessible(Form form, Control button)
     {
+        if (button is AntdUI.Button && (button.AccessibilityObject.Role != AccessibleRole.PushButton ||
+            string.IsNullOrWhiteSpace(button.AccessibilityObject.Name) ||
+            string.IsNullOrWhiteSpace(button.AccessibilityObject.DefaultAction)))
+            throw new Exception("A primary command must expose its button role, accessible name and action.");
         var rectangle = form.RectangleToClient(button.Parent.RectangleToScreen(button.Bounds));
         if (!button.Visible || !form.ClientRectangle.Contains(rectangle))
             throw new Exception("The primary wizard action must remain accessible on a small screen: " + button.Text);

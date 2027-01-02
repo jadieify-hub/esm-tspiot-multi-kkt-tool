@@ -31,11 +31,21 @@ namespace EsmTspiot.WinForms.Shared
             "Контроллер", "Привязка к ЕСМ", "Итоговая проверка"
         };
         private readonly Button[] _steps = new Button[Titles.Length];
+        internal readonly ComboBox Picker = new ComboBox {
+            Name = "guided-step-picker", AccessibleName = "Шаг настройки",
+            DropDownStyle = ComboBoxStyle.DropDownList, Width = 218, DropDownWidth = 370,
+            Anchor = AnchorStyles.Left, Margin = new Padding(0, 3, 0, 3), Visible = false
+        };
+        internal int RequiredHeight { get { return Padding.Vertical + _steps.Length * 55; } }
         internal event Action<int> StepSelected;
 
         internal GuidedStepStrip()
         {
             Name = "guided-step-strip";
+            Picker.SelectionChangeCommitted += delegate
+            {
+                if (Picker.SelectedIndex >= 0 && StepSelected != null) StepSelected(Picker.SelectedIndex + 1);
+            };
             Dock = DockStyle.Fill;
             ColumnCount = 1;
             RowCount = Titles.Length + 1;
@@ -66,6 +76,9 @@ namespace EsmTspiot.WinForms.Shared
                 Button button = _steps[index];
                 bool selected = step == current;
                 string status = statusProvider(step);
+                string option = step + ". " + Titles[index] + (string.IsNullOrEmpty(status) ? "" : " · " + status);
+                if (index >= Picker.Items.Count) Picker.Items.Add(option);
+                else if (!Picker.DroppedDown && (string)Picker.Items[index] != option) Picker.Items[index] = option;
                 bool completed = status == "Готово" || status == "Подтверждена" || status == "Найдена" || status == "Выбран";
                 bool attention = status == "Проверить" || status == "Требует внимания";
                 string marker = completed ? "✓ " : attention ? "!  " : selected ? "›  " : "   ";
@@ -80,6 +93,7 @@ namespace EsmTspiot.WinForms.Shared
                     completed ? OperatorTheme.Green : OperatorTheme.Ink;
                 button.FlatAppearance.BorderColor = selected ? OperatorTheme.Blue : OperatorTheme.GuidedSurface;
             }
+            if (!Picker.DroppedDown && Picker.SelectedIndex != current - 1) Picker.SelectedIndex = current - 1;
         }
     }
 

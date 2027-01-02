@@ -106,12 +106,27 @@ namespace EsmTspiot.WinForms.Shared
         private static void RequireGuidedInstallSpace(LocalModuleMsiAssignment module, string systemVolume)
         {
             long freeOnSystem = new DriveInfo(systemVolume).AvailableFreeSpace;
-            long freeOnInstall = new DriveInfo(module.InstallVolumeRoot).AvailableFreeSpace;
-            LocalModuleDiskSpaceProjection space = LocalModuleDiskSpacePolicy.Evaluate(1, 1, freeOnInstall, freeOnSystem);
             bool sameVolume = string.Equals(module.InstallVolumeRoot, systemVolume, StringComparison.OrdinalIgnoreCase);
-            if (!space.HasEnoughSpace || (sameVolume &&
-                    freeOnSystem < space.InstallVolumeRequiredBytes + space.SystemVolumeRequiredBytes))
-                throw new InvalidOperationException("Недостаточно места для ЛМ ЧЗ на диске установки или для кэша MSI на системном диске.");
+            long freeOnInstall = sameVolume ? freeOnSystem : new DriveInfo(module.InstallVolumeRoot).AvailableFreeSpace;
+            string shortage = GuidedSpaceShortage(module.InstallVolumeRoot, systemVolume, freeOnInstall, freeOnSystem);
+            if (shortage.Length > 0) throw new InvalidOperationException(shortage);
+        }
+
+        internal static string GuidedSpaceShortage(string install, string system, long freeInstall, long freeSystem)
+        {
+            var space = LocalModuleDiskSpacePolicy.Evaluate(1, 1, freeInstall, freeSystem);
+            if (string.Equals(install, system, StringComparison.OrdinalIgnoreCase))
+                return VolumeShortage(system, freeSystem, space.InstallVolumeRequiredBytes + space.SystemVolumeRequiredBytes);
+            return (VolumeShortage(install, freeInstall, space.InstallVolumeRequiredBytes) + " " +
+                VolumeShortage(system, freeSystem, space.SystemVolumeRequiredBytes)).Trim();
+        }
+
+        private static string VolumeShortage(string volume, long free, long required)
+        {
+            if (free >= required) return "";
+            const long mib = 1024L * 1024L;
+            return volume + " не хватает " + ((required - free + mib - 1) / mib) +
+                " МиБ. Свободно " + (free / mib) + " из требуемых " + (required / mib) + " МиБ.";
         }
 
         private static string SelectGuidedInstallVolume(IWin32Window owner, string systemVolume)

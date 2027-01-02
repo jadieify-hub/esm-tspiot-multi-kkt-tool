@@ -68,10 +68,10 @@ namespace EsmTspiot.WinForms.Shared
         }
 
         private SortedDictionary<string, string> ReadKktTargets(IList<LmGatewayKkt> kkts,
-            IDictionary<string, string> proposed = null, ISet<string> newModules = null)
+            IDictionary<string, string> proposed = null, ISet<string> newModules = null, string bindingUrl = null)
         {
             if (kkts.Count == 0) return new SortedDictionary<string, string>(StringComparer.Ordinal);
-            return KktLmStore.CreateDefault(_baseUrlProvider()).Resolve(kkts,
+            return KktLmStore.CreateDefault(bindingUrl ?? _baseUrlProvider()).Resolve(kkts,
                 ReadRemoteLocalModulesStrict(), proposed, newModules: newModules);
         }
 
@@ -89,6 +89,8 @@ namespace EsmTspiot.WinForms.Shared
                 if (credentials != null && credentials.TryGetValue(key, out value))
                     _lmSetupCredentials[LmCredentialKey(kkt.KktInn, choices[key])] =
                         new LmGatewayCredentials { Login = value.Login, Password = value.Password };
+                InvalidateMark(kkt.KktSerial);
+                InvalidateLmReading(kkt.KktSerial);
                 _guidedChecks.Remove(kkt.KktSerial);
                 bool create = newModules != null && newModules.Contains(key);
                 if (KktTargetSaved != null) KktTargetSaved(kkt, choices[key], create);
@@ -182,10 +184,10 @@ namespace EsmTspiot.WinForms.Shared
             return merged;
         }
 
-        private LmGatewayCredentials GetLmCredentials(LmGatewayKkt kkt)
+        private LmGatewayCredentials GetLmCredentials(LmGatewayKkt kkt, string bindingUrl)
         {
             string endpoint;
-            ReadKktTargets(new[] { kkt }).TryGetValue(KktLmStore.Key(kkt), out endpoint);
+            ReadKktTargets(new[] { kkt }, bindingUrl: bindingUrl).TryGetValue(KktLmStore.Key(kkt), out endpoint);
             return GetLmCredentialsForEndpoint(kkt.KktInn, endpoint);
         }
 

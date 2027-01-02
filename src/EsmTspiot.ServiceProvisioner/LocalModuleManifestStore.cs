@@ -445,10 +445,14 @@ namespace EsmTspiot.ServiceProvisioner
         internal IList<string> ReadStackSerials()
         {
             List<string> serials = new List<string>();
-            if (!Directory.Exists(_stacksRoot))
-            {
-                return serials;
-            }
+            foreach (var stack in ReadStacks()) serials.Add(stack.KktSerial);
+            serials.Sort(StringComparer.Ordinal);
+            return serials;
+        }
+
+        internal IEnumerable<ManagedKktStackManifest> ReadStacks()
+        {
+            if (!Directory.Exists(_stacksRoot)) yield break;
             EnsureMachineSafe(_stacksRoot);
             string[] directories = Directory.GetDirectories(_stacksRoot);
             for (int index = 0; index < directories.Length; index++)
@@ -459,12 +463,8 @@ namespace EsmTspiot.ServiceProvisioner
                     throw new InvalidDataException(
                         "Managed KKT inventory contains an unknown directory.");
                 }
-                string serial = stackId.Substring(4);
-                ReadStack(serial);
-                serials.Add(serial);
+                yield return ReadStack(stackId.Substring(4));
             }
-            serials.Sort(StringComparer.Ordinal);
-            return serials;
         }
 
         internal bool TryComputeStackFingerprint(
@@ -486,28 +486,9 @@ namespace EsmTspiot.ServiceProvisioner
         internal int CountInstanceReferences(string instanceId)
         {
             ValidateInstanceId(instanceId);
-            if (!Directory.Exists(_stacksRoot)) return 0;
-            EnsureMachineSafe(_stacksRoot);
             int count = 0;
-            string[] directories = Directory.GetDirectories(_stacksRoot);
-            for (int index = 0; index < directories.Length; index++)
-            {
-                string stackId = Path.GetFileName(directories[index]);
-                if (!LocalModuleManagedIdentity.IsStackId(stackId))
-                {
-                    throw new InvalidDataException(
-                        "Managed KKT inventory contains an unknown directory.");
-                }
-                string kktSerial = stackId.Substring(4);
-                ManagedKktStackManifest manifest = ReadStack(kktSerial);
-                if (string.Equals(
-                        manifest.LocalModuleInstanceId,
-                        instanceId,
-                        StringComparison.Ordinal))
-                {
-                    count++;
-                }
-            }
+            foreach (var stack in ReadStacks())
+                if (stack.LocalModuleInstanceId == instanceId) count++;
             return count;
         }
 

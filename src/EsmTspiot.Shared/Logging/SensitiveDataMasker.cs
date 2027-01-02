@@ -21,10 +21,30 @@ namespace EsmTspiot.Shared.Logging
             "connectionString"
         };
 
+        private static readonly string[] ExtraSensitiveKeys =
+        {
+            "pwd", "passwd", "passphrase",
+            "credential", "credentials", "auth", "x-auth", "user", "username",
+            "access_token", "refresh_token", "id_token", "auth_token", "session_token",
+            "accessToken", "refreshToken", "idToken", "authToken", "sessionToken",
+            "api_key", "api-key", "x-api-key",
+            "client_secret", "clientSecret", "secret_key", "secretKey",
+            "private_key", "privateKey", "private-key",
+            "cert_key", "certKey", "certificate_key", "certificateKey",
+            "certificate", "cert", "pem", "pfx", "p12", "pkcs12",
+            "cert_password", "certPassword",
+            "cookie", "cookies", "set-cookie",
+            "session", "sessionid", "session_id", "sid",
+            "signature", "sig", "key"
+        };
+
         private static readonly Regex SensitiveKeyValuePattern = new Regex(
-            @"(?<prefix>\b(?:" + string.Join("|", SensitiveKeys) +
-            @")\s*=\s*)(?<value>""(?:\\.|[^""])*""|'(?:\\.|[^'])*'|[^&;\r\n]+)",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+            @"(?<yaml>^[ \t]*(?:" + string.Join("|", SensitiveKeys) + @")[ \t]*: \*{3} #)|" +
+            @"(?<prefix>(?<!\w)(?<keyQuote>[""']?)(?:" + string.Join("|", SensitiveKeys) +
+            @"|(?<!-)(?:" + string.Join("|", ExtraSensitiveKeys) + @"))\k<keyQuote>[ \t]*[:=][ \t]*)" +
+            @"(?:""(?<quoted>(?:\\[\s\S]|[^""\\])*)""|'(?<quoted>(?:\\[\s\S]|[^'\\])*)'|[""'][\s\S]*|[^\r\n&;]+)" +
+            @"|(?<!\\)""(?<literal>(?:\\[^\r\n]|[^""\\\r\n])*)""",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
         public static string Mask(string text)
         {
@@ -35,9 +55,35 @@ namespace EsmTspiot.Shared.Logging
 
             string masked = MaskYamlValues(text);
             masked = MaskJsonValues(masked);
-            return SensitiveKeyValuePattern.Replace(masked, delegate(Match match)
+            return MaskKeyValues(masked, 0);
+        }
+
+        private static string MaskKeyValues(string text, int depth)
+        {
+            return SensitiveKeyValuePattern.Replace(text, delegate(Match match)
             {
-                return match.Groups["prefix"].Value + "***";
+                if (match.Groups["yaml"].Success) return match.Value;
+                // Текст ошибки внутри JSON имеет свою границу даже для пароля без кавычек.
+                Group literal = match.Groups["literal"];
+                if (literal.Success)
+                {
+                    string raw = literal.Value;
+                    if (raw.IndexOf('=') < 0 && raw.IndexOf(':') < 0) return match.Value;
+                    if (depth >= 5) return "\"***\"";
+                    string inner = TryDecodeJsonString(raw, 0, raw.Length) ?? raw;
+                    string safe = MaskKeyValues(MaskJsonValues(inner), depth + 1);
+                    return safe == inner ? match.Value : JsonHelper.Serialize(safe);
+                }
+
+                string prefix = match.Groups["prefix"].Value;
+                // Кавычки отделяют значение от следующего поля и при повторной маскировке.
+                Group quoted = match.Groups["quoted"];
+                if (!quoted.Success) return prefix + "***";
+                char quote = match.Value[prefix.Length];
+                string value = quoted.Value;
+                string mask = value.IndexOf('\n') < 0 && value.IndexOf('\r') < 0
+                    ? "***" : Regex.Replace(value, @"[^\r\n]+", "***");
+                return prefix + quote + mask + quote;
             });
         }
 
@@ -122,10 +168,14 @@ namespace EsmTspiot.Shared.Logging
             int colon = content.IndexOf(':');
             if (colon <= 0) return false;
             string key = content.Substring(0, colon).Trim();
-            if (!IsSensitiveKey(key)) return false;
             string value = content.Substring(colon + 1).TrimStart();
+            if (!IsSensitiveKey(key) && !((value.StartsWith("|", StringComparison.Ordinal) ||
+                value.StartsWith(">", StringComparison.Ordinal)) && IsExtraSensitiveKey(key))) return false;
             int comment = FindYamlComment(value);
             string scalar = comment < 0 ? value : value.Substring(0, comment).TrimEnd();
+            // Незакрытая кавычка может продолжаться на следующей строке журнала.
+            if (scalar.Length > 0 && (scalar[0] == '"' || scalar[0] == '\'') &&
+                (scalar.Length == 1 || scalar[scalar.Length - 1] != scalar[0])) return false;
             string suffix = comment < 0
                 ? string.Empty
                 : " " + value.Substring(comment).TrimStart();
@@ -168,21 +218,23 @@ namespace EsmTspiot.Shared.Logging
 
             while (position < text.Length)
             {
-                if (text[position] != '"')
+                if (text[position] != '"' || (position > 0 && text[position - 1] == '\\'))
                 {
                     position++;
                     continue;
                 }
 
                 int keyEnd;
-                if (!TryFindStringEnd(text, position, out keyEnd))
+                if (!TryFindStringEnd(text, position, out keyEnd, true))
                 {
-                    break;
+                    position = keyEnd + 1;
+                    continue;
                 }
 
                 string key = TryDecodeJsonString(text, position + 1, keyEnd);
                 int valueStart = SkipWhitespace(text, keyEnd + 1);
-                if (!IsSensitiveKey(key) || valueStart >= text.Length || text[valueStart] != ':')
+                if (valueStart >= text.Length || text[valueStart] != ':' ||
+                    (!IsSensitiveKey(key) && !IsExtraSensitiveKey(key)))
                 {
                     position = keyEnd + 1;
                     continue;
@@ -219,7 +271,7 @@ namespace EsmTspiot.Shared.Logging
 
                 int unquotedEnd = FindUnquotedValueEnd(text, valueStart);
                 builder.Append(text, copyStart, valueStart - copyStart);
-                builder.Append("***");
+                builder.Append("\"***\"");
                 copyStart = unquotedEnd;
                 position = unquotedEnd;
             }
@@ -237,12 +289,17 @@ namespace EsmTspiot.Shared.Logging
             return builder.ToString();
         }
 
-        private static bool TryFindStringEnd(string text, int quoteStart, out int quoteEnd)
+        private static bool TryFindStringEnd(string text, int quoteStart, out int quoteEnd, bool key = false)
         {
             bool escaped = false;
             for (int index = quoteStart + 1; index < text.Length; index++)
             {
                 char current = text[index];
+                if (key && (current == '\r' || current == '\n'))
+                {
+                    quoteEnd = index;
+                    return false;
+                }
                 if (escaped)
                 {
                     escaped = false;
@@ -262,7 +319,7 @@ namespace EsmTspiot.Shared.Logging
                 }
             }
 
-            quoteEnd = -1;
+            quoteEnd = text.Length;
             return false;
         }
 
@@ -318,6 +375,13 @@ namespace EsmTspiot.Shared.Logging
             return builder.ToString();
         }
 
+        private static bool IsExtraSensitiveKey(string key)
+        {
+            foreach (string candidate in ExtraSensitiveKeys)
+                if (string.Equals(key, candidate, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         private static bool IsSensitiveKey(string key)
         {
             if (string.IsNullOrEmpty(key))
@@ -353,20 +417,24 @@ namespace EsmTspiot.Shared.Logging
 
         private static int FindUnquotedValueEnd(string text, int start)
         {
-            int position = start;
-            while (position < text.Length)
+            int depth = 0;
+            for (int position = start; position < text.Length; position++)
             {
                 char current = text[position];
-                if (current == ',' || current == '}' || current == ']' ||
-                    current == '\r' || current == '\n')
+                if (current == '"')
                 {
-                    break;
+                    if (!TryFindStringEnd(text, position, out position)) return text.Length;
                 }
-
-                position++;
+                else if (current == '{' || current == '[') depth++;
+                else if (current == '}' || current == ']')
+                {
+                    if (depth == 0) return position;
+                    if (--depth == 0) return position + 1;
+                }
+                else if (depth == 0 && (current == ',' || current == ';' || current == '&' ||
+                    current == '\r' || current == '\n')) return position;
             }
-
-            return position;
+            return text.Length;
         }
     }
 }

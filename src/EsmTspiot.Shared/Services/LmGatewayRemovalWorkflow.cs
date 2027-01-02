@@ -50,7 +50,7 @@ namespace EsmTspiot.Shared.Services
                 return Blocked(item, "Показанные данные изменились; обновите список и подтвердите удаление заново.");
             }
             ValidateRemovalHash(confirmation, operationId, planHash);
-            if (!InventoryStillMatches(item))
+            if (!InventoryStillMatches(item, confirmation))
             {
                 return Blocked(item, "Инвентарь изменился; требуется обновление и повторное подтверждение.");
             }
@@ -128,7 +128,9 @@ namespace EsmTspiot.Shared.Services
                     item,
                     LmGatewayLifecycleStatus.RemovedLocalArtifactsBindingRetained,
                     helper.Status,
-                    BindingRetainedMessage);
+                    helper.Status == LmServiceProvisioningStatus.SharedLocalModuleRetained
+                        ? "Комплект снят. Общий ЛМ сохранён для других касс. Адрес в ЕСМ остался. Перед продажей проверьте привязку."
+                        : BindingRetainedMessage);
             }
             if (helper.Status == LmServiceProvisioningStatus.CleanupPending ||
                 helper.Status == LmServiceProvisioningStatus.MarkedForDelete ||
@@ -149,10 +151,21 @@ namespace EsmTspiot.Shared.Services
                 helper.Message);
         }
 
-        private bool InventoryStillMatches(LmServiceInventoryItem selected)
+        private bool InventoryStillMatches(LmServiceInventoryItem selected, LmRemovalConfirmation confirmation = null)
         {
             IList<LmServiceInventoryItem> current = _inventoryProvider();
             LmServiceInventoryItem observed = Find(current, selected.KktSerial);
+            if (confirmation != null && confirmation.RemovalScopeSha256 != null)
+            {
+                if (!MatchesConfirmation(observed, confirmation)) return false;
+                foreach (var other in current)
+                {
+                    if (other == null || other == observed) continue;
+                    if (other.KktSerial == selected.KktSerial ||
+                        (other.Ports != null && ConflictsWithPorts(confirmation,
+                            other.Ports.GrpcPort, other.Ports.RestPort))) return false;
+                }
+            }
             return observed != null && observed.Role == LmServiceRole.Managed &&
                 string.Equals(observed.ServiceName, selected.ServiceName, StringComparison.Ordinal) &&
                 SameDisplayedFingerprint(observed, selected);
@@ -181,11 +194,26 @@ namespace EsmTspiot.Shared.Services
             return true;
         }
 
-        private static bool MatchesConfirmation(
+        public static bool ConflictsWithPorts(LmRemovalConfirmation confirmation, int grpc, int rest)
+        {
+            return confirmation.GrpcPort == grpc || confirmation.GrpcPort == rest ||
+                confirmation.RestPort == grpc || confirmation.RestPort == rest;
+        }
+
+        public static bool MatchesConfirmation(
             LmServiceInventoryItem item,
             LmRemovalConfirmation confirmation)
         {
-            return confirmation != null && confirmation.RetainedEsmWarningAccepted &&
+            string serial;
+            return item != null && item.Ports != null && item.Role == LmServiceRole.Managed &&
+                confirmation != null && confirmation.RetainedEsmWarningAccepted &&
+                (confirmation.RemovalScopeSha256 == null ||
+                 (item.Status != LmServiceProvisioningStatus.CleanupPending &&
+                  item.Ports.GrpcPort > 0 && item.Ports.GrpcPort <= 65535 &&
+                  item.Ports.RestPort > 0 && item.Ports.RestPort <= 65535 &&
+                  item.Ports.RestPort != item.Ports.GrpcPort &&
+                  CanonicalLmPlanHasher.FixedTimeEqualsHex(item.RemovalScopeSha256, confirmation.RemovalScopeSha256) &&
+                  LmServiceIdentity.TryParseName(item.ServiceName, out serial) && serial == item.KktSerial)) &&
                 string.Equals(confirmation.KktSerial, item.KktSerial, StringComparison.Ordinal) &&
                 SameOptionalFingerprint(
                     confirmation.ManifestFingerprint,
@@ -193,7 +221,7 @@ namespace EsmTspiot.Shared.Services
                 SameOptionalFingerprint(
                     confirmation.ManagedStateFingerprint,
                     item.ManagedStateFingerprint) &&
-                (confirmation.ManifestFingerprint == null ||
+                ((confirmation.ManifestFingerprint == null && confirmation.RemovalScopeSha256 == null) ||
                  (confirmation.GrpcPort == item.Ports.GrpcPort &&
                   confirmation.RestPort == item.Ports.RestPort));
         }
